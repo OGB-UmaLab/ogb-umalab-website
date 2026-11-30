@@ -1,9 +1,15 @@
 'use strict';
 const assert=require('node:assert/strict');
-const {parse}=require('../tools/assets/receipt-ocr-parser.js');
+const {parse,combine}=require('../tools/assets/receipt-ocr-parser.js');
 let x=parse("架空スーパー\n2026年11月30日\n小計 2,000\n消費税額 200\n合計 ￥2,200\nお預り 5,000\nお釣り 2,800");assert.equal(x.date,"2026-11-30");assert.equal(x.amount,"2200");assert.equal(x.vendor,"架空スーパー");
 x=parse("令和8年11月30日\n合計 ¥1,000\n総合計 ¥2,000");assert.equal(x.date,"2026-11-30");assert.equal(x.amount,"");
 x=parse("2026/02/30\n小計 900\nお預り 1000");assert.equal(x.date,"");assert.equal(x.amount,"");
 x=parse("２０２６／１１／３０\n税込合計 ￥１，２８０");assert.equal(x.date,"2026-11-30");assert.equal(x.amount,"1280");
 x=parse("2026/11/30\n2026/12/01\n合計 300");assert.equal(x.date,"");assert.equal(x.amount,"300");
 console.log("PASS receipt parser: Japanese dates, fullwidth digits, ambiguous totals, invalid dates and cash/change exclusion");
+x=parse("架空商店\n平成31年4月30日\n合 計\n￥ 1, 480");assert.equal(x.date,"2019-04-30");assert.equal(x.amount,"1480");
+x=parse("平成31年5月1日\n令和元年4月30日\n合計点数 10\n小 計 900");assert.equal(x.date,"");assert.equal(x.amount,"");
+x=parse("令和元年5月1日\nお 支 払 い 金 額 ¥1,980");assert.equal(x.date,"2019-05-01");assert.equal(x.amount,"1980");
+x=combine([parse("架空商店\n2026/11/30\n合計 2480"),parse("架空商店\n2026/11/30\n合計 2460")]);assert.equal(x.amount,"");assert.deepEqual(x.amountCandidates,["2480","2460"]);assert.equal(x.date,"2026-11-30");
+x=combine([parse("架空商店\n2026/11/30"),parse("架空商店\n合計 2480")]);assert.equal(x.amount,"2480");assert.equal(x.date,"2026-11-30");
+console.log("PASS split-line totals, spaced labels, era boundaries, conservative multi-pass consensus");
