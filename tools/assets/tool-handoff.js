@@ -59,17 +59,19 @@ function inspectDrafts(storage){const result=[];for(const [slug,info] of Object.
 
 const backupLimit=12000000;
 
-const backupSettings={navigation:{key:navKey,label:"お気に入り・利用履歴設定"},"pos-import":{key:"ogb-pos-import-profiles-v1",label:"レジ・Excel売上の列対応",n:4,required:3},"product-import":{key:"ogb-master-import-profile-product-v1",label:"商品台帳の列対応",n:5,required:2},"menu-import":{key:"ogb-master-import-profile-menu-v1",label:"メニュー台帳の列対応",n:4,required:1}};
+const backupSettings={"restaurant-sales-source":{key:"ogb-restaurant-dashboard-sales-v1",label:"飲食店ダッシュボードの売上参照元"},navigation:{key:navKey,label:"お気に入り・利用履歴設定"},"pos-import":{key:"ogb-pos-import-profiles-v1",label:"レジ・Excel売上の列対応",n:4,required:3},"product-import":{key:"ogb-master-import-profile-product-v1",label:"商品台帳の列対応",n:5,required:2},"menu-import":{key:"ogb-master-import-profile-menu-v1",label:"メニュー台帳の列対応",n:4,required:1}};
 function settingIdentity(id,x){return JSON.stringify([id==="pos-import"?x.source:"",x.h])}
 function cleanBackupSetting(id,v){
  if(!Object.hasOwn(backupSettings,id))throw Error("未対応の移行設定です。");
+ if(id==="restaurant-sales-source"){if(!v||v.version!==1||!["auto","daily","pos"].includes(v.source))throw Error("売上参照元設定を確認してください。");return {version:1,source:v.source}}
  if(id==="navigation"){if(!v||v.version!==1||!Array.isArray(v.favorites)||v.favorites.length>48||v.favorites.some(s=>!known(s))||new Set(v.favorites).size!==v.favorites.length||typeof v.historyEnabled!=="boolean")throw Error("お気に入り設定の形式を確認してください。");return {version:1,favorites:v.favorites.slice(),historyEnabled:v.historyEnabled}}
  const c=backupSettings[id],seen=new Set();if(!Array.isArray(v)||v.length>20)throw Error("列対応設定の形式を確認してください。");
  return v.map(x=>{if(!x||!Array.isArray(x.h)||x.h.length<2||x.h.length>200||x.h.some(h=>typeof h!=="string"||!h||h.length>200||/[\r\n\t]/.test(h))||!Array.isArray(x.idx)||x.idx.length!==c.n||x.idx.some((n,i)=>!Number.isInteger(n)||n<(i<c.required?0:-1)||n>=x.h.length)||new Set(x.idx.filter(n=>n>=0)).size!==x.idx.filter(n=>n>=0).length)throw Error("列対応の見出し・番号を確認してください。");const a={h:x.h.slice(),idx:x.idx.slice()};if(id==="pos-import"){if(!["air","smaregi","custom"].includes(x.source)||!["税込","税抜"].includes(x.tax)||!["客数","取引数"].includes(x.count))throw Error("売上取り込み設定を確認してください。");Object.assign(a,{source:x.source,tax:x.tax,count:x.count})}const k=settingIdentity(id,a);if(seen.has(k))throw Error("列対応設定が重複しています。");seen.add(k);return a})
 }
 function settingRaw(id,raw){if(raw===null)return null;if(typeof raw!=="string"||raw.length>2000000)throw Error("設定容量を確認してください。");return cleanBackupSetting(id,JSON.parse(raw))}
-function settingHasData(id,v){return v!==null&&(id==="navigation"?v.favorites.length>0||v.historyEnabled:v.length>0)}
+function settingHasData(id,v){return v!==null&&(id==="restaurant-sales-source"?true:id==="navigation"?v.favorites.length>0||v.historyEnabled:v.length>0)}
 function planSetting(storage,id,value){const raw=storage.getItem(backupSettings[id].key),incoming=cleanBackupSetting(id,value),current=settingRaw(id,raw);
+ if(id==="restaurant-sales-source")return {raw,next:incoming,added:raw===null?1:0,skipped:raw===null?0:1,full:0,write:raw===null};
  if(id==="navigation"){const old=current||{version:1,favorites:[],historyEnabled:incoming.historyEnabled},missing=incoming.favorites.filter(s=>!old.favorites.includes(s)),add=missing.slice(0,48-old.favorites.length),next={version:1,favorites:[...old.favorites,...add],historyEnabled:old.historyEnabled,recent:raw===null?[]:sanitizeNav(JSON.parse(raw)).recent};return {raw,next,added:add.length,skipped:incoming.favorites.length-missing.length,full:missing.length-add.length,write:raw===null||add.length>0}}
  const old=current||[],ids=new Set(old.map(x=>settingIdentity(id,x))),missing=incoming.filter(x=>!ids.has(settingIdentity(id,x))),add=missing.slice(0,20-old.length);return {raw,next:[...old,...add],added:add.length,skipped:incoming.length-missing.length,full:missing.length-add.length,write:add.length>0}
 }
@@ -98,7 +100,7 @@ function parseBackup(text){
  for(const e of data.entries){if(!e||typeof e.slug!=="string"||seen.has(e.slug)||!validBackupRaw(e.slug,e.raw))throw Error("未対応のツール、重複、または保存形式に問題があります。元の端末で確認してください。");seen.add(e.slug);entries.push({slug:e.slug,raw:e.raw,meta:draftMeta(e.raw,draftRegistry[e.slug].kind)})}
  let workspace=null;
  if(data.version>=2&&data.workspace!==null&&data.workspace!==undefined)workspace=cleanWorkspace(parseWorkspace(JSON.stringify(data.workspace)));
- const settings=[];if(data.version===3){if(!Array.isArray(data.settings)||data.settings.length>4)throw Error("移行設定の形式を確認してください。");const used=new Set();for(const s of data.settings){if(!s||typeof s.id!=="string"||used.has(s.id)||!Object.hasOwn(backupSettings,s.id))throw Error("移行設定が重複・未対応です。");used.add(s.id);const value=cleanBackupSetting(s.id,s.value);if(settingHasData(s.id,value))settings.push({id:s.id,value})}}
+ const settings=[];if(data.version===3){if(!Array.isArray(data.settings)||data.settings.length>Object.keys(backupSettings).length)throw Error("移行設定の形式を確認してください。");const used=new Set();for(const s of data.settings){if(!s||typeof s.id!=="string"||used.has(s.id)||!Object.hasOwn(backupSettings,s.id))throw Error("移行設定が重複・未対応です。");used.add(s.id);const value=cleanBackupSetting(s.id,s.value);if(settingHasData(s.id,value))settings.push({id:s.id,value})}}
  if(!entries.length&&!workspace?.sets.length&&!settings.length)throw Error("復元できるデータがありません。");
  return {entries,workspace,settings};
 }
@@ -483,7 +485,7 @@ function renderNavigation(){
    tasks.push([a("restaurant-sales-target","売上目標を試算する（任意）"),"固定費・変動費率などが分かる場合に必要売上を確認します。"]);
    tasks.push([a("shop-monthly-profit","月次収支の管理を始める"),"売上・実際の原価・人件費・その他経費を同じ対象月・税込／税抜基準で整理します。"]);
    const list=node("ol");for(const [l,t] of tasks){const li=node("li");li.append(l,node("p",t));list.append(li)}guide.append(list);
-   if(sales.value==="pos")guide.append(node("p","POSを売上の原本にする場合、日報への同じ売上の再入力は不要です。現在の経営ダッシュボードの売上カードは日報を参照し、POS集計は売上分析画面で確認します。"));
+   if(sales.value==="pos")guide.append(node("p","POSを売上の原本にする場合、日報への同じ売上の再入力は不要です。売上分析画面で集計して保存し、経営ダッシュボードの参照元を「POS・Excel等の日別売上分析」に設定してください。"));
   }
   function drawSetup(){
    showGuide();plan.replaceChildren();add.disabled=true;previewRaw=null;
@@ -503,7 +505,7 @@ function renderNavigation(){
  const reloadSaved=b("ogbSavedRefresh","保存状況を更新"),filterLabel=node("label","保存済みツールを検索"),filter=document.createElement("input");filter.type="search";filter.id="ogbSavedFilter";filter.placeholder="例：台帳、経費、所得税";filter.style.cssText="width:100%;max-width:440px;box-sizing:border-box;padding:6px 8px;font:inherit";filterLabel.append(filter);
  const savedList=node("div");savedList.id="ogbSavedList";savedPanel.append(summarySaved,reloadSaved,filterLabel,savedList,node("p","保存は同じブラウザ内に限られます。ブラウザのデータ削除・端末変更に備え、各ツールのCSV・編集用ファイル等も保管してください。保存日時を持たない旧形式は日時不明と表示します。"));
 
- const backup=node("details"),backupTitle=node("summary","バックアップ・別端末への移行");backup.id="ogbBackupPanel";backupTitle.style.cssText="cursor:pointer;font-weight:650;margin:10px 0";backup.append(backupTitle,node("p","保存済みの入力・設定をJSONファイルにまとめます。CSV・画像・PDFの元ファイル、未保存の入力、閲覧履歴そのものは含みません。お気に入り・利用履歴の有効／無効設定、売上・商品・メニューの列対応設定も対象です。業務セット名・工程・進捗・業務周期・期間別の進捗履歴・期限・優先度もバックアップ対象です。バックアップは暗号化されません。個人情報や取引情報を含むため、保管場所にご注意ください。"));
+ const backup=node("details"),backupTitle=node("summary","バックアップ・別端末への移行");backup.id="ogbBackupPanel";backupTitle.style.cssText="cursor:pointer;font-weight:650;margin:10px 0";backup.append(backupTitle,node("p","保存済みの入力・設定をJSONファイルにまとめます。CSV・画像・PDFの元ファイル、未保存の入力、閲覧履歴そのものは含みません。お気に入り・利用履歴の有効／無効設定、売上・商品・メニューの列対応設定、飲食店の売上参照元も対象です。業務セット名・工程・進捗・業務周期・期間別の進捗履歴・期限・優先度もバックアップ対象です。バックアップは暗号化されません。個人情報や取引情報を含むため、保管場所にご注意ください。"));
  const exportBackup=b("ogbBackupExport","保存済みデータをバックアップ"),fileLabel=node("label","バックアップを読み込む（JSON）"),backupFile=document.createElement("input");backupFile.id="ogbBackupFile";backupFile.type="file";backupFile.accept=".json,application/json";backupFile.style.cssText="max-width:100%;display:block";fileLabel.append(backupFile);
  const previewBackup=node("div");previewBackup.id="ogbBackupPreview";const backupStatus=node("p");backupStatus.id="ogbBackupStatus";backupStatus.setAttribute("role","status");
  const applyBackup=b("ogbBackupApply","選択した未登録データを復元"),cancelBackup=b("ogbBackupCancel","読み込みを取り消す");applyBackup.disabled=cancelBackup.disabled=true;backup.append(exportBackup,fileLabel,previewBackup,applyBackup,cancelBackup,backupStatus);savedPanel.append(backup);
