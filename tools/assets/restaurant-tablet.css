@@ -1,0 +1,44 @@
+/* Restaurant tools: shared, screen-only layout. Keep print and calculation logic unchanged. */
+@media screen {
+ .restaurant-tablet main {min-width:0;}
+ .restaurant-tablet section,.restaurant-tablet fieldset,.restaurant-tablet .grid>*,
+ .restaurant-tablet .kpis>*,.restaurant-tablet .dash-grid>* {min-width:0;}
+ .restaurant-tablet .restaurant-scroll {max-width:100%;min-width:0;overflow-x:auto;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch;}
+ .restaurant-tablet .restaurant-scroll:focus-visible {outline:3px solid #d28a00;outline-offset:2px;}
+ .restaurant-tablet .restaurant-pair {min-width:0;}
+ .restaurant-tablet main input:not([type=checkbox]):not([type=radio]):not([type=hidden]),.restaurant-tablet main select,.restaurant-tablet main textarea {font-size:16px;max-width:100%;}
+}
+@media screen and (min-width:768px) {
+ .restaurant-tablet main {max-width:1440px;padding:16px clamp(14px,2vw,28px);}
+ .restaurant-tablet header,.restaurant-tablet footer {padding-inline:max(16px,calc((100vw - 1384px)/2));}
+ .restaurant-tablet section,.restaurant-tablet fieldset {padding:14px;margin-block:12px;}
+ .restaurant-tablet .grid,.restaurant-tablet .kpis {gap:10px;}
+ .restaurant-tablet .restaurant-scroll table {min-width:0;border-collapse:separate;border-spacing:0;}
+ .restaurant-tablet .restaurant-scroll th {white-space:normal;line-height:1.35;background:#eef4f6;}
+ .restaurant-tablet .restaurant-scroll th,.restaurant-tablet .restaurant-scroll td {padding:7px 8px;}
+ .restaurant-tablet .restaurant-scroll th:first-child,.restaurant-tablet .restaurant-scroll td:first-child {position:sticky;left:0;z-index:1;box-shadow:1px 0 0 #d7e2e9;white-space:normal;overflow-wrap:anywhere;}
+ .restaurant-tablet .restaurant-scroll td:first-child {background:#fff;}
+ .restaurant-tablet .restaurant-scroll th:first-child {background:#eef4f6;z-index:2;}
+ .restaurant-tablet .restaurant-scroll tr.expired td:first-child,.restaurant-tablet .restaurant-scroll tr.conflict td:first-child {background:#fce8e8;}
+ .restaurant-tablet .restaurant-scroll tr.near td:first-child,.restaurant-tablet .restaurant-scroll tr.warning td:first-child {background:#fff3d8;}
+ .restaurant-tablet .restaurant-scroll tr.best td:first-child {background:#eef4f6;}
+ .restaurant-tablet .restaurant-scroll td input {min-width:90px;}
+ .restaurant-tablet .restaurant-scroll td:first-child input {min-width:120px;}
+ .restaurant-tablet.restaurant-hub #restaurant-daily-quick .route-grid {grid-template-columns:repeat(3,minmax(0,1fr));}
+}
+@media screen and (min-width:1000px) {
+ .restaurant-tablet .restaurant-pair {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start;}
+ .restaurant-tablet .restaurant-pair-reservation {grid-template-columns:minmax(0,2fr) minmax(0,3fr);}
+ .restaurant-tablet .restaurant-pair-monthly {grid-template-columns:minmax(0,3fr) minmax(0,2fr);}
+ .restaurant-tablet .restaurant-pair>section {min-width:0;margin-block:6px;}
+ .restaurant-tablet .restaurant-pair .grid {grid-template-columns:repeat(2,minmax(0,1fr));}
+ .restaurant-tablet .restaurant-pair .kpis {grid-template-columns:repeat(2,minmax(0,1fr));}
+ .restaurant-daily-report #sessions .grid {grid-template-columns:repeat(5,minmax(0,1fr));}
+}
+@media screen and (pointer:coarse) {
+ .restaurant-tablet main button:not([hidden]),.restaurant-tablet main input:not([type=checkbox]):not([type=radio]):not([type=hidden]),.restaurant-tablet main select {min-height:44px;}
+ .restaurant-tablet main input[type=checkbox],.restaurant-tablet main input[type=radio] {width:22px;height:22px;vertical-align:middle;}
+ .restaurant-tablet main label:has(>input[type=checkbox]),.restaurant-tablet main label:has(>input[type=radio]) {min-height:44px;}
+ .restaurant-tablet main summary {min-height:44px;padding-block:8px;}
+ .restaurant-tablet .restaurant-quick-links {gap:8px;}
+}

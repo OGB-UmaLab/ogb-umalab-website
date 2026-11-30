@@ -10,6 +10,7 @@ on:
       - 'scripts/test_marketplace_profit.cjs'
       - 'scripts/test_marketplace_browser.cjs'
       - 'scripts/test_restaurant_quick_browser.cjs'
+      - 'scripts/test_restaurant_tablet_browser.cjs'
       - '.github/workflows/data-lab-browser-test.yml'
   workflow_dispatch:
 jobs:
@@ -24,16 +25,18 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Install Playwright and Chromium
+      - name: Install Playwright and Chromium / WebKit
         run: |
           npm install --no-save --no-package-lock playwright
-          npx playwright install --with-deps chromium
+          npx playwright install --with-deps chromium webkit
       - name: Check marketplace comparison calculations
         run: node scripts/test_marketplace_profit.cjs
       - name: Test marketplace browser interactions
         run: node scripts/test_marketplace_browser.cjs
       - name: Test restaurant daily workflow shortcuts
         run: node scripts/test_restaurant_quick_browser.cjs
+      - name: Test restaurant tablet layouts in Chromium and WebKit
+        run: node scripts/test_restaurant_tablet_browser.cjs
       - name: Run local Data Lab browser tests
         id: full-browser
         run: node scripts/smoke_test_site.cjs --tools-only
