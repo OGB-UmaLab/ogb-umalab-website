@@ -11,6 +11,7 @@ on:
       - 'scripts/test_marketplace_browser.cjs'
       - 'scripts/test_restaurant_quick_browser.cjs'
       - 'scripts/test_restaurant_tablet_browser.cjs'
+      - 'scripts/test_restaurant_store_journey.cjs'
       - '.github/workflows/data-lab-browser-test.yml'
   workflow_dispatch:
 jobs:
@@ -37,6 +38,8 @@ jobs:
         run: node scripts/test_restaurant_quick_browser.cjs
       - name: Test restaurant tablet layouts in Chromium and WebKit
         run: node scripts/test_restaurant_tablet_browser.cjs
+      - name: Test complete restaurant store workflow
+        run: node scripts/test_restaurant_store_journey.cjs
       - name: Run local Data Lab browser tests
         id: full-browser
         run: node scripts/smoke_test_site.cjs --tools-only
