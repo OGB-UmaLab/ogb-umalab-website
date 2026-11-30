@@ -89,5 +89,26 @@ page.once('dialog',d=>d.dismiss());await page.locator('#reservationToday').click
 assert.equal(await page.locator('#day').inputValue(),'2026-11-29');
 console.log('PASS restaurant safe repeat entry: no actuals copied, cancellation, no automatic registration');
 
+
+await page.goto(file('tools/restaurant-reservation-ledger/index.html'));await page.locator('#sample').click();
+await page.locator('#ref').fill('R-004');await page.locator('#start').fill('14:00');await page.locator('#end').fill('15:00');await page.locator('#party').fill('2');await page.locator('#add').click();
+const pending=page.locator('#rows tr').filter({hasText:'R-004'});assert.equal(await pending.count(),1);
+page.once('dialog',d=>d.dismiss());await pending.getByRole('button',{name:'来店実績を入力'}).click();assert.equal(await page.locator('#ref').inputValue(),'');
+page.once('dialog',d=>d.accept());await pending.getByRole('button',{name:'来店実績を入力'}).click();
+assert.equal(await page.locator('#state').inputValue(),'来店済');for(const k of ['actualStart','actualEnd','actualParty'])assert.equal(await page.locator('#'+k).inputValue(),'');
+assert.match(await pending.innerText(),/予約確定/);await page.locator('#actualStart').fill('14:00');await page.locator('#actualEnd').fill('14:30');await page.locator('#actualParty').fill('2');await page.locator('#add').click();assert.match(await pending.innerText(),/来店済/);
+await page.goto(file('tools/restaurant-expiry-waste/index.html'));await page.locator('#sample').click();await page.locator('#moveDate').fill('2026-11-28');
+const lot=page.locator('#rows tr').filter({hasText:'入荷B'});await lot.getByRole('button',{name:'使用入力'}).click();assert.equal(await page.locator('#lot').inputValue(),'l2');assert.equal(await page.locator('#moveUnit').innerText(),'kg');assert.match(await page.locator('#moveContext').innerText(),/3kg/);assert.equal(await page.locator('#moveAmount').inputValue(),'');
+await page.locator('#moveAmount').fill('1');page.once('dialog',d=>d.dismiss());await lot.getByRole('button',{name:'廃棄入力'}).click();assert.equal(await page.locator('#moveAmount').inputValue(),'1');assert.equal(await page.locator('#moveKind').inputValue(),'使用');
+page.once('dialog',d=>d.accept());await lot.getByRole('button',{name:'廃棄入力'}).click();assert.equal(await page.locator('#moveKind').inputValue(),'廃棄');assert.equal(await page.locator('#reason').inputValue(),'');assert.equal(await page.locator('#moveAmount').inputValue(),'');
+await page.locator('#moveAmount').fill('1');await page.locator('#reason').selectOption('破損');await page.locator('#addMove').click();assert.match(await page.locator('#moveContext').innerText(),/2kg/);assert.equal(await page.locator('#moveAmount').inputValue(),'');
+await page.goto(file('tools/restaurant-shift-planner/index.html'));await page.locator('#sample').click();
+assert.deepEqual(await page.locator('#staffChoice option').evaluateAll(a=>a.map(x=>x.value)),['','A','B']);await page.locator('#staffChoice').selectOption('B');assert.equal(await page.locator('#staff').inputValue(),'B');assert.equal(await page.locator('#shifts tr').count(),4);
+await page.locator('#staff').fill('C');assert.equal(await page.locator('#staffChoice').inputValue(),'');
+await page.goto(file('tools/restaurant-stock-planner/index.html'));await page.locator('#sample').click();
+const inputs=page.locator('#stocks tr:not([hidden]) input');const before=await inputs.evaluateAll(a=>a.map(e=>e.value));
+await inputs.nth(0).focus();await page.keyboard.press('Enter');assert.ok(await inputs.nth(1).evaluate(e=>document.activeElement===e));await page.keyboard.press('Shift+Enter');assert.ok(await inputs.nth(0).evaluate(e=>document.activeElement===e));assert.deepEqual(await inputs.evaluateAll(a=>a.map(e=>e.value)),before);
+assert.equal(await page.locator('#plans input').first().getAttribute('inputmode'),'numeric');console.log('PASS restaurant tablet daily entry: reservation arrival, lot actions and balance, staff choice, keyboard navigation');
+
 assert.deepEqual(errors,[]);console.log('PASS restaurant quick actions: real save, cancel overwrite, restore');
 }finally{await browser.close();}})().catch(e=>{console.error(e);process.exitCode=1;});
