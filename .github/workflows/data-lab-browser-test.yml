@@ -13,6 +13,7 @@ on:
       - 'scripts/test_restaurant_tablet_browser.cjs'
       - 'scripts/test_restaurant_store_journey.cjs'
       - 'scripts/test_receipt_ocr_parser.cjs'
+      - 'scripts/test_receipt_ocr_browser.cjs'
       - '.github/workflows/data-lab-browser-test.yml'
   workflow_dispatch:
 jobs:
@@ -41,6 +42,8 @@ jobs:
         run: node scripts/test_restaurant_tablet_browser.cjs
       - name: Test receipt OCR candidate extraction
         run: node scripts/test_receipt_ocr_parser.cjs
+      - name: Test real receipt OCR with synthetic image
+        run: node scripts/test_receipt_ocr_browser.cjs
       - name: Test complete restaurant store workflow
         run: node scripts/test_restaurant_store_journey.cjs
       - name: Run local Data Lab browser tests
