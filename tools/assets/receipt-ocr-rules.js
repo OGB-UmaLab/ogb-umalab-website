@@ -1,0 +1,9 @@
+(()=>{"use strict";
+const key="ogb-receipt-category-rules-v1",limit=500;
+function vendor(s){if(typeof s!=="string")return "";const n=s.normalize("NFKC").trim().replace(/\s+/g," ").toLowerCase();return n.length<=100&&!/[\r\n\t]/.test(n)?n:""}
+function category(s){return typeof s==="string"&&s.trim()===s&&s.length>0&&s.length<=80&&!/[, \t\r\n]/.test(s[0])&&!/[, \r\n\t]/.test(s.replace(/ /g,""))&&!/^[=+@-]/.test(s)?s:""}
+function read(raw){if(raw===null)return [];if(typeof raw!=="string"||raw.length>500000)throw Error("科目学習データの容量を確認してください。");const o=JSON.parse(raw);if(!o||o.version!==1||!Array.isArray(o.rules)||o.rules.length>limit)throw Error("科目学習データの形式を確認してください。");const seen=new Set();for(const r of o.rules){if(!r||!vendor(r.vendor)||vendor(r.vendor)!==r.vendor||!category(r.category)||!Number.isSafeInteger(r.count)||r.count<1||r.count>1000000)throw Error("科目学習データの形式を確認してください。");const k=JSON.stringify([r.vendor,r.category]);if(seen.has(k))throw Error("科目学習データに重複があります。");seen.add(k)}return o.rules}
+function learn(raw,pairs){const rules=read(raw).map(r=>({...r}));for(const [v,c] of pairs){const n=vendor(v),k=category(c);if(!n||!k)continue;const old=rules.find(r=>r.vendor===n&&r.category===k);if(old)old.count=Math.min(1000000,old.count+1);else{if(rules.length>=limit)throw Error("科目学習は500組までです。不要な学習内容を削除してください。");rules.push({vendor:n,category:k,count:1})}}return JSON.stringify({version:1,rules})}
+function lookup(raw,v){const n=vendor(v);return n?read(raw).filter(r=>r.vendor===n).sort((a,b)=>b.count-a.count||a.category.localeCompare(b.category,"ja")).map(r=>({category:r.category,count:r.count})):[]}
+const api={key,vendor,category,read,learn,lookup};if(typeof module!=="undefined"&&module.exports)module.exports=api;else globalThis.OGBReceiptRules=api;
+})();
