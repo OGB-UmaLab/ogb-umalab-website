@@ -11,7 +11,7 @@ function addAmount(m){if(!m)return;const n=Number(m[1].replace(/[,\s]/g,""));if(
 for(let i=0;i<lines.length;i++){const l=lines[i];
 for(const m of l.matchAll(/(?:^|[^\d])((?:19|20)\d{2})\s*(?:年|[\/.-])\s*(\d{1,2})\s*(?:月|[\/.-])\s*(\d{1,2})(?:日)?(?!\d)/g)){const d=validDate(m[1],m[2],m[3]);if(d)dates.add(d)}
 for(const m of l.matchAll(/(令和|平成)\s*(元|\d{1,2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/g)){const era=m[1],n=m[2]==="元"?1:+m[2],d=validDate((era==="令和"?2018:1988)+n,m[3],m[4]);if(n>=1&&d&&(era==="令和"?d>="2019-05-01":d>="1989-01-08"&&d<="2019-04-30"))dates.add(d)}
-if(excluded.test(l))continue;const a=l.match(totalLine);if(a)addAmount(a);else if(labelOnly.test(l)&&i+1<lines.length)addAmount(lines[i+1].match(valueOnly))}
+if(excluded.test(l))continue;const a=l.match(totalLine)||l.match(new RegExp("^(?:GRAND TOTAL|TOTAL AMOUNT|AMOUNT PAID|TOTAL)\\s*[:：]?\\s*"+value+"\\s*$","i"));if(a)addAmount(a);else if(labelOnly.test(l)&&i+1<lines.length)addAmount(lines[i+1].match(valueOnly))}
 const vendor=lines.slice(0,5).find(l=>l.length>=2&&l.length<=80&&/[一-龯ぁ-んァ-ンA-Za-z]/.test(l)&&!/(領収|レシート|登録番号|電話|TEL|住所|〒|合\s*計|年月日|ありがとうございます|お買上|取引|令和|平成|小計)/i.test(l)&&!/\d{4}\s*[/年.-]\s*\d/.test(l)&&!/^T\s*\d{13}$/.test(l))||"";
 return result(dates,totals,new Set(vendor?[vendor]:[]))}
 function combine(results){const d=new Set(),a=new Set(),v=new Set();for(const r of results){for(const x of r.dateCandidates)d.add(x);for(const x of r.amountCandidates)a.add(x);for(const x of r.vendorCandidates)v.add(x)}return result(d,a,v)}

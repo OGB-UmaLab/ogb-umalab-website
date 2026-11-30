@@ -23,3 +23,5 @@ q=tax.combine([tax.parse("8%税額 80\n決済方法 現金"),tax.parse("8%税額
 q=tax.parse("8%税額 80\n10%税額 100\n消費税額合計 200");assert.equal(tax.validate(q.values,"2180").warnings.length,1);assert.throws(()=>tax.validate({...q.values,registration:"T123"},"2180"));
 const rules=require('../tools/assets/receipt-ocr-rules.js');let learned=rules.learn(null,[[" ＴＥＳＴ STORE ","消耗品費"],["test store","消耗品費"],["Test Store","仕入高"]]);assert.deepEqual(rules.lookup(learned,"TEST STORE"),[{category:"消耗品費",count:2},{category:"仕入高",count:1}]);assert.deepEqual(rules.lookup(learned,"TEST STORE 2"),[]);
 console.log("PASS tax candidates, explicit bases, conflict suppression, format guards and category learning");
+
+x=parse("TEST PDF STORE\n2026/12/01\nSUBTOTAL 3500\nTOTAL 3820");assert.equal(x.amount,"3820");assert.equal(x.date,"2026-12-01");assert.equal(parse("SUBTOTAL 3500").amount,"");console.log("PASS English PDF total label without subtotal collision");
