@@ -1,0 +1,41 @@
+'use strict';
+const {chromium}=require('playwright');
+const assert=require('node:assert/strict');
+const path=require('node:path');
+const {pathToFileURL}=require('node:url');
+const cases=[["daily-report",["restaurant-work-1","restaurant-work-2","restaurant-work-3","restaurant-work-4"],"save","restore"],["reservation-ledger",["restaurant-work-1","restaurant-work-2","restaurant-work-3","restaurant-work-4"],"draftSave","draftRestore"],["expiry-waste",["restaurant-work-1","restaurant-work-2","restaurant-work-3","restaurant-work-4","restaurant-work-5"],"draftSave","draftRestore"],["stock-planner",["restaurant-work-1","restaurant-work-2","restaurant-work-3","restaurant-work-4","restaurant-work-5"],"save","restore"],["shift-planner",["restaurant-work-1","restaurant-work-2","restaurant-work-3","restaurant-work-4"],"save","restore"],["price-history",["restaurant-work-1","restaurant-work-2","restaurant-work-3","restaurant-work-4"],"draftSave","draftRestore"],["recipe-book",["ingredients","recipes","restaurant-work-3","restaurant-work-4"],"save","restore"],["monthly-close",["restaurant-work-1","restaurant-work-2","restaurant-work-3","restaurant-work-4"],"save","restore"]];
+const file=p=>pathToFileURL(path.join(__dirname,'..',p)).href;
+(async()=>{const browser=await chromium.launch({headless:true});
+try{const page=await browser.newPage({viewport:{width:390,height:844}});
+const errors=[];page.on('pageerror',e=>errors.push(e.message));
+await page.goto(file('tools/business/restaurant/index.html'));
+assert.equal(await page.locator('#restaurant-daily-quick a').count(),6);
+for(const [name,ids,save,restore] of cases){
+ await page.goto(file('tools/restaurant-'+name+'/index.html'));
+ const panel=page.locator('#restaurantQuick');
+ assert.ok(await panel.isVisible(),name);
+ for(const id of ids){assert.equal(await panel.locator('a[href="#'+id+'"]').count(),1);assert.equal(await page.locator('#'+id).count(),1);}
+ assert.equal(await panel.locator('a[aria-current="page"]').getAttribute('href'),'/tools/restaurant-'+name+'/');
+ assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'mobile panel overflow: '+name);
+ await page.evaluate(({save,restore})=>{window.quickClicks=[];for(const id of [save,restore])document.getElementById(id).addEventListener('click',e=>{e.stopImmediatePropagation();window.quickClicks.push(id);},true);},{save,restore});
+ await page.locator('#restaurantQuickSave').click();await page.locator('#restaurantQuickRestore').click();
+ assert.deepEqual(await page.evaluate(()=>window.quickClicks),[save,restore],name);
+ await page.locator('#'+save).evaluate(el=>el.disabled=true);
+ await page.waitForFunction(()=>document.getElementById('restaurantQuickSave').disabled);
+ await panel.locator('a[href="#'+ids[1]+'"]').click();
+ assert.ok(page.url().endsWith('#'+ids[1]),name);
+ console.log('PASS restaurant quick actions '+name);
+}
+await page.goto(file('tools/restaurant-daily-report/index.html'));
+await page.evaluate(()=>localStorage.clear());
+await page.locator('#sample').click();await page.locator('#restaurantQuickSave').click();
+assert.match(await page.locator('#status').innerText(),/日報を保存しました/);
+const original=await page.evaluate(()=>localStorage.getItem('ogb-restaurant-daily-v1'));
+assert.equal(JSON.parse(original).reports.length,3);
+page.once('dialog',d=>d.dismiss());await page.locator('#restaurantQuickSave').click();
+assert.equal(await page.evaluate(()=>localStorage.getItem('ogb-restaurant-daily-v1')),original);
+await page.reload();page.once('dialog',d=>d.accept());await page.locator('#restaurantQuickRestore').click();
+assert.match(await page.locator('#status').innerText(),/復元しました/);
+assert.equal(await page.evaluate(()=>localStorage.getItem('ogb-restaurant-daily-v1')),original);
+assert.deepEqual(errors,[]);console.log('PASS restaurant quick actions: real save, cancel overwrite, restore');
+}finally{await browser.close();}})().catch(e=>{console.error(e);process.exitCode=1;});
