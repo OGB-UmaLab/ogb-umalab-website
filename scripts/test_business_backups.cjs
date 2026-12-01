@@ -98,6 +98,13 @@ for(const [name,engine] of [['Chromium',chromium],['WebKit',webkit]]){const b=aw
 
  await p.goto(origin+'/tools/cash-flow-planner/');await p.locator('#opening').fill('654321');assert.match(await p.locator('#csvUnsavedStatus').innerText(),/未保存の入力があります/);await p.locator('#csvUnsavedExitGuard').check();assert.equal(await p.evaluate(()=>{const e=new Event('beforeunload',{cancelable:true});window.dispatchEvent(e);return e.defaultPrevented}),true);await p.locator('#csvDraftSave').click();assert.match(await p.locator('#csvUnsavedStatus').innerText(),/保存内容と一致/);assert.equal(await p.evaluate(()=>{const e=new Event('beforeunload',{cancelable:true});window.dispatchEvent(e);return e.defaultPrevented}),false);
  console.log('PASS '+name+' backup history, full versus scoped changes, dirty input indication and optional exit protection');
+ // Fiscal dashboard uses saved, not in-memory data; missing months never become zero actuals.
+ await p.goto(origin+'/tools/');await p.evaluate(()=>{const key='ogb-csv-grid-draft-v1:/tools/shop-monthly-profit/',labels=['対象月','売上','売上原価','人件費','その他経費'];localStorage.setItem(key,JSON.stringify({version:1,labels,settings:{},data:labels.join(',')+'\n2029-04,100000,20000,30000,10000\n2029-05,90000,,10000,1000\n2028-04,80000,10000,20000,10000'}))});
+ for(const scope of scopes){await p.goto(origin+'/tools/business/'+scope+'/');await p.locator('#ogbFiscalDashboard').waitFor();assert.match(await p.locator('#ogbFiscalDashPeriod').innerText(),/2029-04-01 ～ 2030-03-31/);await p.waitForFunction(()=>document.querySelector('#ogbFiscalDash-backup strong').textContent==='保存後に変更あり');if(scope!=='side-job'){assert.match(await p.locator('#ogbFiscalDash-current').innerText(),/40,000円/);assert.match(await p.locator('#ogbFiscalDash-current').innerText(),/1\/12か月/);assert.match(await p.locator('#ogbFiscalDash-comparison').innerText(),/比較保留/)}else assert.match(await p.locator('#ogbFiscalDash-current').innerText(),/対象外/)}
+ await p.goto(origin+'/tools/');await p.evaluate(()=>{const key='ogb-csv-grid-draft-v1:/tools/shop-monthly-profit/',x=JSON.parse(localStorage.getItem(key)),months=y=>Array.from({length:12},(_,i)=>{const n=i+3;return String(y+Math.floor(n/12))+'-'+String(n%12+1).padStart(2,'0')});x.data=x.labels.join(',')+'\n'+[...months(2028).map(m=>m+',80000,10000,20000,10000'),...months(2029).map(m=>m+',100000,20000,30000,10000')].join('\n');localStorage.setItem(key,JSON.stringify(x))});
+ await p.goto(origin+'/tools/business/restaurant/');assert.match(await p.locator('#ogbFiscalDash-comparison').innerText(),/0円/);assert.match(await p.locator('#ogbFiscalDash-current').innerText(),/480,000円/);
+ console.log('PASS '+name+' five industry fiscal dashboards, monthly coverage, full-year comparison and backup change status');
+
 
 
 
