@@ -106,6 +106,19 @@ for(const [name,engine] of [['Chromium',chromium],['WebKit',webkit]]){const b=aw
  console.log('PASS '+name+' five industry fiscal dashboards, monthly coverage, full-year comparison and backup change status');
  await p.goto(origin+'/tools/annual-income-summary/');await p.locator('#sales').fill('123456');assert.match(await p.locator('#taxUnsavedStatus').innerText(),/未保存の入力があります/);await p.locator('#taxUnsavedExitGuard').check();assert.equal(await p.evaluate(()=>{const e=new Event('beforeunload',{cancelable:true});window.dispatchEvent(e);return e.defaultPrevented}),true);await p.locator('#taxDraftSave').click();assert.match(await p.locator('#taxUnsavedStatus').innerText(),/保存内容と一致/);assert.equal(await p.evaluate(()=>{const e=new Event('beforeunload',{cancelable:true});window.dispatchEvent(e);return e.defaultPrevented}),false);
  console.log('PASS '+name+' tax input dirty indication and optional exit protection');
+ await p.goto(origin+'/tools/');const ecData={
+ 'ogb-product-ledger-v1':[['A','商品アルファ','100','200','','出品中'],['B','商品ベータ','200','300','','出品中']],
+ 'ogb-form-draft-v1:inventory-reorder':{version:1,tool:'inventory-reorder',fields:{batchInput:'商品コード,現在庫,入荷待ち,引当済み,1日平均販売数,納期日数,安全在庫,目標日数\nA,2,0,0,2,3,1,5\nB,50,0,0,1,3,1,5\nC,1,0,,1,3,1,5'}},
+ 'ogb-grid-draft-v1:/tools/stocktake-reconcile/':{fields:['SKU','帳簿数量','実棚数量','単位原価'],data:[['A','3','2','100'],['B','2','2','200'],['C','1','','50']]},
+ 'ogb-grid-draft-v1:/tools/product-margin-report/':{fields:['SKU','販売数量','単価','単位原価','販売手数料合計','送料合計'],data:[['A','2','200','100','10','20'],['B','1','300','200','50','100'],['A','1','200','100','10','20']]},
+ 'ogb-grid-draft-v1:/tools/channel-profit-report/':{fields:['販売チャネル','売上金額','仕入原価','販売手数料','送料'],data:[['楽天','1000','500','100','100'],['自社','300','200','10','100']]}};
+ await p.evaluate(x=>Object.entries(x).forEach(([k,v])=>localStorage.setItem(k,JSON.stringify(v))),ecData);await p.goto(origin+'/tools/business/online-selling/');await p.locator('#ecommerceDashTable tbody tr').first().waitFor();
+ assert.match(await p.locator('#ecommerceDashSummary').innerText(),/発注目安 15個/);await p.locator('#ecommerceDashQuick').click();assert.equal(await p.locator('#ecommerceDashTable tbody tr').count(),2);await p.locator('#ecommerceDashSearch').fill('アルファ');assert.equal(await p.locator('#ecommerceDashTable tbody tr').count(),1);
+ await p.locator('#ecommerceDashSource').selectOption('stock');assert.match(await p.locator('#ecommerceDashSummary').innerText(),/600円/);assert.match(await p.locator('#ecommerceDashStatus').innerText(),/入力要確認 1件/);
+ await p.locator('#ecommerceDashSource').selectOption('product');assert.match(await p.locator('#ecommerceDashSummary').innerText(),/190円/);await p.locator('#ecommerceDashQuick').click();assert.equal(await p.locator('#ecommerceDashTable tbody tr').count(),1);assert.match(await p.locator('#ecommerceDashTable tbody tr').innerText(),/商品ベータ/);
+ await p.locator('#ecommerceDashSource').selectOption('channel');assert.match(await p.locator('#ecommerceDashSummary').innerText(),/290円/);await p.locator('#ecommerceDashQuick').click();assert.match(await p.locator('#ecommerceDashTable tbody tr').innerText(),/自社/);assert.deepEqual(await p.evaluate(keys=>Object.fromEntries(keys.map(k=>[k,JSON.parse(localStorage.getItem(k))])),Object.keys(ecData)),ecData);
+ console.log('PASS '+name+' ecommerce alerts, SKU lookup, stock valuation, margin filters and original data preservation');
+
 
 
 
