@@ -19,6 +19,7 @@ on:
       - 'scripts/test_tool_data_backup.cjs'
       - 'scripts/test_draft_backups.cjs'
       - 'scripts/test_native_backups.cjs'
+      - 'scripts/test_business_backups.cjs'
       - 'scripts/test_receipt_pdf_diagnostic.cjs'
       - '.github/workflows/data-lab-browser-test.yml'
   workflow_dispatch:
@@ -50,6 +51,8 @@ jobs:
         run: node scripts/test_receipt_ocr_parser.cjs
       - name: Test receipt archive transaction safety
         run: node scripts/test_receipt_archive_safety.cjs
+      - name: Test industry backup selection and migration
+        run: node scripts/test_business_backups.cjs
       - name: Test native restaurant and business ledger backup migration
         run: node scripts/test_native_backups.cjs
       - name: Test form, tax and ledger backup migration

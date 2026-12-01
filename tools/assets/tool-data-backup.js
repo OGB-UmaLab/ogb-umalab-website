@@ -38,5 +38,5 @@ function mountNative(anchor,body,o){
 }
 function nativeObject(raw){if(typeof raw!=="string"||raw.length>6000000)throw Error("保存形式・容量を確認してください。");const x=JSON.parse(raw);if(!x||typeof x!=="object"||Array.isArray(x)||x.version!==1)throw Error("保存形式が一致しません。");return x}
 function withoutDate(x){const {savedAt,...data}=x;return data}
-globalThis.OGBToolDataBackup={mount,mountDraft,mountNative,nativeObject,withoutDate,fieldValues};
+globalThis.OGBToolDataBackup={mount,mountDraft,mountNative,nativeObject,withoutDate,fieldValues,protectFile:protect,unprotectFile:unprotect,isProtectedFile:protectedFile};
 })();
