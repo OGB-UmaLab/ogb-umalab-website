@@ -1,7 +1,7 @@
 name: Data Lab browser tests
 on:
   push:
-    branches: [main, 'feature/business-fiscal-settings']
+    branches: [main]
     paths:
       - 'tools/**'
       - 'examples/**'
