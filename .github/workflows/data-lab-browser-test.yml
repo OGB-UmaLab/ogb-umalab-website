@@ -15,6 +15,7 @@ on:
       - 'scripts/test_receipt_ocr_parser.cjs'
       - 'scripts/test_receipt_ocr_browser.cjs'
       - 'scripts/test_receipt_archive_safety.cjs'
+      - 'scripts/test_receipt_pdf_diagnostic.cjs'
       - '.github/workflows/data-lab-browser-test.yml'
   workflow_dispatch:
 jobs:
@@ -45,6 +46,8 @@ jobs:
         run: node scripts/test_receipt_ocr_parser.cjs
       - name: Test receipt archive transaction safety
         run: node scripts/test_receipt_archive_safety.cjs
+      - name: Diagnose isolated PDF rendering compatibility
+        run: node scripts/test_receipt_pdf_diagnostic.cjs
       - name: Test real receipt OCR with synthetic image
         run: node scripts/test_receipt_ocr_browser.cjs
       - name: Test complete restaurant store workflow
