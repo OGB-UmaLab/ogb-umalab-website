@@ -130,7 +130,7 @@ function validBackupRaw(slug,raw){
  if(!Object.hasOwn(draftRegistry,slug)||typeof raw!=="string")return false;
  const info=draftRegistry[slug],meta=draftMeta(raw,info.kind);
  if(!meta||meta.state!=="saved")return false;
- try{const x=JSON.parse(raw);if(slug==="inventory-turnover"){const f=x.fields;return x.tool===slug&&raw.length<=1500000&&Object.keys(f).length===6&&["from","to","mode","stock","sales"].every(k=>typeof f[k]==="string")&&["","sales","out"].includes(f.mode)&&typeof f.scope==="boolean"&&["from","to"].every(k=>f[k]===""||/^\d{4}-\d{2}-\d{2}$/.test(f[k]));}return !["row","form"].includes(info.kind)||x.tool===slug}catch{return false}
+ try{const x=JSON.parse(raw);if(slug==="inventory-turnover"){const f=x.fields;return x.tool===slug&&raw.length<=1500000&&[6,7].includes(Object.keys(f).length)&&Object.keys(f).every(k=>["from","to","mode","stock","sales","scope","costs"].includes(k))&&(!Object.hasOwn(f,"costs")||typeof f.costs==="string")&&["from","to","mode","stock","sales"].every(k=>typeof f[k]==="string")&&["","sales","out"].includes(f.mode)&&typeof f.scope==="boolean"&&["from","to"].every(k=>f[k]===""||/^\d{4}-\d{2}-\d{2}$/.test(f[k]));}return !["row","form"].includes(info.kind)||x.tool===slug}catch{return false}
 }
 function makeBackup(storage,scope="all",selected=null,includeWork=true,includeSettings=true){
  const allowed=backupScope(scope);
