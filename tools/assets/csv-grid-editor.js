@@ -67,4 +67,10 @@ forget.addEventListener("click",()=>{try{if(!confirm("この端末に保存し�
 raw.addEventListener("input",()=>persist());raw.addEventListener("ogb:csv-loaded",()=>persist());for(const el of settingEls)el.addEventListener("input",()=>persist());for(const id of ["sample","clear"])document.getElementById(id).addEventListener("click",()=>persist());
 window.addEventListener("storage",e=>{if(e.key===draftKey||e.key===null){auto.checked=false;try{storedRaw=localStorage.getItem(draftKey);refresh();draftStatus.textContent="別画面で保存データが変更されました。自動保存を停止しました。"}catch{draftStatus.textContent="保存データを確認できません。"}}});
 
+
+const unsaved=node("p"),exitLabel=node("label"),exitCheck=node("input");unsaved.id="csvUnsavedStatus";unsaved.setAttribute("role","status");exitCheck.type="checkbox";exitCheck.id="csvUnsavedExitGuard";exitCheck.style.width="auto";exitLabel.append(exitCheck,document.createTextNode(" 未保存の入力があるときにページを閉じる前に警告する"));draftPanel.append(unsaved,exitLabel);
+let dirty=false,exitBound=false;function warnExit(e){if(dirty){e.preventDefault();e.returnValue=""}}
+function refreshUnsaved(){try{const latest=localStorage.getItem(draftKey),old=decode(latest);const clean=old&&JSON.stringify({version:old.version,labels:old.labels,settings:old.settings,data:old.data})===JSON.stringify(snapshot());dirty=!clean&&JSON.stringify(snapshot())!==initialSnapshot;unsaved.textContent=dirty?"未保存の入力があります。今の入力を保存してください。":clean?"現在の入力は端末内の保存内容と一致しています。":"未保存の変更はありません。"}catch{dirty=JSON.stringify(snapshot())!==initialSnapshot;unsaved.textContent=dirty?"未保存の入力があります。端末内の保存状態を確認できません。":"端末内の保存状態を確認できません。"}const enable=exitCheck.checked&&dirty;if(enable&&!exitBound){window.addEventListener("beforeunload",warnExit);exitBound=true}else if(!enable&&exitBound){window.removeEventListener("beforeunload",warnExit);exitBound=false}}
+for(const event of ["input","change","click","ogb:csv-loaded"])document.addEventListener(event,()=>queueMicrotask(refreshUnsaved));window.addEventListener("storage",refreshUnsaved);refreshUnsaved();
+
 })();

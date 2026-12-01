@@ -89,6 +89,13 @@ for(const [name,engine] of [['Chromium',chromium],['WebKit',webkit]]){const b=aw
  await p.goto(origin+'/tools/?backup=restaurant#backup-entry');await p.locator('#ogbBackupIncludeReceipts').uncheck();const closingFile=await download(p,'#ogbBackupExport');assert.deepEqual(JSON.parse(closingFile.toString()).settings.find(s=>s.id==='fiscal-close').value,closeRecord);
  await q.goto(origin+'/tools/?backup=restaurant#backup-entry');await q.locator('#ogbBackupFile').setInputFiles({name:'closing.json',mimeType:'application/json',buffer:closingFile});await q.locator('[data-backup-setting="fiscal-close"]').waitFor();await q.locator('#ogbBackupApply').click();await q.waitForFunction(()=>document.querySelector('#ogbBackupStatus').textContent.includes('移行設定：復元 1種類'));assert.deepEqual(await q.evaluate(k=>JSON.parse(localStorage.getItem(k)),closeKey),closeRecord);
  console.log('PASS '+name+' fiscal checklist, inventory opening CSV, cash balance carryover and closing record backup');
+ await p.goto(origin+'/tools/#backup-entry');await p.locator('#ogbBackupScope').selectOption('all');await p.locator('#ogbBackupIncludeReceipts').check();await download(p,'#ogbBackupExport');await p.waitForFunction(()=>document.querySelector('#ogbBackupSafetyStatus').textContent.includes('保存内容は一致'));
+ const history=await p.evaluate(()=>JSON.parse(localStorage.getItem('ogb-backup-safety-v1')));assert.equal(history.full.complete,true);
+ await p.evaluate(()=>{const k='ogb-product-ledger-v1',v=JSON.parse(localStorage.getItem(k));v[0][1]='変更商品';localStorage.setItem(k,JSON.stringify(v))});await p.locator('#ogbBackupSafetyRefresh').click();await p.waitForFunction(()=>document.querySelector('#ogbBackupSafetyStatus').textContent.includes('保存データが変更'));
+ await p.locator('#ogbBackupScope').selectOption('restaurant');await download(p,'#ogbBackupExport');assert.equal(await p.evaluate(()=>JSON.parse(localStorage.getItem('ogb-backup-safety-v1')).full.hash),history.full.hash);
+ await p.goto(origin+'/tools/cash-flow-planner/');await p.locator('#opening').fill('654321');assert.match(await p.locator('#csvUnsavedStatus').innerText(),/未保存の入力があります/);await p.locator('#csvUnsavedExitGuard').check();assert.equal(await p.evaluate(()=>{const e=new Event('beforeunload',{cancelable:true});window.dispatchEvent(e);return e.defaultPrevented}),true);await p.locator('#csvDraftSave').click();assert.match(await p.locator('#csvUnsavedStatus').innerText(),/保存内容と一致/);assert.equal(await p.evaluate(()=>{const e=new Event('beforeunload',{cancelable:true});window.dispatchEvent(e);return e.defaultPrevented}),false);
+ console.log('PASS '+name+' backup history, full versus scoped changes, dirty input indication and optional exit protection');
+
 
 
 
