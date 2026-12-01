@@ -104,6 +104,9 @@ for(const [name,engine] of [['Chromium',chromium],['WebKit',webkit]]){const b=aw
  await p.goto(origin+'/tools/');await p.evaluate(()=>{const key='ogb-csv-grid-draft-v1:/tools/shop-monthly-profit/',x=JSON.parse(localStorage.getItem(key)),months=y=>Array.from({length:12},(_,i)=>{const n=i+3;return String(y+Math.floor(n/12))+'-'+String(n%12+1).padStart(2,'0')});x.data=x.labels.join(',')+'\n'+[...months(2028).map(m=>m+',80000,10000,20000,10000'),...months(2029).map(m=>m+',100000,20000,30000,10000')].join('\n');localStorage.setItem(key,JSON.stringify(x))});
  await p.goto(origin+'/tools/business/restaurant/');assert.match(await p.locator('#ogbFiscalDash-comparison').innerText(),/0円/);assert.match(await p.locator('#ogbFiscalDash-current').innerText(),/480,000円/);
  console.log('PASS '+name+' five industry fiscal dashboards, monthly coverage, full-year comparison and backup change status');
+ await p.goto(origin+'/tools/annual-income-summary/');await p.locator('#sales').fill('123456');assert.match(await p.locator('#taxUnsavedStatus').innerText(),/未保存の入力があります/);await p.locator('#taxUnsavedExitGuard').check();assert.equal(await p.evaluate(()=>{const e=new Event('beforeunload',{cancelable:true});window.dispatchEvent(e);return e.defaultPrevented}),true);await p.locator('#taxDraftSave').click();assert.match(await p.locator('#taxUnsavedStatus').innerText(),/保存内容と一致/);assert.equal(await p.evaluate(()=>{const e=new Event('beforeunload',{cancelable:true});window.dispatchEvent(e);return e.defaultPrevented}),false);
+ console.log('PASS '+name+' tax input dirty indication and optional exit protection');
+
 
 
 

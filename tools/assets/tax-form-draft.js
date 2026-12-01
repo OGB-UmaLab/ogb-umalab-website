@@ -12,13 +12,19 @@ saveBtn.addEventListener("click",()=>{try{const latest=localStorage.getItem(key)
 function restoreFields(fields){reset();for(const id of cfg.modes){const e=byId(id);e.value=fields[id];e.dispatchEvent(new Event("change",{bubbles:true}))}
 for(const e of els)e.value=fields[e.id];
 for(const e of els)if(!cfg.modes.includes(e.id))e.dispatchEvent(new Event("input",{bubbles:true}));
-for(const e of document.querySelectorAll('main input[type="checkbox"]'))e.checked=false;
+for(const e of document.querySelectorAll('main input[type="checkbox"]:not(#taxUnsavedExitGuard)'))e.checked=false;
 invalidateIfNeeded();status.textContent="保存した入力を復元しました。適用条件を再確認して計算してください。";restored=stored}
-const formState=()=>JSON.stringify([snapshot(),[...document.querySelectorAll('main input[type="checkbox"]')].map(e=>e.checked)]),initialState=formState();
+const formState=()=>JSON.stringify([snapshot(),[...document.querySelectorAll('main input[type="checkbox"]:not(#taxUnsavedExitGuard)')].map(e=>e.checked)]),initialState=formState();
 window.OGBTaxDraft={prepareHandoff(){if(!available)return;const latest=localStorage.getItem(key);if(latest!==stored){stored=latest;refresh()}if(latest===null)return;const fields=parse(latest);if(restored===latest||JSON.stringify(fields)===JSON.stringify(snapshot()))return;if(formState()!==initialState)throw Error("保存済みの入力と編集中の入力があります。先に保存・復元して確認してください。");restoreFields(fields)}};
 restoreBtn.addEventListener("click",()=>{try{stored=localStorage.getItem(key);refresh();if(stored===null)throw Error("保存データがありません。");const fields=parse(stored);if(!confirm("現在の入力を保存内容で置き換えますか？ 適用条件のチェックは再確認が必要です。"))return;restoreFields(fields)}catch(e){status.textContent="復元できませんでした。"+e.message}});
 function invalidateIfNeeded(){if(typeof invalidate==="function")invalidate();else if(typeof resetResult==="function")resetResult()}
 deleteBtn.addEventListener("click",()=>{try{if(!confirm("この端末に保存した税務入力を削除しますか？"))return;localStorage.removeItem(key);stored=null;refresh();status.textContent="保存データを削除しました。現在の画面の入力は残っています。"}catch(e){status.textContent="削除できませんでした。"}});
 window.addEventListener("storage",e=>{if(e.key===key||e.key===null){try{stored=localStorage.getItem(key);refresh();status.textContent="別の画面で保存データが変更されました。"}catch{status.textContent="保存データを確認できません。"}}});
 if(globalThis.OGBToolDataBackup){const B=OGBToolDataBackup,slug=location.pathname.split("/").filter(Boolean).filter(s=>s!=="index.html").pop(),serialize=data=>JSON.stringify({version:1,year:2026,fields:data,savedAt:new Date().toISOString()});B.mountDraft(panel,null,{slug,key,schema:["tax-form-v1",2026,cfg.ids,cfg.modes],title:"税務入力のバックアップ・端末移行",description:"2026年分の金額・選択項目を保存します。適用条件や確認チェックは復元しません。復元後に条件を再確認して計算してください。税務情報は安全な場所に保管してください。",count:data=>Object.keys(data).length,current:snapshot,parse:raw=>B.fieldValues(parse(raw),els),serialize,pristine:()=>formState()===initialState,apply(data,raw){stored=raw;restoreFields(data);refresh();status.textContent="バックアップから税務入力を復元・端末保存しました。適用条件を再確認してください。"}})}
+
+const unsaved=node("p"),exitLabel=node("label"),exitCheck=node("input");unsaved.id="taxUnsavedStatus";unsaved.setAttribute("role","status");exitCheck.type="checkbox";exitCheck.id="taxUnsavedExitGuard";exitCheck.style.width="auto";exitLabel.append(exitCheck,document.createTextNode(" 未保存の入力があるときにページを閉じる前に警告する"));panel.append(unsaved,exitLabel);
+let cleanInput=JSON.stringify(snapshot()),dirty=false,exitBound=false;function warnExit(e){if(dirty){e.preventDefault();e.returnValue=""}}
+function refreshUnsaved(){const current=JSON.stringify(snapshot());try{const raw=localStorage.getItem(key),clean=raw!==null&&JSON.stringify(parse(raw))===current;if(clean)cleanInput=current;dirty=!clean&&current!==cleanInput;unsaved.textContent=dirty?"未保存の入力があります。端末内に保存してください。":clean?"現在の入力は端末内の保存内容と一致しています。":"未保存の変更はありません。"}catch{dirty=current!==cleanInput;unsaved.textContent=dirty?"未保存の入力があります。端末内の保存状態を確認できません。":"端末内の保存状態を確認できません。"}const enable=exitCheck.checked&&dirty;if(enable&&!exitBound){window.addEventListener("beforeunload",warnExit);exitBound=true}else if(!enable&&exitBound){window.removeEventListener("beforeunload",warnExit);exitBound=false}}
+for(const event of ["input","change","click","ogb:draft-changed"])document.addEventListener(event,()=>queueMicrotask(refreshUnsaved));window.addEventListener("storage",refreshUnsaved);refreshUnsaved();
+
 })();
