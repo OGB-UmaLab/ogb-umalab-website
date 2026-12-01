@@ -1,7 +1,7 @@
 name: Data Lab browser tests
 on:
   push:
-    branches: [main, 'feature/shop-weekday-forecast']
+    branches: [main]
     paths:
       - 'tools/**'
       - 'examples/**'
