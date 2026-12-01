@@ -1,9 +1,9 @@
 (()=>{"use strict";
-const enc=new TextEncoder(),dec=new TextDecoder("utf-8",{fatal:true}),magic="OGBTBK01",encryptedMagic="OGBTBE01",maxBytes=2*1024*1024;
+const enc=new TextEncoder(),dec=new TextDecoder("utf-8",{fatal:true}),magic="OGBTBK01",encryptedMagic="OGBTBE01",maxBytes=20*1024*1024;
 const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b),same=(a,b)=>a.length===b.length&&a.every((v,i)=>v===b[i]);
 async function sha(b){return new Uint8Array(await crypto.subtle.digest("SHA-256",b))}
 async function fingerprint(data){return [...await sha(enc.encode(JSON.stringify(data)))].map(n=>n.toString(16).padStart(2,"0")).join("")}
-async function encode(adapter,data){const payload=enc.encode(JSON.stringify({version:1,slug:adapter.slug,schema:adapter.schema,data}));if(payload.length>maxBytes)throw Error("バックアップは2MBまでです。");const header=new Uint8Array(44);header.set(enc.encode(magic));new DataView(header.buffer).setUint32(8,payload.length);header.set(await sha(payload),12);return new Blob([header,payload],{type:"application/octet-stream"})}
+async function encode(adapter,data){const payload=enc.encode(JSON.stringify({version:1,slug:adapter.slug,schema:adapter.schema,data}));if(payload.length>maxBytes)throw Error("バックアップは20MBまでです。");const header=new Uint8Array(44);header.set(enc.encode(magic));new DataView(header.buffer).setUint32(8,payload.length);header.set(await sha(payload),12);return new Blob([header,payload],{type:"application/octet-stream"})}
 async function decode(adapter,file){if(!(file instanceof Blob)||file.size<44||file.size>maxBytes+44)throw Error("バックアップファイルの形式・容量を確認してください。");const header=new Uint8Array(await file.slice(0,44).arrayBuffer()),len=new DataView(header.buffer).getUint32(8);if(!same(header.slice(0,8),enc.encode(magic))||len!==file.size-44)throw Error("入力表のバックアップファイルではありません。");const payload=new Uint8Array(await file.slice(44).arrayBuffer());if(!same(await sha(payload),header.slice(12)))throw Error("バックアップの照合に失敗しました。ファイルが破損している可能性があります。");const o=JSON.parse(dec.decode(payload));if(!o||o.version!==1||o.slug!==adapter.slug||!equal(o.schema,adapter.schema))throw Error("別のツール用、または対応していない形式のバックアップです。元のツールで復元してください。");return adapter.preview(o.data)}
 async function key(pw,salt){if(typeof pw!=="string"||pw.length<12||pw.length>128)throw Error("パスワードは12〜128文字で入力してください。");const bytes=enc.encode(pw);try{const k=await crypto.subtle.importKey("raw",bytes,"PBKDF2",false,["deriveKey"]);return await crypto.subtle.deriveKey({name:"PBKDF2",hash:"SHA-256",salt,iterations:600000},k,{name:"AES-GCM",length:256},false,["encrypt","decrypt"])}finally{bytes.fill(0)}}
 async function protectedFile(file){return file.size>=8&&same(new Uint8Array(await file.slice(0,8).arrayBuffer()),enc.encode(encryptedMagic))}
@@ -24,13 +24,19 @@ function mount(anchor,body,adapter){
 }
 // Each existing draft keeps its own validation, storage format and restore routine.
 function mountDraft(anchor,body,o){
- const valid=data=>o.parse(o.serialize(data)),initial=()=>o.pristine(),state=()=>{o.guard?.();const raw=localStorage.getItem(o.key),current=valid(o.current()),saved=raw===null?null:o.parse(raw);return {raw,current,saved,pristine:initial()}};
- const adapter={slug:o.slug,schema:o.schema,title:o.title,description:o.description,unit:o.unit||"項目",count:o.count,
+ const valid=data=>o.parse(o.serialize(data)),initial=()=>o.pristine(),state=()=>{o.guard?.();const raw=localStorage.getItem(o.key),source=o.current(),current=source===null?null:valid(source),saved=raw===null?null:o.parse(raw);return {raw,current,saved,pristine:initial()}};
+ const adapter={slug:o.slug,schema:o.schema,title:o.title,description:o.description,unit:o.unit||"項目",count:data=>data===null?0:o.count(data),
  capture(){const s=state();if(s.saved!==null&&!equal(s.current,s.saved)&&!s.pristine)throw Error("編集中の入力と端末に保存した入力が異なります。両方を確保し、使用する入力を確認してください。");return s.saved!==null&&s.pristine?s.saved:s.current},
  preview(incoming){const data=valid(incoming),s=state();if(!this.count(data))throw Error("保存する入力データがありません。");if((s.saved!==null&&!equal(s.saved,data))||(!s.pristine&&!equal(s.current,data)))throw Error("復元先に異なる入力があります。上書き・自動結合は行いません。既存データを別途保存してください。");return {data,baseline:JSON.stringify(s)}},
  apply(p){const q=this.preview(p.data);if(q.baseline!==p.baseline)throw Error("確認後に入力が更新されました。再度確認してください。");const s=state(),raw=s.raw===null?o.serialize(q.data):s.raw;if(s.raw===null)localStorage.setItem(o.key,raw);o.apply(q.data,raw);if(!equal(valid(o.current()),q.data))throw Error("端末への保存は完了しましたが、画面への復元内容が一致しません。保存内容を確認してください。");document.dispatchEvent(new Event("ogb:draft-changed"));return this.count(q.data)}
  };mount(anchor,body,adapter)
 }
 function fieldValues(fields,els){const out={};for(const e of els){const v=fields[e.id];if(e.type==="checkbox"){if(typeof v!=="boolean")throw Error("確認項目の形式が不正です。")}else{const probe=e.cloneNode(true);probe.value=v;if(probe.value!==v)throw Error("保存された入力値を現在の入力欄に復元できません："+e.id)}out[e.id]=v}return out}
-globalThis.OGBToolDataBackup={mount,mountDraft,fieldValues};
+function mountNative(anchor,body,o){
+ const initial=JSON.stringify(o.current());
+ mountDraft(anchor,body,{...o,schema:["native-draft-v1",o.key],title:o.title||"業務データのバックアップ・端末移行",description:o.description||"登録済みの業務データを保存します。未登録の入力・取込元ファイル・計算結果は対象外です。復元先に異なるデータがある場合は上書きしません。",pristine:()=>JSON.stringify(o.current())===initial&&(!o.empty||o.empty())});
+}
+function nativeObject(raw){if(typeof raw!=="string"||raw.length>6000000)throw Error("保存形式・容量を確認してください。");const x=JSON.parse(raw);if(!x||typeof x!=="object"||Array.isArray(x)||x.version!==1)throw Error("保存形式が一致しません。");return x}
+function withoutDate(x){const {savedAt,...data}=x;return data}
+globalThis.OGBToolDataBackup={mount,mountDraft,mountNative,nativeObject,withoutDate,fieldValues};
 })();
