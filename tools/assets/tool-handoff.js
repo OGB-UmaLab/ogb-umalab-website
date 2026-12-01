@@ -8,7 +8,7 @@ function sendPayload(source,dest,label,payload){
  if(!known(source)||!known(dest)||source===dest)throw Error("引継ぎ先を確認してください。");
  if(typeof payload.csv!=="string"||!payload.csv||payload.csv.length>limit)throw Error("引継ぎデータが大きすぎます。CSV保存をご利用ください。");
  if(!confirm("同じタブで"+label+"へ移動します。現在の入力を残す必要がある場合は先に保存してください。進みますか？"))return false;
- sessionStorage.setItem(key,JSON.stringify({v:1,created:Date.now(),source,dest,csv:payload.csv,day:payload.day}));location.assign("../"+dest+"/");return true;
+ sessionStorage.setItem(key,JSON.stringify({v:1,created:Date.now(),source,dest,csv:payload.csv,day:payload.day}));location.assign(/^\/tools\/business\//.test(location.pathname)?"../../"+dest+"/":"../"+dest+"/");return true;
 }
 let activeConfig=null;
 function init(cfg,getPayload,receivePayload){activeConfig=cfg;const guard=byId(cfg.guard||"export");
