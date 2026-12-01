@@ -1,7 +1,7 @@
 name: Data Lab browser tests
 on:
   push:
-    branches: [main]
+    branches: [main, 'feature/small-shop-management-dashboard']
     paths:
       - 'tools/**'
       - 'examples/**'
