@@ -1,0 +1,33 @@
+'use strict';
+const {chromium,webkit}=require('playwright');
+const assert=require('node:assert/strict');
+const fs=require('node:fs/promises');
+const http=require('node:http');
+const path=require('node:path');
+const root=path.resolve(__dirname,'..');
+const mime={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.json':'application/json; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg','.webp':'image/webp'};
+const server=http.createServer(async(req,res)=>{try{
+ let p=decodeURIComponent(new URL(req.url,'http://localhost').pathname);if(p.endsWith('/'))p+='index.html';
+ const f=path.resolve(root,'.'+p);if(!f.startsWith(root+path.sep)){res.writeHead(403);return res.end();}
+ const b=await fs.readFile(f);res.writeHead(200,{'Content-Type':mime[path.extname(f)]||'application/octet-stream'});res.end(b);
+ }catch(e){res.writeHead(404);res.end();}});
+
+
+
+
+
+const slugs=["channel-profit-report","inventory-aging","product-margin-report","purchase-receiving","shipping-cost-report","stocktake-reconcile","supplier-payment-reconcile"];
+(async()=>{await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const origin='http://127.0.0.1:'+server.address().port;
+for(const [name,engine] of [['Chromium',chromium],['WebKit',webkit]]){const b=await engine.launch();try{
+ for(const slug of slugs){const src=await b.newContext({acceptDownloads:true}),dest=await b.newContext();try{
+ const url=origin+'/tools/'+slug+'/',p=await src.newPage(),q=await dest.newPage();p.on('dialog',d=>d.accept());q.on('dialog',d=>d.accept());await p.goto(url);const rows=await p.evaluate(()=>{const first=document.querySelector('#entryRows tr'),inputs=[...first.querySelectorAll('input')];const values=inputs.map((x,i)=>x.type==='date'?'2026-12-01':x.type==='number'?'125':'TEST-'+i);values.forEach((v,i)=>{inputs[i].value=v;inputs[i].dispatchEvent(new Event('input',{bubbles:true}))});document.querySelector('#addRow').click();const second=[...document.querySelector('#entryRows tr:last-child').querySelectorAll('input')];second[0].value='PARTIAL';second[0].dispatchEvent(new Event('input',{bubbles:true}));return [values,second.map(x=>x.value)]});
+ await p.locator('#ogbToolBackupPanel > summary').click();assert.equal(await p.locator('#ogbToolBackupPasswordOptions').evaluate(el=>el.open),false);await p.waitForFunction(()=>document.querySelector('#ogbToolBackupWarning').textContent.includes('まだバックアップ'));const download=p.waitForEvent('download');await p.locator('#ogbToolBackupPlain').click();const file=await download;const bytes=await fs.readFile(await file.path());assert.match(file.suggestedFilename(),/\.ogbtbk$/);assert.equal(bytes.subarray(0,8).toString(),'OGBTBK01');await p.waitForFunction(()=>document.querySelector('#ogbToolBackupHistory').textContent.includes('通常保存'));
+ await q.goto(url);await q.locator('#ogbToolBackupPanel > summary').click();const input=q.locator('#ogbToolBackupImport');await input.setInputFiles({name:'backup.ogbtbk',mimeType:'application/octet-stream',buffer:bytes});await q.waitForFunction(()=>document.querySelector('#ogbToolBackupStatus').textContent.includes('復元完了：2行'));assert.deepEqual(await q.locator('#entryRows tr').evaluateAll(rs=>rs.map(r=>[...r.querySelectorAll('input')].map(x=>x.value))),rows);assert.equal(await q.locator('#ogbGridAuto').isChecked(),false);
+ await q.reload();await q.locator('#ogbGridRestore').click();assert.deepEqual(await q.locator('#entryRows tr').evaluateAll(rs=>rs.map(r=>[...r.querySelectorAll('input')].map(x=>x.value))),rows);await q.locator('#ogbToolBackupPanel > summary').click();await input.setInputFiles({name:'backup.ogbtbk',mimeType:'application/octet-stream',buffer:bytes});await q.waitForFunction(()=>document.querySelector('#ogbToolBackupStatus').textContent.includes('復元完了：2行'));await q.locator('#entryRows tr').first().locator('input').first().fill('OTHER');await input.setInputFiles({name:'backup.ogbtbk',mimeType:'application/octet-stream',buffer:bytes});await q.waitForFunction(()=>document.querySelector('#ogbToolBackupStatus').textContent.includes('異なる入力表'));assert.equal(await q.locator('#entryRows tr').first().locator('input').first().inputValue(),'OTHER');
+ if(slug===slugs[0]){const pwd='test-grid-backup-password-2026';await p.locator('#ogbToolBackupPasswordOptions > summary').click();await p.locator('#ogbToolBackupPassword').fill(pwd);await p.locator('#ogbToolBackupConfirm').fill(pwd);const d=p.waitForEvent('download');await p.locator('#ogbToolBackupSecure').click();const secure=await d,encrypted=await fs.readFile(await secure.path());assert.equal(encrypted.subarray(0,8).toString(),'OGBTBE01');const third=await b.newContext();try{const z=await third.newPage();z.on('dialog',d=>d.accept());await z.goto(url);await z.locator('#ogbToolBackupPanel > summary').click();const imp=z.locator('#ogbToolBackupImport');await imp.setInputFiles({name:'backup.ogbtbe',mimeType:'application/octet-stream',buffer:encrypted});await z.waitForFunction(()=>document.querySelector('#ogbToolBackupStatus').textContent.includes('パスワード付きファイルです'));await z.locator('#ogbToolBackupPassword').fill('wrong-password-2026');await z.locator('#ogbToolBackupRetry').click();await z.waitForFunction(()=>document.querySelector('#ogbToolBackupStatus').textContent.includes('パスワードが違うか'));await z.locator('#ogbToolBackupPassword').fill(pwd);await z.locator('#ogbToolBackupRetry').click();await z.waitForFunction(()=>document.querySelector('#ogbToolBackupStatus').textContent.includes('復元完了：2行'));assert.deepEqual(await z.locator('#entryRows tr').evaluateAll(rs=>rs.map(r=>[...r.querySelectorAll('input')].map(x=>x.value))),rows);
+ await z.goto(origin+'/tools/'+slugs[1]+'/');await z.locator('#ogbToolBackupPanel > summary').click();await z.locator('#ogbToolBackupImport').setInputFiles({name:'wrong.ogbtbk',mimeType:'application/octet-stream',buffer:bytes});await z.waitForFunction(()=>document.querySelector('#ogbToolBackupStatus').textContent.includes('別のツール用'));assert.equal(await z.locator('#data').inputValue(),'');const bad=Buffer.from(bytes);bad[45]^=1;await z.locator('#ogbToolBackupImport').setInputFiles({name:'bad.ogbtbk',mimeType:'application/octet-stream',buffer:bad});await z.waitForFunction(()=>document.querySelector('#ogbToolBackupStatus').textContent.includes('照合に失敗'));assert.equal(await z.locator('#data').inputValue(),'');
+ }finally{await third.close()}}
+ console.log('PASS '+name+' '+slug+' ordinary backup, incomplete rows, reload recovery and conflict prevention');
+ }finally{await src.close();await dest.close()}}
+}finally{await b.close()}}
+})().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>server.close());

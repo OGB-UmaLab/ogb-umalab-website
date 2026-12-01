@@ -62,4 +62,17 @@ appendConfirmedExpenses(incoming){
  checkRows(current);const seen=new Set(current.map(r=>r[keyIndex]).filter(Boolean));const added=incoming.filter(r=>!seen.has(r[keyIndex]));if(current.length+added.length>1000)throw Error("明細は1,000件以内です。");const byKey=new Map(incoming.map(r=>[r[keyIndex],r])),counts=new Map();for(const r of current)counts.set(r[keyIndex],(counts.get(r[keyIndex])||0)+1);let filled=0;const merged=current.map(r=>{const src=byKey.get(r[keyIndex]);if(!src||counts.get(r[keyIndex])!==1)return r;return r.map((v,i)=>{if(fill.includes(i)&&v===""&&src[i]!==""){filled++;return src[i]}return v})});
  load([...merged,...added]);restoredDraftRaw=latest;msg.textContent="新規 "+added.length+"件、既存の空欄 "+filled+"項目を引き継ぎました。登録済みSKU "+(incoming.length-added.length)+"件の入力済み項目は維持しました。内容を確認してください。";return true
 }};
+
+if(globalThis.OGBToolDataBackup){
+ const slug=location.pathname.split("/").filter(Boolean).filter(s=>s!=="index.html").pop();
+ function checkedRows(data){if(!Array.isArray(data)||data.length>1000||data.some(r=>!Array.isArray(r)||r.length!==fields.length))throw Error("入力表の行数・列数を確認してください。");
+  for(const r of data)for(const [i,v] of r.entries()){if(typeof v!=="string"||v!==v.trim()||/[\r\n,]/.test(v)||v.length>10000)throw Error("入力表に保存できない項目があります。");if(!v)continue;if(types[i]==="date"){const d=document.createElement("input");d.type="date";d.value=v;if(d.value!==v)throw Error("日付を確認してください。")}if(types[i]==="number"&&(!/^\d+$/.test(v)||!Number.isSafeInteger(Number(v))))throw Error("数値は0以上の整数で入力してください。")}
+  return meaningful(data).map(r=>[...r])
+ }
+ function backupState(){const latest=localStorage.getItem(draftKey),current=checkedRows(rows());let saved=[];if(latest!==null){const d=JSON.parse(latest);if(!d||JSON.stringify(d.fields)!==JSON.stringify(fields))throw Error("保存済み入力表の形式が異なります。");saved=checkedRows(d.data)}return {current,saved,latest}}
+ const adapter={slug,schema:config.map(c=>[c.label,c.type]),capture(){const s=backupState();if(s.current.length&&s.saved.length&&!equalRows(s.current,s.saved))throw Error("編集中の入力と前回保存した入力が異なります。先にCSV保存などで両方を確保し、使用する入力を確認してください。");return s.current.length?s.current:s.saved},
+ preview(incoming){const data=checkedRows(incoming),s=backupState();if(!data.length)throw Error("バックアップに入力データがありません。");if((s.current.length&&!equalRows(s.current,data))||(s.saved.length&&!equalRows(s.saved,data)))throw Error("復元先に異なる入力表があります。上書き・自動結合は行いません。先に既存データを別途保存してください。");return {data,baseline:JSON.stringify(s)}},
+ apply(p){const verified=this.preview(p.data);if(verified.baseline!==p.baseline)throw Error("確認後に入力表が更新されました。再度確認してください。");const s=backupState();let next=s.latest;if(!s.saved.length){next=JSON.stringify({fields,data:verified.data,savedAt:new Date().toISOString()});localStorage.setItem(draftKey,next)}enable.checked=false;storedRaw=next;stored=JSON.parse(next);restoredDraftRaw=next;load(verified.data);draftButtons();status.textContent=" バックアップから入力表を復元しました。自動保存は停止中。";document.dispatchEvent(new Event("ogb:draft-changed"));return verified.data.length}};
+ OGBToolDataBackup.mount(draftBar,body,adapter);
+}
 })();
