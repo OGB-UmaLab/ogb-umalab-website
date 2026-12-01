@@ -66,6 +66,17 @@ for(const [name,engine] of [['Chromium',chromium],['WebKit',webkit]]){const b=aw
  await q.goto(origin+'/tools/#business-profile-entry');await q.locator('#ogbBusinessKind').selectOption('personal');assert.equal(await q.locator('#ogbBusinessClosing').inputValue(),'12');assert.equal(await q.locator('#ogbBusinessClosing').isDisabled(),true);assert.match(await q.locator('#ogbBusinessPeriod').innerText(),/2027-01-01 ～ 2027-12-31/);
  assert.deepEqual(await q.evaluate(k=>JSON.parse(localStorage.getItem(k)),profileKey),profile); // unsaved changes do not affect the profile.
  console.log('PASS '+name+' shared profile, cross-year and leap-year periods, initial short year, explicit application, backup and no overwrite');
+ await p.goto(origin+'/tools/#fiscal-year-archive-entry');const archiveBefore=await p.evaluate(()=>localStorage.getItem('ogb-product-ledger-v1'));
+ await p.locator('#ogbFiscalArchiveSave').click();await p.waitForFunction(()=>document.querySelector('#ogbFiscalArchiveStatus').textContent.includes('年度保管コピーを追加'));
+ const row=p.locator('[data-fiscal-archive]');await row.waitFor();assert.equal(await row.count(),1);assert.match(await row.innerText(),/2027-04-01 ～ 2028-03-31/);
+ const savedYear=await p.evaluate(()=>OGBFiscalArchive.list());assert.equal(savedYear[0].receipts,2);assert.equal(savedYear[0].learning,1);assert.equal(await p.evaluate(()=>localStorage.getItem('ogb-product-ledger-v1')),archiveBefore);
+ await p.reload();await row.waitFor();const yearlyFile=await download(p,'#ogbFiscalDownload-'+savedYear[0].id);assert.equal(yearlyFile.subarray(0,8).toString(),'OGBBIZ01');
+ await p.locator('#ogbFiscalNextYear').click();await p.waitForFunction(()=>document.querySelector('#ogbFiscalArchiveStatus').textContent.includes('管理対象期間を 2028-04-01'));
+ assert.equal(await p.evaluate(k=>JSON.parse(localStorage.getItem(k)).reference,profileKey),'2028-04-01');assert.equal(await p.evaluate(()=>localStorage.getItem('ogb-product-ledger-v1')),archiveBefore);assert.equal(await p.locator('#ogbFiscalNextYear').isDisabled(),true);assert.equal(await row.count(),1);
+ await p.locator('#ogbFiscalRestore-'+savedYear[0].id).click();await p.waitForFunction(()=>document.querySelector('#ogbBackupStatus').textContent.includes('まだ復元していません'));assert.equal(await p.locator('[data-backup-slug="product-ledger"]').isDisabled(),true);assert.equal(await p.evaluate(()=>localStorage.getItem('ogb-product-ledger-v1')),archiveBefore);
+ await p.locator('#ogbBackupCancel').click();await p.locator('#ogbFiscalRemove-'+savedYear[0].id).click();await p.waitForFunction(()=>document.querySelector('#ogbFiscalArchiveStatus').textContent.includes('保管コピーのみ削除'));assert.equal(await p.evaluate(async()=> (await OGBFiscalArchive.list()).length),0);assert.equal(await p.evaluate(()=>localStorage.getItem('ogb-product-ledger-v1')),archiveBefore);
+ console.log('PASS '+name+' fiscal archive retention, original file download, next fiscal year, restore preview and live ledger preservation');
+
 
 
  }finally{await src.close();await dst.close()}}finally{await b.close()}}
