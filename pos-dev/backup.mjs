@@ -1,0 +1,27 @@
+// Development-only journal backup validation. No network or external dependencies.
+import {validateSale,makeCashReversal} from "./core.mjs";
+export const BACKUP_LIMITS=Object.freeze({events:100000,abandoned:100000,bytes:32*1024*1024});
+const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const encoder=new TextEncoder(),equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+function id(v){if(typeof v!=="string"||!UUID.test(v))throw Error("Invalid backup ID");return v}
+function exact(v,keys){if(!v||typeof v!=="object"||Array.isArray(v)||![Object.prototype,null].includes(Object.getPrototypeOf(v))||Object.keys(v).length!==keys.length||keys.some(k=>!Object.hasOwn(v,k)))throw Error("Invalid backup fields")}
+function time(v){if(typeof v!=="string"||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(v)||!Number.isFinite(Date.parse(v))||new Date(v).toISOString()!==v)throw Error("Invalid backup timestamp");return v}
+function checkBytes(text){if(typeof text!=="string"||text.length>BACKUP_LIMITS.bytes||encoder.encode(text).length>BACKUP_LIMITS.bytes)throw Error("Backup exceeds size limit")}
+function event(v,reg,sales){if(!v||v.registerId!==reg)throw Error("Backup register mismatch");if(v.kind==="sale")return validateSale(v);if(v.kind!=="reversal")throw Error("Invalid backup event");exact(v,["version","kind","id","registerId","businessDate","createdAt","originalId","reason","refund","delta"]);const original=sales.get(id(v.originalId));if(!original)throw Error("Original sale missing");const clean=makeCashReversal({id:v.id,registerId:reg,businessDate:v.businessDate,createdAt:v.createdAt,reason:v.reason},original);if(v.version!==1||v.refund!==clean.refund||v.delta!==clean.delta)throw Error("Invalid reversal amounts");return clean}
+export function validateSnapshot(v){exact(v,["version","registerId","nextSequence","pending","entries","abandoned"]);if(v.version!==1||!Array.isArray(v.entries)||v.entries.length>BACKUP_LIMITS.events||!Array.isArray(v.abandoned)||v.abandoned.length>BACKUP_LIMITS.abandoned||v.nextSequence!==v.entries.length+1)throw Error("Invalid backup sequence or count");const reg=id(v.registerId),ids=new Set(),sales=new Map(),reversed=new Set();function unique(e){if(ids.has(e.id))throw Error("Duplicate backup ID");ids.add(e.id)}
+const entries=Array.from(v.entries,(row,i)=>{exact(row,["sequence","event"]);if(row.sequence!==i+1)throw Error("Backup sequence gap");const e=event(row.event,reg,sales);unique(e);if(e.kind==="sale")sales.set(e.id,e);else{if(reversed.has(e.originalId))throw Error("Duplicate reversal");reversed.add(e.originalId)}return {sequence:i+1,event:e}});
+const abandoned=Array.from(v.abandoned,row=>{exact(row,["id","event","abandonedAt","reason"]);const e=event(row.event,reg,sales);if(row.id!==e.id||row.reason!=="no-cash-moved")throw Error("Invalid abandoned record");unique(e);return {id:e.id,event:e,abandonedAt:time(row.abandonedAt),reason:"no-cash-moved"}}).sort((a,b)=>a.id.localeCompare(b.id));
+let pending=null;if(v.pending!==null){pending=event(v.pending,reg,sales);unique(pending);if(pending.kind==="reversal"&&reversed.has(pending.originalId))throw Error("Pending reversal already committed")}
+const clean={version:1,registerId:reg,nextSequence:entries.length+1,pending,entries,abandoned};checkBytes(JSON.stringify(clean));return clean}
+async function digest(payload){const bytes=await crypto.subtle.digest("SHA-256",encoder.encode(JSON.stringify(payload)));return Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,"0")).join("")}
+export async function encodeBackup(snapshot){const payload=validateSnapshot(snapshot),checksum=await digest(payload),text=JSON.stringify({format:"ogb-pos-development-backup",version:1,payload,checksum});checkBytes(text);return text}
+export async function decodeBackup(text){checkBytes(text);const v=JSON.parse(text);exact(v,["format","version","payload","checksum"]);if(v.format!=="ogb-pos-development-backup"||v.version!==1||typeof v.checksum!=="string"||!/^[0-9a-f]{64}$/.test(v.checksum))throw Error("Unsupported backup format");const payload=validateSnapshot(v.payload);if(await digest(payload)!==v.checksum)throw Error("Backup checksum mismatch");return payload}
+// Restore whole empty journal, exact duplicate, or verified append-only extension.
+// Never roll back, merge divergent histories, or replace an unresolved cash operation.
+export function planRestore(current,incoming){const old=validateSnapshot(current),next=validateSnapshot(incoming);if(old.registerId!==next.registerId)throw Error("Backup register mismatch");
+if(equal(old,next))return {kind:"identical",addedEntries:0,addedAbandoned:0,pending:old.pending!==null};
+const empty=old.entries.length===0&&old.abandoned.length===0&&old.pending===null;
+if(!empty&&(old.pending!==null||next.pending!==null))throw Error("Pending cash operation requires separate reconciliation; restore stopped");
+if(old.entries.length>next.entries.length||old.entries.some((r,i)=>!equal(r,next.entries[i])))throw Error("Existing journal differs or backup is older; restore stopped");
+const discarded=new Map(next.abandoned.map(r=>[r.id,r]));if(old.abandoned.some(r=>!discarded.has(r.id)||!equal(r,discarded.get(r.id))))throw Error("Existing abandoned IDs differ; restore stopped");
+return {kind:empty?"empty":"extension",addedEntries:next.entries.length-old.entries.length,addedAbandoned:next.abandoned.length-old.abandoned.length,pending:next.pending!==null}}

@@ -1,6 +1,7 @@
 // Development-only transactional journal. Do not deploy for actual sales.
 // One register, one pending cash operation, no remote or card/QR payment.
 import {makeCashSale,validateSale,makeCashReversal} from "./core.mjs";
+import {BACKUP_LIMITS,validateSnapshot,encodeBackup,decodeBackup,planRestore} from "./backup.mjs";
 const STORES=["state","events","abandoned"],STATE="register",UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const error=m=>new Error(m);
 function id(v){if(typeof v!=="string"||!UUID.test(v))throw error("Invalid ID");return v}
@@ -47,5 +48,12 @@ c.request(c.e.get(idValue),existing=>{if(existing!==undefined)throw error("Commi
 function recover(){return transact("readonly",(c,s)=>pending(c,registerId,s.pending,p=>c.done({registerId,nextSequence:s.nextSequence,pending:p,requiresCashReconciliation:p!==null})))}
 function getEntry(idValue){id(idValue);return transact("readonly",(c,s)=>c.request(c.e.get(idValue),v=>{if(v===undefined){c.done(null);return}stored(c,registerId,v,c.done)}))}
 function listEntries({after=0,limit=100}={}){if(!Number.isSafeInteger(after)||after<0||!Number.isInteger(limit)||limit<1||limit>1000)throw error("Invalid journal page");return transact("readonly",(c,s)=>{const out=[];const req=c.e.index("sequence").openCursor(IDBKeyRange.lowerBound(after,true));c.request(req,cur=>{if(!cur||out.length===limit){c.done(out);return}stored(c,registerId,cur.value,v=>{if(v.sequence!==after+out.length+1||v.sequence>=s.nextSequence)throw error("Journal sequence gap");out.push(v);if(out.length===limit)c.done(out);else cur.continue()})})})}
-return Object.freeze({registerId,prepareSale,prepareReversal,confirmCash,abandon,recover,getEntry,listEntries,close:()=>db.close()})
+// A single read transaction gives a consistent snapshot of state and both journals.
+function snapshot(c,s,fn){c.request(c.e.count(),n=>{if(n>BACKUP_LIMITS.events||n!==s.nextSequence-1)throw error("Journal sequence/count mismatch or backup limit");c.request(c.a.count(),aCount=>{if(aCount>BACKUP_LIMITS.abandoned)throw error("Abandoned backup limit");c.request(c.e.index("sequence").getAll(),entries=>c.request(c.a.getAll(),abandoned=>fn(validateSnapshot({version:1,registerId,nextSequence:s.nextSequence,pending:s.pending,entries,abandoned}))))})})}
+function readSnapshot(){return transact("readonly",(c,s)=>snapshot(c,s,c.done))}
+async function exportBackup(){return encodeBackup(await readSnapshot())}
+let restorePreview=null;
+async function previewRestore(text){restorePreview=null;const next=await decodeBackup(text),old=await readSnapshot(),plan=planRestore(old,next),token=crypto.randomUUID();restorePreview={token,old,next};return {token,...plan,registerId,existingEntries:old.entries.length,incomingEntries:next.entries.length,pendingId:next.pending?.id??null}}
+function restoreBackup(token,confirmation){if(confirmation!=="restore-verified"||!restorePreview||restorePreview.token!==token)throw error("Restore preview and explicit confirmation required");const {old,next}=restorePreview;restorePreview=null;return transact("readwrite",(c,s)=>snapshot(c,s,current=>{if(!equal(old,current))throw error("Journal changed after preview; preview again");const plan=planRestore(current,next);if(plan.kind==="identical"){c.done(plan);return}const ids=new Set(current.abandoned.map(r=>r.id));for(const row of next.entries.slice(current.entries.length))c.e.add(row);for(const row of next.abandoned)if(!ids.has(row.id))c.a.add(row);c.s.put({version:1,registerId,nextSequence:next.nextSequence,pending:next.pending},STATE);c.done(plan)}))}
+return Object.freeze({registerId,prepareSale,prepareReversal,confirmCash,abandon,recover,getEntry,listEntries,readSnapshot,exportBackup,previewRestore,restoreBackup,close:()=>{restorePreview=null;db.close()}})
 }
