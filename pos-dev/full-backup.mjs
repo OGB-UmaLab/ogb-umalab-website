@@ -1,0 +1,12 @@
+// Full register backup. Development format; no personal/customer/payment credentials.
+import {BACKUP_LIMITS,validateSnapshot,planRestore} from "./backup.mjs";
+import {validateCatalog} from "./catalog.mjs";
+import {encryptBackupText,decryptBackupText} from "./backup-crypto.mjs";
+const enc=new TextEncoder(),equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+function exact(v,keys){if(!v||typeof v!=="object"||Array.isArray(v)||Object.keys(v).length!==keys.length||keys.some(k=>!Object.hasOwn(v,k)))throw Error("Invalid full backup fields")}
+function size(s){if(typeof s!=="string"||s.length>BACKUP_LIMITS.bytes||enc.encode(s).length>BACKUP_LIMITS.bytes)throw Error("Full backup exceeds size limit")}
+export function validateFull(v){exact(v,["version","journal","catalog"]);if(v.version!==1)throw Error("Unsupported full backup version");const journal=validateSnapshot(v.journal),catalog=validateCatalog(v.catalog);if(journal.registerId!==catalog.registerId)throw Error("Full backup register mismatch");const clean={version:1,journal,catalog};size(JSON.stringify(clean));return clean}
+async function digest(v){return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",enc.encode(JSON.stringify(v)))),b=>b.toString(16).padStart(2,"0")).join("")}
+export async function encodeFull(v,password){const payload=validateFull(v),text=JSON.stringify({format:"ogb-pos-development-full",version:1,payload,checksum:await digest(payload)});size(text);return encryptBackupText(text,password)}
+export async function decodeFull(text,password){const plain=await decryptBackupText(text,password);size(plain);const v=JSON.parse(plain);exact(v,["format","version","payload","checksum"]);if(v.format!=="ogb-pos-development-full"||v.version!==1||typeof v.checksum!=="string"||!/^[0-9a-f]{64}$/.test(v.checksum))throw Error("Unsupported full backup format");const payload=validateFull(v.payload);if(await digest(payload)!==v.checksum)throw Error("Full backup checksum mismatch");return payload}
+export function planFull(oldInput,newInput){const old=validateFull(oldInput),next=validateFull(newInput),journal=planRestore(old.journal,next.journal),same=equal(old.catalog,next.catalog),empty=old.catalog.revision===0&&!old.catalog.products.length&&!old.catalog.categories.length;if(!same&&!empty)throw Error("Existing product catalog differs; full restore stopped");return {journal,catalog:same?"identical":"empty",products:next.catalog.products.length,categories:next.catalog.categories.length}}
