@@ -36,7 +36,7 @@ function prepare(proposed){id(proposed.id);if(proposed.registerId!==registerId)t
 const verified=ev=>{c.request(c.e.get(ev.id),old=>{if(old!==undefined){stored(c,registerId,old,x=>{if(!equal(x.event,ev))throw error("Transaction ID conflict");c.done({status:"committed",entry:x})});return}
 c.request(c.a.get(ev.id),discarded=>{if(discarded!==undefined)throw error("Abandoned transaction ID cannot be reused");
 pending(c,registerId,s.pending,p=>{if(p){if(!equal(p,ev))throw error("Another cash operation is pending; reconcile it first");c.done({status:"pending",event:p});return}
-const save=()=>cashRead(c,book=>{checkCashDay(book,ev.businessDate);c.s.put({...s,pending:ev},STATE);c.done({status:"pending",event:ev})});
+const save=()=>{if(s.nextSequence>BACKUP_LIMITS.events)throw error("Journal capacity reached; do not accept cash. Export and review retention before continuing");c.request(c.a.count(),n=>{if(n>=BACKUP_LIMITS.abandoned)throw error("Abandoned journal capacity reached; do not accept cash");cashRead(c,book=>{checkCashDay(book,ev.businessDate);c.s.put({...s,pending:ev},STATE);c.done({status:"pending",event:ev})})})};
 if(ev.kind==="reversal"){c.request(c.e.index("original").get(ev.originalId),oldReversal=>{if(oldReversal!==undefined)throw error("Original sale already reversed");save()})}else save()})})})};
 if(proposed.kind==="sale"){verified(validateSale(proposed));return}if(proposed.kind!=="reversal")throw error("Unsupported operation");c.request(c.e.get(id(proposed.originalId)),orig=>verified(validateReversal(proposed,validateSale(envelope(orig,registerId).event))))})}
 function prepareSale(input){return prepare(makeCashSale(input))}

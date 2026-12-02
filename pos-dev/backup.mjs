@@ -1,6 +1,6 @@
 // Development-only journal backup validation. No network or external dependencies.
 import {validateSale,makeCashReversal} from "./core.mjs";
-export const BACKUP_LIMITS=Object.freeze({events:100000,abandoned:100000,bytes:32*1024*1024});
+export const BACKUP_LIMITS=Object.freeze({events:100000,abandoned:100000,bytes:96*1024*1024});
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const encoder=new TextEncoder(),equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 function id(v){if(typeof v!=="string"||!UUID.test(v))throw Error("Invalid backup ID");return v}
