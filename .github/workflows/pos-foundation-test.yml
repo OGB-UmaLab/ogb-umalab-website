@@ -5,6 +5,8 @@ on:
     paths:
       - 'pos-dev/**'
       - 'tools/assets/pos-practice-receiver.mjs'
+      - 'tools/assets/pos-practice-inventory.mjs'
+      - 'tools/inventory-movement/index.html'
       - 'tools/business/small-shop/index.html'
       - 'scripts/test_pos_foundation.mjs'
       - 'scripts/test_pos_journal_browser.mjs'
@@ -32,6 +34,7 @@ jobs:
       - run: node --check pos-dev/cashbook.mjs
       - run: node --check pos-dev/transfer.mjs
       - run: node --check tools/assets/pos-practice-receiver.mjs
+      - run: node --check tools/assets/pos-practice-inventory.mjs
       - run: npm install --no-save --no-package-lock playwright
       - run: npx playwright install --with-deps chromium webkit
       - run: node scripts/test_pos_journal_browser.mjs
