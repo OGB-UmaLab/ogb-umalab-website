@@ -10,6 +10,7 @@ on:
       - 'tools/business/small-shop/index.html'
       - 'scripts/test_pos_foundation.mjs'
       - 'scripts/test_pos_journal_browser.mjs'
+      - 'scripts/test_pos_load.mjs'
       - '.github/workflows/pos-foundation-test.yml'
   workflow_dispatch:
 permissions:
@@ -17,7 +18,7 @@ permissions:
 jobs:
   foundation:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -39,3 +40,4 @@ jobs:
       - run: npm install --no-save --no-package-lock playwright
       - run: npx playwright install --with-deps chromium webkit
       - run: node scripts/test_pos_journal_browser.mjs
+      - run: node scripts/test_pos_load.mjs
