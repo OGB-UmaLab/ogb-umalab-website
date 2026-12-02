@@ -94,3 +94,26 @@ export async function previewRollingTransition(texts,active,archived,{password,p
  if(j.pending||b.pending||!b.days.at(-1)?.close||j.firstSequence!==last.firstSequence||j.nextSequence!==last.nextSequence||!equal(j.entries,last.entries)||!equal(j.abandoned,last.abandoned)||!equal(active.catalog,last.catalog)||!equal(b,last.cashbook))throw Error("Sealed period does not match current closed register");
  return {registerId:j.registerId,number:last.number,lastHash:ctx.lastHash,nextSequence:j.nextSequence,firstAllowedDate:nextDate(ctx.lastDate),products:active.catalog.products.length,entries:j.entries.length};
 }
+
+// Reporting-only aggregate, never accepted as a portable backup or restore input.
+// Validate the entire archived ID/sequence/refund history before the active period.
+export function validateReportingSnapshot(input){
+ if(input?.version!==3)return validateFull(input);
+ exact(input,["version","archived","active"]);
+ const old=input.archived,v=input.active;exact(old,["version","journal","catalog","cashbook"]);exact(v,["version","head","journal","catalog","cashbook"]);
+ const a=old.journal,j=v.journal,h=v.head;exact(a,["version","registerId","nextSequence","pending","entries","abandoned"]);exact(j,["version","registerId","firstSequence","nextSequence","pending","entries","abandoned"]);exact(h,["number","lastHash","firstSequence","firstAllowedDate"]);
+ const reg=a.registerId,boundary=cashDate(h.firstAllowedDate),ctx=periodJournalContext();
+ if(old.version!==2||v.version!==1||a.version!==1||j.version!==1||a.pending!==null||!Number.isSafeInteger(h.number)||h.number<1||h.number>PERIOD_LIMITS.files||!HEX.test(h.lastHash)||!Array.isArray(a.entries)||!Array.isArray(a.abandoned)||a.entries.length>h.number*BACKUP_LIMITS.events||a.abandoned.length>h.number*BACKUP_LIMITS.abandoned||a.nextSequence!==a.entries.length+1||j.registerId!==reg||j.firstSequence!==a.nextSequence||h.firstSequence!==a.nextSequence)throw Error("Reporting period boundary mismatch");
+ const entries=[],abandoned=[];
+ for(let i=0;i<a.entries.length;i+=BACKUP_LIMITS.events){const rows=a.entries.slice(i,i+BACKUP_LIMITS.events),part=validatePeriodJournal({firstSequence:ctx.nextSequence,nextSequence:ctx.nextSequence+rows.length,entries:rows,abandoned:[]},reg,ctx);for(const row of part.entries)entries.push(row)}
+ for(let i=0;i<a.abandoned.length;i+=BACKUP_LIMITS.abandoned){const part=validatePeriodJournal({firstSequence:ctx.nextSequence,nextSequence:ctx.nextSequence,entries:[],abandoned:a.abandoned.slice(i,i+BACKUP_LIMITS.abandoned)},reg,ctx);for(const row of part.abandoned)abandoned.push(row)}
+ const oldBook=validateCashBook(old.cashbook,reg,entries,{historical:true}),oldCat=validateCatalog(old.catalog);
+ if(oldBook.pending||!oldBook.days.length||oldBook.days.some(d=>!d.close||d.date>=boundary)||nextDate(oldBook.days.at(-1).date)!==boundary||oldCat.registerId!==reg)throw Error("Reporting archived cashbook mismatch");
+ const oldDates=new Set(oldBook.days.map(d=>d.date));for(const row of [...entries,...abandoned])if(row.event.businessDate>=boundary||!oldDates.has(row.event.businessDate))throw Error("Reporting archived record outside closed day");
+ const next=validatePeriodJournal(j,reg,ctx),pending=validatePeriodPending(j.pending,reg,ctx),catalog=validateCatalog(v.catalog),book=validateCashBook(v.cashbook,reg,next.entries);
+ if(catalog.registerId!==reg||catalog.revision<oldCat.revision||book.days.some(d=>d.date<boundary)||pending&&book.pending)throw Error("Reporting active cashbook mismatch");
+ const dates=new Set(book.days.map(d=>d.date));for(const row of [...next.entries,...next.abandoned])if(row.event.businessDate<boundary||!dates.has(row.event.businessDate))throw Error("Reporting active record outside day");
+ if(pending&&(!book.days.length||book.days.at(-1).close||book.days.at(-1).date!==pending.businessDate))throw Error("Reporting pending outside open day");
+ const cashbook=validateCashBook({version:1,registerId:reg,days:[...oldBook.days,...book.days],pending:book.pending,abandoned:[...oldBook.abandoned,...book.abandoned].sort()},reg,null,{historical:true});
+ return {version:2,journal:{version:1,registerId:reg,nextSequence:j.nextSequence,pending,entries:entries.concat(next.entries),abandoned:abandoned.concat(next.abandoned).sort((x,y)=>x.id.localeCompare(y.id))},catalog,cashbook};
+}
