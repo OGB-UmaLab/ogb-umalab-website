@@ -1,0 +1,22 @@
+name: POS foundation tests
+on:
+  push:
+    branches: ['feature/pos-secure-foundation']
+    paths:
+      - 'pos-dev/**'
+      - 'scripts/test_pos_foundation.mjs'
+      - '.github/workflows/pos-foundation-test.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  foundation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check pos-dev/core.mjs
+      - run: node scripts/test_pos_foundation.mjs
