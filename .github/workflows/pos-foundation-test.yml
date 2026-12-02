@@ -23,6 +23,8 @@ jobs:
       - run: node scripts/test_pos_foundation.mjs
       - run: node --check pos-dev/journal.mjs
       - run: node --check pos-dev/backup.mjs
+      - run: node --check pos-dev/backup-crypto.mjs
+      - run: node --check pos-dev/catalog.mjs
       - run: npm install --no-save --no-package-lock playwright
       - run: npx playwright install --with-deps chromium webkit
       - run: node scripts/test_pos_journal_browser.mjs
