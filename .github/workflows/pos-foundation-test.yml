@@ -13,6 +13,8 @@ on:
       - 'scripts/test_pos_load.mjs'
       - 'scripts/test_pos_annual.mjs'
       - 'scripts/test_pos_manifest.mjs'
+      - 'scripts/build_pos_practice_package.mjs'
+      - 'scripts/test_pos_isolation.mjs'
       - '.github/workflows/pos-foundation-test.yml'
   workflow_dispatch:
 permissions:
@@ -45,3 +47,4 @@ jobs:
       - run: node scripts/test_pos_journal_browser.mjs
       - run: node scripts/test_pos_load.mjs
       - run: node scripts/test_pos_annual.mjs
+      - run: node scripts/test_pos_isolation.mjs
