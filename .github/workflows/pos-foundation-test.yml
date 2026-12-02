@@ -4,6 +4,8 @@ on:
     branches: ['feature/pos-secure-foundation']
     paths:
       - 'pos-dev/**'
+      - 'tools/assets/pos-practice-receiver.mjs'
+      - 'tools/business/small-shop/index.html'
       - 'scripts/test_pos_foundation.mjs'
       - 'scripts/test_pos_journal_browser.mjs'
       - '.github/workflows/pos-foundation-test.yml'
@@ -29,6 +31,7 @@ jobs:
       - run: node --check pos-dev/practice.mjs
       - run: node --check pos-dev/cashbook.mjs
       - run: node --check pos-dev/transfer.mjs
+      - run: node --check tools/assets/pos-practice-receiver.mjs
       - run: npm install --no-save --no-package-lock playwright
       - run: npx playwright install --with-deps chromium webkit
       - run: node scripts/test_pos_journal_browser.mjs
