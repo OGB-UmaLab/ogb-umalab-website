@@ -31,6 +31,7 @@ jobs:
       - run: node --check pos-dev/catalog.mjs
       - run: node --check pos-dev/full-backup.mjs
       - run: node --check pos-dev/practice.mjs
+      - run: node --check pos-dev/practice-sw.js
       - run: node --check pos-dev/cashbook.mjs
       - run: node --check pos-dev/transfer.mjs
       - run: node --check tools/assets/pos-practice-receiver.mjs
