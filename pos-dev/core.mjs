@@ -18,3 +18,13 @@ export function validateSale(v){exact(v,["version","kind","id","registerId","bus
 // Pure full cash reversal proposal. The DB MUST verify original sale exists and atomically
 // enforce one reversal per sale, unique event ID, open period and authorized operation.
 export function makeCashReversal(input,sale){exact(input,["id","registerId","businessDate","createdAt","reason"]);const s=validateSale(sale),id=uuid(input.id),registerId=uuid(input.registerId),businessDate=day(input.businessDate),createdAt=timestamp(input.createdAt);if(id===s.id||businessDate<s.businessDate||createdAt<s.createdAt||registerId!==s.registerId||!["entry-error","customer-return"].includes(input.reason))throw Error("Invalid reversal");return {version:1,kind:"reversal",id,registerId,businessDate,createdAt,originalId:s.id,reason:input.reason,refund:s.cart.total,delta:-s.cart.total}}
+
+// Discount proposals only: retain the version-1 sale schema and final yen amounts.
+// Percentage inputs are whole percent; the discount itself is rounded down to yen.
+export function percentageDiscount(amount,percent){integer(amount,0,LIMITS.total);integer(percent,0,100);return Number(BigInt(amount)*BigInt(percent)/100n)}
+export function applyLinePercent(input,index,percent){const current=calculateCart(input);integer(index,0,current.lines.length-1);const next=cartInputs(current.lines),row=next[index];row.discount=percentageDiscount(bounded(BigInt(row.unitPrice)*BigInt(row.quantity)),percent);calculateCart(next);return next}
+// Additional basket discount allocated across remaining gross line values.
+// Largest remainders receive leftover yen, in original line order on ties.
+export function applyBasketDiscount(input,kind,value){const current=calculateCart(input),next=cartInputs(current.lines),total=current.total;if(kind!=="yen"&&kind!=="percent")throw Error("Unsupported discount type");const amount=kind==="yen"?integer(value,0,total):percentageDiscount(total,value);if(amount===0)return next;
+ const den=BigInt(total),shares=current.lines.map((r,i)=>{const n=BigInt(r.gross)*BigInt(amount);return {i,share:Number(n/den),rem:n%den}});let left=amount-shares.reduce((n,r)=>n+r.share,0);shares.sort((a,b)=>a.rem===b.rem?a.i-b.i:a.rem>b.rem?-1:1);for(const r of shares){if(left>0){r.share++;left--}next[r.i].discount+=r.share}if(left!==0||calculateCart(next).total!==total-amount)throw Error("Discount allocation mismatch");return next;
+}
