@@ -6,6 +6,7 @@ const lines=[line('A',108,2,8),line('B',110,3,10,30)];
 const cart=calculateCart(lines);assert.equal(cart.total,516);assert.deepEqual(cart.rates,[{rate:8,gross:216,tax:16,net:200},{rate:10,gross:300,tax:27,net:273}]);assert.equal(cart.tax,43);
 assert.equal(calculateCart([line('A',7,1,10),line('B',7,1,10)]).tax,1); // once per rate, not once per line
 assert.equal(calculateCart([line('A',100,1,8,100)]).total,0);
+assert.throws(()=>calculateCart(new Array(1)));
 const args={id,registerId,businessDate,createdAt,lines,received:1000};
 const s=makeCashSale(args);assert.equal(s.payment.change,484);assert.deepEqual(validateSale(JSON.parse(JSON.stringify(s))),s);
 lines[0].unitPrice=200;assert.equal(s.cart.lines[0].unitPrice,108);lines[0].unitPrice=108;

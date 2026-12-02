@@ -32,8 +32,7 @@
 - https://www.pcisecuritystandards.org/standards/pci-dss/
 - https://developer.mozilla.org/en-US/docs/Web/API/IDBTransaction/durability
 - https://developer.mozilla.org/en-US/docs/Web/API/Storage_API/Storage_quotas_and_eviction_criteria
-- https://www.nta.go.jp/taxes/shiraberu/taxanswer/shohi/6625.htm
-- https://www.nta.go.jp/taxes/shiraberu/taxanswer/shohi/6498.htm
+- https://www.nta.go.jp/taxes/shiraberu/shohi/keigenzeiritsu/invoice_about.htm
 
 ## アーキテクチャ判断（公開前に確認）
 現在はGitHub Pages上の同一オリジンのブラウザツール。localStorage/IndexedDBは同一オリジンの他ページからアクセスでき、別パスでは隔離にならない。端末内保存は暗号化や改ざん耐性を意味しない。
