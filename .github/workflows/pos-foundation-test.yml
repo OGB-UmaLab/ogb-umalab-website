@@ -5,6 +5,7 @@ on:
     paths:
       - 'pos-dev/**'
       - 'scripts/test_pos_foundation.mjs'
+      - 'scripts/test_pos_journal_browser.mjs'
       - '.github/workflows/pos-foundation-test.yml'
   workflow_dispatch:
 permissions:
@@ -12,7 +13,7 @@ permissions:
 jobs:
   foundation:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -20,3 +21,7 @@ jobs:
           node-version: '22'
       - run: node --check pos-dev/core.mjs
       - run: node scripts/test_pos_foundation.mjs
+      - run: node --check pos-dev/journal.mjs
+      - run: npm install --no-save --no-package-lock playwright
+      - run: npx playwright install --with-deps chromium webkit
+      - run: node scripts/test_pos_journal_browser.mjs
