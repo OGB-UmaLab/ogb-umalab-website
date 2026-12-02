@@ -28,6 +28,7 @@ jobs:
       - run: node --check pos-dev/full-backup.mjs
       - run: node --check pos-dev/practice.mjs
       - run: node --check pos-dev/cashbook.mjs
+      - run: node --check pos-dev/transfer.mjs
       - run: npm install --no-save --no-package-lock playwright
       - run: npx playwright install --with-deps chromium webkit
       - run: node scripts/test_pos_journal_browser.mjs
