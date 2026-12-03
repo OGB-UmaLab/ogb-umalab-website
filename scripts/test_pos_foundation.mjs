@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {calculateCart,makeCashSale,validateSale,makeCashReversal,percentageDiscount,applyLinePercent,applyBasketDiscount,LIMITS} from '../pos-dev/core.mjs';
+import {calculateCart,makeCashSale,validateSale,makeCashReversal,percentageDiscount,applyLinePercent,applyBasketDiscount,readReturnBalance,makeCashPartialReversal,validateCashPartialReversal,LIMITS} from '../pos-dev/core.mjs';
 const id='11111111-1111-4111-8111-111111111111',registerId='22222222-2222-4222-8222-222222222222',rid='33333333-3333-4333-8333-333333333333',createdAt='2026-12-02T01:00:00.000Z',businessDate='2026-12-02';
 const line=(sku,unitPrice,quantity,rate,discount=0)=>({sku,name:'商品'+sku,unitPrice,quantity,rate,discount});
 const lines=[line('A',108,2,8),line('B',110,3,10,30)];
@@ -28,3 +28,24 @@ for(const [kind,value] of [['yen',517],['percent',101],['percent',-1],['percent'
 const ds=makeCashSale({...args,lines:extra,received:1000});assert.deepEqual(validateSale(JSON.parse(JSON.stringify(ds))),ds);assert.equal(makeCashReversal(rr,ds).refund,416);assert.equal(calculateCart(pct).total,516);
 for(let v=0;v<=516;v++){const next=applyBasketDiscount(pct,'yen',v);assert.equal(calculateCart(next).total,516-v)}
 console.log('PASS line percentage, mixed-rate basket discount allocation, rounding, zero total, invalid inputs, immutable source and refund compatibility');
+
+const partialSale=makeCashSale({...args,lines:[line('A',108,3,8,5),line('A',110,2,10,1),line('FREE',100,2,10,200)],received:1000});
+const returnId=n=>String(n).padStart(8,'0')+'-4444-4444-8444-444444444444';
+const input=(n,selection)=>({id:returnId(n),registerId,businessDate:'2026-12-03',createdAt:'2026-12-03T01:00:00.000Z',reason:'customer-return',selection});
+const select=(lineIndex,quantity)=>({lineIndex,quantity});
+const p1=makeCashPartialReversal(input(1,[select(0,1),select(1,1)]),partialSale);
+assert.equal(p1.refund,215);assert.deepEqual(p1.lines.map(l=>l.gross),[106,109]);assert.equal(p1.tax,16);
+assert.deepEqual(validateCashPartialReversal(JSON.parse(JSON.stringify(p1)),partialSale),p1);
+const p2=makeCashPartialReversal(input(2,[select(0,2)]),partialSale,[p1]);
+assert.equal(p2.refund,213);assert.equal(readReturnBalance(partialSale,[p1,p2]).remainingRefund,110);
+const p3=makeCashPartialReversal(input(3,[select(1,1),select(2,2)]),partialSale,[p1,p2]);
+const finalBalance=readReturnBalance(partialSale,[p1,p2,p3]);assert.equal(finalBalance.fullyReturned,true);assert.equal(finalBalance.refunded,partialSale.cart.total);assert.equal(finalBalance.refundedTax,partialSale.cart.tax);assert.equal(finalBalance.remainingRefund,0);assert.ok(finalBalance.lines.every(l=>l.remainingQuantity===0));
+assert.throws(()=>makeCashPartialReversal(input(4,[select(0,1)]),partialSale,[p1,p2,p3]));
+for(const selection of [[],[select(0,0)],[select(0,4)],[select(0,1),select(0,1)],[select(3,1)],[select(1,1.5)],new Array(1)])assert.throws(()=>makeCashPartialReversal(input(4,selection),partialSale));
+assert.throws(()=>makeCashPartialReversal(input(4,[select(0,3)]),partialSale,[p1]));assert.throws(()=>makeCashPartialReversal(input(1,[select(0,1)]),partialSale,[p1]));
+assert.throws(()=>makeCashPartialReversal({...input(4,[select(0,1)]),businessDate:'2026-12-01'},partialSale));
+assert.throws(()=>validateCashPartialReversal({...p1,refund:p1.refund+1},partialSale));assert.throws(()=>validateCashPartialReversal({...p1,lines:[{...p1.lines[0],sku:'other'},p1.lines[1]]},partialSale));assert.throws(()=>readReturnBalance(partialSale,[{...p1,tax:999}]));assert.throws(()=>readReturnBalance(partialSale,[p1,p1]));
+const legacy=makeCashReversal({...rr,id:returnId(5)},partialSale);assert.equal(readReturnBalance(partialSale,[legacy]).fullyReturned,true);assert.throws(()=>readReturnBalance(partialSale,[p1,legacy]));assert.throws(()=>makeCashPartialReversal(input(6,[select(0,1)]),partialSale,[legacy]));
+const zero=makeCashPartialReversal(input(7,[select(2,1)]),partialSale);assert.equal(zero.refund,0);assert.equal(zero.tax,0);assert.equal(readReturnBalance(partialSale,[zero]).lines[2].remainingQuantity,1);
+for(const rate of [8,10])for(let q=1;q<=12;q++)for(let discount=0;discount<=Math.min(q*7,20);discount++){const sale=makeCashSale({...args,lines:[line('T',7,q,rate,discount)],received:1000}),history=[];for(let n=1;n<=q;n++)history.push(makeCashPartialReversal(input(n,[select(0,1)]),sale,history));const balance=readReturnBalance(sale,history);assert.equal(balance.refunded,sale.cart.total);assert.equal(balance.refundedTax,sale.cart.tax);assert.equal(balance.fullyReturned,true)}
+console.log('PASS partial return calculation: original line identity, quantity balance, proportional discount, cumulative rate tax, tamper/duplicate rejection, legacy full reversal and zero refund');
