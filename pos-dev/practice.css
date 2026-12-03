@@ -5,3 +5,5 @@
 .scan-panel{background:#f1f5f7;border:1px solid #d1dce3;border-radius:8px;padding:10px;margin-bottom:12px}.scan-input{display:flex;align-items:center;gap:8px}.scan-input input{min-width:0;flex:1}.scan-input button{flex-shrink:0}#barcodeStatus{min-height:1.5em;font-weight:600;margin:2px 0;overflow-wrap:anywhere}#barcodeStatus[data-state=error]{color:#a32929}#barcodeStatus[data-state=ok]{color:#23613c}.scan-help{font-size:.85rem;margin:2px 0;color:#425968}
 
 .partial-line{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:10px;border-bottom:1px solid #d1dce3}.partial-line p{flex:1;margin:0;min-width:180px}.partial-line label{flex:1;min-width:140px}.partial-line input{max-width:100%;width:120px}#partialQuote{font-weight:700;font-size:1.2rem;overflow-wrap:anywhere}#pendingReturnLines p{margin:4px 0}
+
+#taxSetupFields label{display:inline-flex;flex-direction:column;gap:4px;margin-right:8px}#taxBasisStatus{font-weight:700}#cartTaxRows p{margin:4px 0;font-size:.9rem}#taxCheckoutHelp{font-weight:600;color:#344e60}
