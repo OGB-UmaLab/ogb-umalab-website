@@ -239,19 +239,35 @@ const archiveResult=await ipage.evaluate(async()=>{
  await reject(()=>chainTarget.relocateDocumentPeriod(move.token,"practice-document-period-receipt-verified"));
  const moved=await chainTarget.relocateDocumentPeriod(move.token,"practice-document-period-relocation-verified");if(moved.moved!==3)throw Error("Historical move count");
  await reject(()=>chainTarget.relocateDocumentPeriod(move.token,"practice-document-period-relocation-verified"));
- const layoutAfter=await chainTarget.readDocumentStorageLayout();if(layoutAfter.version!==4||layoutAfter.historical!==3||layoutAfter.unfiled!==2||layoutAfter.bytes!==layoutBefore.bytes)throw Error("Split document layout");
+ const layoutAfter=await chainTarget.readDocumentStorageLayout();if(layoutAfter.version!==5||layoutAfter.historical!==3||layoutAfter.unfiled!==2||layoutAfter.bytes!==layoutBefore.bytes)throw Error("Split document layout");
  const capBefore=layoutBefore.capacity,capAfter=layoutAfter.capacity;
  if(capBefore.historical.count!==0||capAfter.historical.count!==3||capAfter.unfiled.count!==2||capAfter.aggregate.count!==5||capAfter.aggregate.archiveBytes!==layoutAfter.bytes||capAfter.historical.recordBytes+capAfter.unfiled.recordBytes!==capAfter.aggregate.recordBytes||capAfter.aggregate.recordBytes!==capBefore.aggregate.recordBytes||!capAfter.aggregateLimitEnforced||capAfter.unfiled.remainingRecords!==9998)throw Error("Independent document capacity accounting");
  if(capAfter.historical.recordBytes!==allBeforeMove.records.filter(x=>x.sequence<periodList[0].nextSequence).reduce((n,x)=>n+new TextEncoder().encode(JSON.stringify(x)).length,0))throw Error("Historical document bytes mismatch");
  if(JSON.stringify(await chainTarget.readDocumentArchive())!==JSON.stringify(allBeforeMove)||JSON.stringify(await chainTarget.readReportingSnapshot())!==JSON.stringify(moneyBeforeMove))throw Error("Relocation changed records");
+ const fastCap=await chainTarget.readDocumentCapacitySummary();if(!fastCap.available||fastCap.version!==5||JSON.stringify(fastCap.historical)!==JSON.stringify(capAfter.historical)||JSON.stringify(fastCap.unfiled)!==JSON.stringify(capAfter.unfiled))throw Error("Persistent area capacity differs from audited capacity");
+ const rawAreaDb=await new Promise((resolve,reject)=>{const req=indexedDB.open("ogb-pos-development-rollover-tax-combined-chain-restored",5);req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error)});
+ const readAreaHeader=()=>new Promise((resolve,reject)=>{const tx=rawAreaDb.transaction("state"),req=tx.objectStore("state").get("practice-document-archive-v1");tx.oncomplete=()=>resolve(req.result);tx.onabort=()=>reject(tx.error)});
+ const writeAreaHeader=value=>new Promise((resolve,reject)=>{const tx=rawAreaDb.transaction("state","readwrite");tx.objectStore("state").put(value,"practice-document-archive-v1");tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error)});
+ const savedAreaHeader=await readAreaHeader();if(savedAreaHeader.archivedRecordBytes!==capAfter.historical.recordBytes)throw Error("Area bytes not persisted");
+ await writeAreaHeader({...savedAreaHeader,archivedRecordBytes:savedAreaHeader.archivedRecordBytes+1});
+ await reject(()=>chainTarget.readDocumentStorageLayout());
+ await writeAreaHeader({...savedAreaHeader,archivedRecordBytes:-1});
+ await reject(()=>chainTarget.readDocumentCapacitySummary());
+ const {archivedRecordBytes,...v4AreaHeader}=savedAreaHeader;await writeAreaHeader({...v4AreaHeader,version:4});
+ if((await chainTarget.readDocumentCapacitySummary()).available!==false||(await chainTarget.readDocumentStorageLayout()).version!==4)throw Error("Legacy v4 capacity gate");
+ const migrateArea=await chainTarget.previewDocumentPeriodReceipt(periods,1,newer.text,periodOpts);
+ if((await chainTarget.relocateDocumentPeriod(migrateArea.token,"practice-document-period-relocation-verified")).moved!==0||(await chainTarget.readDocumentCapacitySummary()).version!==5)throw Error("V4 to v5 area migration");
+ rawAreaDb.close();
  const found=await chainTarget.getDocumentRecord(first.id);if(JSON.stringify(found)!==JSON.stringify(first))throw Error("Historical direct read");
  const allSearch=await chainTarget.searchDocumentArchive({pageSize:50});if(allSearch.total!==5||allSearch.records.length!==5)throw Error("Split search");
  const existing=await chainTarget.saveDocumentRecord(first,"practice-document-verified");if(existing.duplicates!==1)throw Error("Historical duplicate accepted");
  const sameMove=await chainTarget.previewDocumentPeriodReceipt(periods,1,newer.text,periodOpts);if((await chainTarget.relocateDocumentPeriod(sameMove.token,"practice-document-period-relocation-verified")).moved!==0)throw Error("Repeat move not idempotent");
  const lateAgain={...first,id:crypto.randomUUID(),createdAt:d3+"T07:00:00.000Z"};await chainTarget.saveDocumentRecord(lateAgain,"practice-document-verified");
  if((await chainTarget.readDocumentStorageLayout()).unfiled!==3||(await chainTarget.listDocumentPeriodReceipts(periods,periodOpts))[0].status!=="stale")throw Error("Late copy storage or receipt");
+ const afterLateCap=await chainTarget.readDocumentCapacitySummary();if(afterLateCap.historical.recordBytes!==fastCap.historical.recordBytes||afterLateCap.unfiled.recordBytes!==fastCap.unfiled.recordBytes+new TextEncoder().encode(JSON.stringify(lateAgain)).length)throw Error("Late copy area capacity update");
  const latestFile=await chainTarget.exportDocumentPeriod(periods,1,periodOpts),lateMove=await chainTarget.previewDocumentPeriodReceipt(periods,1,latestFile.text,periodOpts);
  if((await chainTarget.relocateDocumentPeriod(lateMove.token,"practice-document-period-relocation-verified")).moved!==1)throw Error("Late copy relocation");
+ const afterLateMoveCap=await chainTarget.readDocumentCapacitySummary();if(afterLateMoveCap.aggregate.recordBytes!==afterLateCap.aggregate.recordBytes||afterLateMoveCap.unfiled.recordBytes!==fastCap.unfiled.recordBytes||afterLateMoveCap.historical.recordBytes!==fastCap.historical.recordBytes+new TextEncoder().encode(JSON.stringify(lateAgain)).length)throw Error("Relocation capacity update");
  const beforeRestore=await chainTarget.readDocumentArchive(),backupSplit=await chainTarget.exportDocumentArchive({password}),addPlan=await chainTarget.previewDocumentArchive(backupSplit,{password});if(addPlan.duplicates!==6||addPlan.added!==0)throw Error("Split backup duplicate preview");await chainTarget.restoreDocumentArchive(addPlan.token,"practice-document-archive-verified");
  const splitCombined=await chainTarget.exportRollingCombinedPracticeBackup(periods,periodOpts),splitRestored=await openJournal({...opts,name:"ogb-pos-development-rollover-tax-document-split-restore"});
  const splitPlan=await splitRestored.previewRollingCombinedPracticeRestore(periods,splitCombined,periodOpts);await splitRestored.restoreRollingCombinedPracticeBackup(splitPlan.token,"practice-rolling-combined-restore-verified");
@@ -279,7 +295,7 @@ const archiveResult=await ipage.evaluate(async()=>{
  await reject(()=>volumeTarget.verifyDocumentArchiveVolumes(volumeFiles,{password}));
  volumeTarget.close();splitRestored.close();chainTarget.close();source.close();
  const legacy=await openJournal({registerId:reg,name:"ogb-pos-development-ordinary-combined-refusal"});await reject(()=>legacy.previewCombinedPracticeRestore(combined,{password}));legacy.close();db.close();return records.records.length;
-});assert.equal(archiveResult,2);console.log("PASS "+name+" document period grouping, persistent receipt verification, atomic historical row relocation, search, duplicate prevention, combined recovery and encrypted multi-volume journal restore");
+});assert.equal(archiveResult,2);console.log("PASS "+name+" document period grouping, persistent receipt verification, atomic historical row relocation, search, duplicate prevention, combined recovery, encrypted multi-volume journal restore, persistent area capacity and v4 migration");
 
  // Exercise the document partition UI, restoring the original transaction ledger first.
  await ipage.locator("#documentArchivePartsPassword").fill("document-parts-ui-password");await ipage.locator("#documentArchivePartsRepeat").fill("wrong-password-repeat");await ipage.locator("#documentArchivePartsCreate").click();await ipage.waitForFunction(()=>document.getElementById("documentArchivePartsSaveStatus").textContent.includes("一致しません"));assert.equal(await ipage.locator("#documentArchivePartsPassword").inputValue(),"");
