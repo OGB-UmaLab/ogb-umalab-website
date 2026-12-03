@@ -2,13 +2,13 @@
 import {openJournal,inspectCombinedPracticeBackup,inspectRollingCombinedPracticeBackup} from "./journal.mjs";
 import {decodeFull,encodeFull,encodePartitioned,decodePartitioned,ARCHIVE_LIMITS,readSealedPeriods,sealFromFull,previewPeriodTransition,decodeActivePeriod,PERIOD_LIMITS} from "./full-backup.mjs";
 import {BACKUP_LIMITS} from "./backup.mjs";
-import {calculateCart,applyLinePercent,applyBasketDiscount,makeCashPartialReversal,calculateTaxCart,applyTaxLinePercent,applyTaxBasketDiscount,makeTaxCashPartialReversal,makeHistoricalInvoicePracticeDraft,reviewReturnInvoiceAmounts,makePracticeDocumentRecord,encodePracticeDocument,decodePracticeDocument,PRACTICE_DOCUMENT_MAX,PRACTICE_ARCHIVE_LIMITS,LIMITS} from "./core.mjs";
+import {calculateCart,applyLinePercent,applyBasketDiscount,makeCashPartialReversal,calculateTaxCart,applyTaxLinePercent,applyTaxBasketDiscount,makeTaxCashPartialReversal,makeHistoricalInvoicePracticeDraft,reviewReturnInvoiceAmounts,makePracticeDocumentRecord,encodePracticeDocument,decodePracticeDocument,PRACTICE_DOCUMENT_MAX,PRACTICE_ARCHIVE_LIMITS,PRACTICE_PART_LIMITS,LIMITS} from "./core.mjs";
 import {findBarcodeProduct,catalogLine,taxCatalogLine,searchCatalog} from "./catalog.mjs";
 import {parseProductCsv,planProductImport,buildTransfer,csvText,packetText,fiscalReport} from "./transfer.mjs";
 const $=id=>document.getElementById(id),reg="eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",nf=new Intl.NumberFormat("ja-JP"),yen=n=>nf.format(n)+"円";
 const taxMode=location.hash==="#tax",partialMode=location.hash==="#partial"||taxMode,rollingMode=location.hash==="#rolling"||partialMode;let rollingHead=null;
 $("taxModeLabel").hidden=!taxMode;$("taxModeLink").hidden=taxMode;$("partialModeLabel").hidden=!partialMode||taxMode;$("partialModeLink").hidden=partialMode;$("partialFilter").hidden=!partialMode;$("partialFilter").disabled=!partialMode;$("rollingModeLabel").hidden=!rollingMode;$("rollingPanel").hidden=!rollingMode;if(rollingMode){$("rollingModeLink").textContent="通常の練習レジを別画面で開く";$("rollingModeLink").href="./practice.html"}
-let cashState=null,receiptEntry=null,receiptMode="receipt",invoiceDraft=null,returnReview=null,documentCopy=null,documentArchivePlan=null,documentPage=1,documentPages=1,productPlan=null,transferPlan=null,transferRevision=0;
+let cashState=null,receiptEntry=null,receiptMode="receipt",invoiceDraft=null,returnReview=null,documentCopy=null,documentArchivePlan=null,documentArchivePartsPlan=null,documentPage=1,documentPages=1,productPlan=null,transferPlan=null,transferRevision=0;
 let j,master,cart=[],pending=null,busy=false,category=null,attempt=null,ready=false,editProduct=null,historyRows=[],historyCursor=null,historyFilter={},selectedEntry=null,selectedReversal=null,selectedBalance=null,selectedReturns=[],partialSelection=new Map();
 const el=(tag,text)=>{const x=document.createElement(tag);if(text!==undefined)x.textContent=text;return x};
 function status(t){$("status").textContent=t}
@@ -54,7 +54,7 @@ $("partialAll").onclick=()=>{if(returnBlocked()||!selectedBalance)return;partial
 $("partialClear").onclick=()=>{if(returnBlocked())return;partialSelection=new Map();drawPartial()};
 $("startPartialReturn").onclick=guard(async()=>{if(!partialMode||!selectedEntry||cart.length||pending||cashState?.book.pending||!$("returnReason").value)throw Error("返品対象を確認してください");const q=partialProposal(),originalId=selectedEntry.event.id;if(!confirm("取引 #"+selectedEntry.sequence+" の "+q.event.lines.reduce((n,l)=>n+l.quantity,0)+"点を返品し、"+yen(q.event.refund)+" を返金しますか？ 元取引は残ります。"))return;await j.preparePartialReversal(q.input,originalId,q.event);await refresh(false);status("部分返品の未確定記録を保存しました。現金移動の有無を確認してください。")});
 async function loadHistory(append=false){const x=await j.searchEntries({...historyFilter,before:append?historyCursor:null,limit:100});historyRows=append?[...historyRows,...x.entries]:x.entries;historyCursor=x.nextBefore;drawHistory()}
-async function refresh(show=true){combinedUiPlan=null;receiptEntry=null;invoiceDraft=null;returnReview=null;documentCopy=null;documentArchivePlan=null;invalidateTransfer();if(typeof window.ogbInvalidateVerification==="function")window.ogbInvalidateVerification();if(typeof window.ogbInvalidateFiscal==="function")window.ogbInvalidateFiscal();const recovered=await j.recover();pending=recovered.pending;const head=await j.readPeriodHead();rollingHead=rollingMode?head:null;if(rollingMode){$("rollingHead").textContent=head?"確定済み "+head.number+"期間／現行期間 "+(head.number+1)+"／開始可能日 "+head.firstAllowedDate:"現行期間 1（まだ切替なし）";if(typeof window.ogbRollingInvalidate==="function")window.ogbRollingInvalidate()}$("periodHeadStatus").textContent=head?"確定期間境界："+head.number+"期間／次の取引番号 "+head.nextSequence+"／開始可能日 "+head.firstAllowedDate:"確定期間境界：未記録";const cap=await j.readCapacity(),fraction=Math.max(cap.bytes/cap.byteLimit,cap.entries/cap.entryLimit);$("capacityAlert").hidden=fraction<.75;$("capacityAlert").textContent=fraction>=.9?"台帳容量が上限に近づいています。営業終了時にバックアップを確認してください。":"台帳容量の75%以上を使用しています。";$("capacityStatus").textContent="台帳容量 約"+(cap.bytes/1048576).toFixed(2)+" / "+(cap.byteLimit/1048576).toFixed(0)+" MiB、取引 "+nf.format(cap.entries)+" / "+nf.format(cap.entryLimit)+"件"+(fraction>=.9?"　警告：上限に近づいています。バックアップを確認してください。":fraction>=.75?"　注意：上限の75%以上です。":"");if(rollingMode)$("rollingCapacity").textContent="現行期間の取引 "+nf.format(cap.entries)+" / "+nf.format(cap.entryLimit)+"件 ／ 約"+(cap.bytes/1048576).toFixed(2)+" / "+(cap.byteLimit/1048576).toFixed(0)+" MiB";cashState=await j.readCash();master=await j.readCatalog();drawMaster();if(selectedEntry){const x=await j.getTransactionDetail(selectedEntry.event.id);setDetail(x)}await loadHistory();if(show)status(pending?"未確定の会計があります。練習上の現金移動を確認してください。":"練習モード・会計可能");draw()}
+async function refresh(show=true){combinedUiPlan=null;receiptEntry=null;invoiceDraft=null;returnReview=null;documentCopy=null;invalidateDocumentArchivePlans();invalidateTransfer();if(typeof window.ogbInvalidateVerification==="function")window.ogbInvalidateVerification();if(typeof window.ogbInvalidateFiscal==="function")window.ogbInvalidateFiscal();const recovered=await j.recover();pending=recovered.pending;const head=await j.readPeriodHead();rollingHead=rollingMode?head:null;if(rollingMode){$("rollingHead").textContent=head?"確定済み "+head.number+"期間／現行期間 "+(head.number+1)+"／開始可能日 "+head.firstAllowedDate:"現行期間 1（まだ切替なし）";if(typeof window.ogbRollingInvalidate==="function")window.ogbRollingInvalidate()}$("periodHeadStatus").textContent=head?"確定期間境界："+head.number+"期間／次の取引番号 "+head.nextSequence+"／開始可能日 "+head.firstAllowedDate:"確定期間境界：未記録";const cap=await j.readCapacity(),fraction=Math.max(cap.bytes/cap.byteLimit,cap.entries/cap.entryLimit);$("capacityAlert").hidden=fraction<.75;$("capacityAlert").textContent=fraction>=.9?"台帳容量が上限に近づいています。営業終了時にバックアップを確認してください。":"台帳容量の75%以上を使用しています。";$("capacityStatus").textContent="台帳容量 約"+(cap.bytes/1048576).toFixed(2)+" / "+(cap.byteLimit/1048576).toFixed(0)+" MiB、取引 "+nf.format(cap.entries)+" / "+nf.format(cap.entryLimit)+"件"+(fraction>=.9?"　警告：上限に近づいています。バックアップを確認してください。":fraction>=.75?"　注意：上限の75%以上です。":"");if(rollingMode)$("rollingCapacity").textContent="現行期間の取引 "+nf.format(cap.entries)+" / "+nf.format(cap.entryLimit)+"件 ／ 約"+(cap.bytes/1048576).toFixed(2)+" / "+(cap.byteLimit/1048576).toFixed(0)+" MiB";cashState=await j.readCash();master=await j.readCatalog();drawMaster();if(selectedEntry){const x=await j.getTransactionDetail(selectedEntry.event.id);setDetail(x)}await loadHistory();if(show)status(pending?"未確定の会計があります。練習上の現金移動を確認してください。":"練習モード・会計可能");draw()}
 async function saveMaster(categories,products){if(cart.length)throw Error("会計明細を空にしてから商品を登録してください。");master=await j.saveCatalog(master.revision,{categories,products});await refresh(false)}
 $("refresh").onclick=guard(()=>refresh());
 $("barcodeAdd").onclick=scanBarcode;$("barcodeInput").onkeydown=e=>{if(e.key!=="Enter"||e.isComposing)return;e.preventDefault();if(!e.repeat)scanBarcode()};$("barcodeInput").oninput=()=>{$("barcodeStatus").textContent="";delete $("barcodeStatus").dataset.state};
@@ -153,8 +153,9 @@ function drawDocumentArchive(){
  const panel=$("documentArchivePanel");panel.hidden=!ready||!taxMode||!!pending;if(panel.hidden)return;
  const blocked=busy||!!pending||!!cashState?.book.pending;
  for(const x of panel.querySelectorAll("input,button"))x.disabled=blocked;
- $("documentArchiveApply").disabled=blocked||!documentArchivePlan;$("documentArchivePrev").disabled=blocked||documentPage<=1;$("documentArchiveNext").disabled=blocked||documentPage>=documentPages;
+ $("documentArchiveApply").disabled=blocked||!documentArchivePlan;$("documentArchivePartsApply").disabled=blocked||!documentArchivePartsPlan;$("documentArchivePrev").disabled=blocked||documentPage<=1;$("documentArchiveNext").disabled=blocked||documentPage>=documentPages;
 }
+function invalidateDocumentArchivePlans(){documentArchivePlan=null;documentArchivePartsPlan=null;$("documentArchivePartsStatus").textContent=""}
 function documentArchiveNotice(text){$("documentArchiveStatus").textContent=text}
 async function documentListArchive(){
  const result=await j.searchDocumentArchive({query:$("documentArchiveSearch").value,page:documentPage,pageSize:50}),rows=$("documentArchiveRows");rows.replaceChildren();documentPage=result.page;documentPages=result.pages;
@@ -171,11 +172,58 @@ $("documentKeep").onclick=guard(async()=>{
  }catch(e){$("invoiceStatus").textContent="保存できません："+e.message}
 });
 $("documentArchiveList").onclick=guard(async()=>{documentPage=1;await documentListArchive()});$("documentArchivePrev").onclick=guard(async()=>{documentPage=Math.max(1,documentPage-1);await documentListArchive()});$("documentArchiveNext").onclick=guard(async()=>{documentPage++;await documentListArchive()});
-$("documentArchiveFile").onchange=()=>{documentArchivePlan=null;drawDocumentArchive()};
-$("documentArchivePassword").oninput=()=>{documentArchivePlan=null;drawDocumentArchive()};
-$("documentArchiveExport").onclick=guard(async()=>{const password=$("documentArchivePassword").value||undefined;if(!password&&!confirm("暗号化なしで練習用帳票一括バックアップを保存しますか？"))return;const content=await j.exportDocumentArchive({password}),url=URL.createObjectURL(new Blob([content],{type:"application/json"})),a=el("a");a.href=url;a.download="OGB-POS-PRACTICE-DOCUMENT-ARCHIVE-"+day()+".json";document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);$("documentArchivePassword").value="";documentArchivePlan=null;documentArchiveNotice("一括バックアップファイルを作成しました。取引台帳バックアップも別途保管してください。")});
-$("documentArchivePreview").onclick=guard(async()=>{documentArchivePlan=null;const file=$("documentArchiveFile").files[0];if(!file||file.size>4*Math.ceil((PRACTICE_ARCHIVE_LIMITS.bytes+1024+16)/3)+1024)throw Error("帳票バックアップファイルを選択してください");const password=$("documentArchivePassword").value||undefined;documentArchivePlan=await j.previewDocumentArchive(new TextDecoder("utf-8",{fatal:true}).decode(await file.arrayBuffer()),{password});$("documentArchivePassword").value="";documentArchiveNotice("追加 "+documentArchivePlan.added+"件 ／ 重複 "+documentArchivePlan.duplicates+"件 ／ 合計 "+documentArchivePlan.total+"件")});
-$("documentArchiveApply").onclick=guard(async()=>{if(!documentArchivePlan||!confirm("確認した練習用写しを追加しますか？既存記録は上書きしません。"))return;const plan=documentArchivePlan;documentArchivePlan=null;await j.restoreDocumentArchive(plan.token,"practice-document-archive-verified");$("documentArchiveFile").value="";await documentListArchive()});
+$("documentArchiveFile").onchange=()=>{invalidateDocumentArchivePlans();drawDocumentArchive()};
+$("documentArchivePassword").oninput=()=>{invalidateDocumentArchivePlans();drawDocumentArchive()};
+$("documentArchiveExport").onclick=guard(async()=>{const password=$("documentArchivePassword").value||undefined;if(!password&&!confirm("暗号化なしで練習用帳票一括バックアップを保存しますか？"))return;const content=await j.exportDocumentArchive({password}),url=URL.createObjectURL(new Blob([content],{type:"application/json"})),a=el("a");a.href=url;a.download="OGB-POS-PRACTICE-DOCUMENT-ARCHIVE-"+day()+".json";document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);$("documentArchivePassword").value="";invalidateDocumentArchivePlans();documentArchiveNotice("一括バックアップファイルを作成しました。取引台帳バックアップも別途保管してください。")});
+$("documentArchivePreview").onclick=guard(async()=>{invalidateDocumentArchivePlans();const file=$("documentArchiveFile").files[0];if(!file||file.size>4*Math.ceil((PRACTICE_ARCHIVE_LIMITS.bytes+1024+16)/3)+1024)throw Error("帳票バックアップファイルを選択してください");const password=$("documentArchivePassword").value||undefined;documentArchivePlan=await j.previewDocumentArchive(new TextDecoder("utf-8",{fatal:true}).decode(await file.arrayBuffer()),{password});$("documentArchivePassword").value="";documentArchiveNotice("追加 "+documentArchivePlan.added+"件 ／ 重複 "+documentArchivePlan.duplicates+"件 ／ 合計 "+documentArchivePlan.total+"件")});
+$("documentArchiveApply").onclick=guard(async()=>{if(!documentArchivePlan||!confirm("確認した練習用写しを追加しますか？既存記録は上書きしません。"))return;const plan=documentArchivePlan;invalidateDocumentArchivePlans();await j.restoreDocumentArchive(plan.token,"practice-document-archive-verified");$("documentArchiveFile").value="";await documentListArchive()});
+
+function documentArchivePartsNotice(text){$("documentArchivePartsStatus").textContent=text}
+for(const [id,event] of [["documentArchivePartsFiles","change"],["documentArchivePartsReadPassword","input"]]){
+ $(id).addEventListener(event,()=>{invalidateDocumentArchivePlans();drawDocumentArchive()})
+}
+$("documentArchivePartsCreate").onclick=guard(async()=>{
+ const list=$("documentArchivePartsDownloads"),notice=$("documentArchivePartsSaveStatus");list.replaceChildren();notice.textContent="";invalidateDocumentArchivePlans();
+ const password=$("documentArchivePartsPassword").value||undefined;
+ try{
+  if((password||"")!==$("documentArchivePartsRepeat").value)throw Error("パスワードが一致しません");
+  if(!password&&!confirm("暗号化なしで帳票分割バックアップを作成しますか？"))return;
+  notice.textContent="分割ファイルを作成中です。";
+  const output=await j.exportDocumentArchiveParts({password});let requested=0;
+  for(const [i,f] of output.files.entries()){
+   const label=(i===0?"索引":"分割 "+i)+"（"+f.name+"）",b=button(label+"を保存",()=>{
+    downloadText(f.name,f.text);
+    if(!b.dataset.requested){b.dataset.requested="true";requested++}
+    b.textContent=label+"：保存操作済み（再保存可能）";
+    notice.textContent=output.count+"件 ／ "+output.files.length+"ファイル ／ 保存操作 "+requested+" / "+output.files.length+"。実際の保存先を確認してください。";
+   });list.append(b)
+  }
+  notice.textContent=output.count+"件 ／ "+output.files.length+"ファイル作成。索引と全分割ファイルを保存してください。作成時点の内容です。";
+ }catch(e){list.replaceChildren();notice.textContent="作成できません："+e.message}
+ finally{$("documentArchivePartsPassword").value="";$("documentArchivePartsRepeat").value=""}
+});
+$("documentArchivePartsPreview").onclick=guard(async()=>{
+ invalidateDocumentArchivePlans();documentArchivePartsNotice("照合中です。");
+ try{
+  const files=Array.from($("documentArchivePartsFiles").files),max=4*Math.ceil((PRACTICE_PART_LIMITS.bytes+16)/3)+1024;
+  if(!files.length||files.length>PRACTICE_PART_LIMITS.files)throw Error("索引と全分割ファイルを選択してください（最大"+PRACTICE_PART_LIMITS.files+"ファイル）");
+  if(files.some(f=>f.size>max)||files.reduce((n,f)=>n+f.size,0)>64*1024*1024)throw Error("選択したファイルの容量が上限を超えています");
+  const password=$("documentArchivePartsReadPassword").value||undefined,texts=[];
+  for(const f of files)texts.push(new TextDecoder("utf-8",{fatal:true}).decode(await f.arrayBuffer()));
+  const p=await j.previewDocumentArchiveParts(texts,{password});documentArchivePartsPlan=p;
+  documentArchivePartsNotice("照合完了："+files.length+"ファイル ／ 追加 "+p.added+"件 ／ 重複 "+p.duplicates+"件 ／ 合計 "+p.total+"件"+(p.added===0&&p.duplicates===p.total?" ／ 現在の全帳票とID・内容が一致":"")+"。台帳はまだ変更していません。")
+ }catch(e){documentArchivePartsNotice("照合できません。索引・全分割ファイル・パスワードを確認してください。欠落、混在、破損、元取引の不一致も考えられます。詳細："+e.message)}
+ finally{$("documentArchivePartsReadPassword").value=""}
+});
+$("documentArchivePartsApply").onclick=guard(async()=>{
+ const plan=documentArchivePartsPlan;if(!plan||!confirm("確認した練習用帳票を追加復元しますか？既存の記録は上書きしません。"))return;
+ invalidateDocumentArchivePlans();
+ try{
+  const result=await j.restoreDocumentArchive(plan.token,"practice-document-archive-verified");
+  $("documentArchivePartsFiles").value="";documentArchivePartsNotice("追加復元完了：追加 "+result.added+"件 ／ 重複 "+result.duplicates+"件 ／ 合計 "+result.total+"件");documentPage=1;await documentListArchive()
+ }catch(e){documentArchivePartsNotice("処理を完了できません。保存状態を確認し、再照合してください："+e.message)}
+ finally{$("documentArchivePartsReadPassword").value=""}
+});
 function drawCash(){const root=$("cashPanel");root.hidden=!!pending;if(!cashState||root.hidden)return;const b=cashState.book,d=b.days.at(-1),p=b.pending,t=cashState.totals,open=!!d&&!d.close;$("cashDate").value=open?d.date:$("cashDate").value||day();$("cashDayStatus").textContent=!d?(rollingHead?"新期間の営業を開始してください":"営業開始未登録（従来の練習会計は可能）"):d.date+(d.close?" 締め済み":" 営業中");const fields=["cashDate","openingCash","openDay"];for(const id of fields)$(id).disabled=busy||open||!!p||!!cart.length;for(const id of ["movementKind","movementAmount","movementReason","prepareMovement","actualCash","closeDay"])$(id).disabled=busy||!open||!!p||!!cart.length;$("movementPending").hidden=!p;$("confirmMovement").disabled=busy;$("abandonMovement").disabled=busy;if(p)$("movementSummary").textContent=(p.kind==="in"?"入金 ":"出金 ")+yen(p.amount)+"　"+p.reason;const out=$("cashTotals");out.replaceChildren();if(d&&t){for(const [k,v] of [["開始現金",d.opening],["現金売上",t.sales],["返金",t.refunds],["入金",t.cashIn],["出金",t.cashOut],["差引売上",t.netSales],["理論現金",t.expected]])out.append(el("p",k+"："+yen(v)));if(d.close)out.append(el("p","実査 "+yen(d.close.actual)+" ／ 過不足 "+yen(d.close.difference)))}$("closeBackupFlow").hidden=!d?.close;const history=$("cashCloseHistory");history.replaceChildren();for(const x of b.days.filter(x=>x.close).slice(-30).reverse())history.append(el("p",x.date+"　締め済み　実査 "+yen(x.close.actual)+"　過不足 "+yen(x.close.difference)))}
 $("openDay").onclick=guard(async()=>{if(cart.length)throw Error("明細を空にしてください。");const date=$("cashDate").value,n=integer($("openingCash").value);if(date>day())throw Error("未来日は開けません。");if(!confirm(date+" の開始現金 "+yen(n)+" を確認しましたか？"))return;await j.openDay(date,n,"opening-cash-verified");await refresh(false);status("営業を開始しました。")});
 $("prepareMovement").onclick=guard(async()=>{if(cart.length)throw Error("明細を空にしてください。");const d=cashState.book.days.at(-1);await j.prepareCashMovement({id:crypto.randomUUID(),date:d.date,kind:$("movementKind").value,amount:integer($("movementAmount").value),reason:$("movementReason").value.trim(),createdAt:new Date().toISOString()});await refresh(false);status("未確定の入出金を保存しました。現金移動を確認してください。")});
