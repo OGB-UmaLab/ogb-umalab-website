@@ -160,7 +160,7 @@ function combinedDocumentCheck(full,archive){
 }
 function combinedRead(c,s,fn){if(!experimentalTax||c.roll)throw error("Combined practice backup requires tax journal before period rollover");fullSnapshot(c,s,full=>archiveRead(c,archive=>{combinedDocumentCheck(full,archive);fn({full,archive})}))}
 async function exportCombinedPracticeBackup({password}={}){
- const {full,archive}=await transact("readonly",combinedRead);
+ const {full,archive}=await transact("readonly",(c,s)=>combinedRead(c,s,c.done));
  const journal=JSON.parse(await encodeFull(full)),documents=JSON.parse(await encodePracticeArchive(archive,registerId));
  return encryptBackupText(JSON.stringify({format:"ogb-pos-practice-combined",version:1,journal,documents}),password)
 }
