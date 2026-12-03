@@ -286,3 +286,34 @@ export function searchPracticeArchive(input,registerId,{query="",page=1,pageSize
  const pages=Math.max(1,Math.ceil(matches.length/pageSize)),current=Math.min(page,pages),records=matches.slice().reverse().slice((current-1)*pageSize,current*pageSize);
  return {records,total:archive.records.length,matches:matches.length,page:current,pages,bytes:new TextEncoder().encode(JSON.stringify(archive)).length,limits:{...PRACTICE_ARCHIVE_LIMITS}};
 }
+
+// Partitioned archive transport: complete snapshot, not a retention/delete operation.
+export const PRACTICE_PART_LIMITS=Object.freeze({files:129,rows:1000,bytes:4*1024*1024,inputBytes:48*1024*1024});
+const partBytes=v=>new TextEncoder().encode(JSON.stringify(v)).length;
+export async function encodePracticeArchiveParts(input,registerId,{maxRows=PRACTICE_PART_LIMITS.rows}={}){
+ const archive=practiceArchiveShape(input,registerId);
+ if(!Number.isSafeInteger(maxRows)||maxRows<1||maxRows>PRACTICE_PART_LIMITS.rows)throw Error("Invalid document part size");
+ const setId=crypto.randomUUID(),files=[],parts=[];let records=[],start=0,size=0;
+ async function flush(){if(!records.length)return;
+  const payload={setId,registerId,number:parts.length+1,start,records},checksum=await practiceArchiveDigest(payload),file={format:"ogb-pos-practice-document-part",version:1,payload,checksum};
+  if(partBytes(file)>PRACTICE_PART_LIMITS.bytes||parts.length>=PRACTICE_PART_LIMITS.files-1)throw Error("Document part limit");
+  parts.push({number:payload.number,start,count:records.length,checksum});files.push({name:"OGB-POS-DOC-"+setId+"-"+String(payload.number).padStart(3,"0")+".json",text:JSON.stringify(file)});start+=records.length;records=[];size=0;
+ }
+ for(const r of archive.records){const n=partBytes(r)+1;if(records.length>=maxRows||size+n>PRACTICE_PART_LIMITS.bytes-2048)await flush();records.push(r);size+=n}await flush();
+ const payload={setId,registerId,count:archive.records.length,archiveChecksum:await practiceArchiveDigest(archive),parts},checksum=await practiceArchiveDigest(payload),manifest={format:"ogb-pos-practice-document-index",version:1,payload,checksum};
+ files.unshift({name:"OGB-POS-DOC-"+setId+"-index.json",text:JSON.stringify(manifest)});return {files,count:archive.records.length,setId};
+}
+export async function decodePracticeArchiveParts(texts,registerId){
+ uuid(registerId);if(!Array.isArray(texts)||texts.length<1||texts.length>PRACTICE_PART_LIMITS.files)throw Error("Invalid document file count");
+ let manifest=null,total=0;const parts=new Map();
+ for(const text of texts){if(typeof text!=="string"||text.length>PRACTICE_PART_LIMITS.bytes)throw Error("Invalid document file size");const n=new TextEncoder().encode(text).length;total+=n;if(n>PRACTICE_PART_LIMITS.bytes||total>PRACTICE_PART_LIMITS.inputBytes)throw Error("Document files too large");
+  const f=JSON.parse(text);exact(f,["format","version","payload","checksum"]);if(f.version!==1||typeof f.checksum!=="string"||await practiceArchiveDigest(f.payload)!==f.checksum)throw Error("Document part checksum mismatch");
+  const p=f.payload;if(f.format==="ogb-pos-practice-document-index"){if(manifest)throw Error("Duplicate document manifest");exact(p,["setId","registerId","count","archiveChecksum","parts"]);manifest=p;continue}
+  if(f.format!=="ogb-pos-practice-document-part")throw Error("Unknown document file");exact(p,["setId","registerId","number","start","records"]);
+  if(!Number.isSafeInteger(p.number)||p.number<1||p.number>=PRACTICE_PART_LIMITS.files||parts.has(p.number)||!Array.isArray(p.records)||!p.records.length||p.records.length>PRACTICE_PART_LIMITS.rows)throw Error("Invalid or duplicate document part");parts.set(p.number,f)
+ }
+ if(!manifest||manifest.registerId!==registerId||!Array.isArray(manifest.parts)||manifest.parts.length!==parts.size||!Number.isSafeInteger(manifest.count)||manifest.count<0||manifest.count>PRACTICE_ARCHIVE_LIMITS.records)throw Error("Incomplete document archive");
+ uuid(manifest.setId);const records=[];
+ for(let i=0;i<manifest.parts.length;i++){const m=manifest.parts[i],f=parts.get(i+1);exact(m,["number","start","count","checksum"]);if(!f||m.number!==i+1||m.start!==records.length||m.count!==f.payload.records.length||m.checksum!==f.checksum||f.payload.setId!==manifest.setId||f.payload.registerId!==registerId||f.payload.start!==m.start)throw Error("Mixed or incomplete document archive");records.push(...f.payload.records);if(records.length>PRACTICE_ARCHIVE_LIMITS.records)throw Error("Document count limit")}
+ const archive=practiceArchiveShape({version:1,registerId,records},registerId);if(records.length!==manifest.count||await practiceArchiveDigest(archive)!==manifest.archiveChecksum)throw Error("Document archive checksum mismatch");return archive;
+}

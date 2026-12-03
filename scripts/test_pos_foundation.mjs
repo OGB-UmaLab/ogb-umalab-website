@@ -134,3 +134,14 @@ const archiveRoundtrip=await decodePracticeArchive(await encodePracticeArchive(m
 const lastPage=searchPracticeArchive(archiveRoundtrip,copy.registerId,{query:"練習購入者",page:999,pageSize:50});assert.equal(lastPage.page,200);assert.equal(lastPage.records.length,50);assert.equal(lastPage.matches,10000);
 assert.throws(()=>practiceArchiveShape({...manyCopies,records:[...manyCopies.records,{...copy,id:crypto.randomUUID()}]},copy.registerId));assert.throws(()=>practiceArchiveShape({...manyCopies,records:[copy,copy]},copy.registerId));assert.throws(()=>searchPracticeArchive(manyCopies,copy.registerId,{pageSize:101}));
 console.log("PASS 10000 practice document archive shape and encoding, pagination, duplicate and count limits");
+
+const {encodePracticeArchiveParts,decodePracticeArchiveParts}=await import("../pos-dev/core.mjs");
+const partitioned=await encodePracticeArchiveParts(manyCopies,copy.registerId),partitionTexts=partitioned.files.map(f=>f.text);
+assert.ok(partitionTexts.length>10);
+assert.deepEqual(await decodePracticeArchiveParts(partitionTexts.slice().reverse(),copy.registerId),manyCopies);
+await assert.rejects(()=>decodePracticeArchiveParts(partitionTexts.slice(1),copy.registerId));await assert.rejects(()=>decodePracticeArchiveParts(partitionTexts.slice(0,-1),copy.registerId));await assert.rejects(()=>decodePracticeArchiveParts([...partitionTexts,partitionTexts[1]],copy.registerId));
+const foreignParts=await encodePracticeArchiveParts(manyCopies,copy.registerId);
+await assert.rejects(()=>decodePracticeArchiveParts([partitionTexts[0],foreignParts.files[1].text,...partitionTexts.slice(2)],copy.registerId));
+const broken=JSON.parse(partitionTexts[1]);broken.payload.records[0].document.total++;await assert.rejects(()=>decodePracticeArchiveParts([partitionTexts[0],JSON.stringify(broken),...partitionTexts.slice(2)],copy.registerId));
+const emptyParts=await encodePracticeArchiveParts({version:1,registerId:copy.registerId,records:[]},copy.registerId);assert.equal(emptyParts.files.length,1);assert.equal((await decodePracticeArchiveParts(emptyParts.files.map(f=>f.text),copy.registerId)).records.length,0);
+console.log("PASS 10000 partitioned document archive, shuffled, missing, duplicate, mixed, tampered and empty files");
