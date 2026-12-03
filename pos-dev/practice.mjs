@@ -1,5 +1,5 @@
 // Practice only: no external payment, no live sales, no real cash, no production storage.
-import {openJournal,inspectCombinedPracticeBackup} from "./journal.mjs";
+import {openJournal,inspectCombinedPracticeBackup,inspectRollingCombinedPracticeBackup} from "./journal.mjs";
 import {decodeFull,encodeFull,encodePartitioned,decodePartitioned,ARCHIVE_LIMITS,readSealedPeriods,sealFromFull,previewPeriodTransition,decodeActivePeriod,PERIOD_LIMITS} from "./full-backup.mjs";
 import {BACKUP_LIMITS} from "./backup.mjs";
 import {calculateCart,applyLinePercent,applyBasketDiscount,makeCashPartialReversal,calculateTaxCart,applyTaxLinePercent,applyTaxBasketDiscount,makeTaxCashPartialReversal,makeHistoricalInvoicePracticeDraft,reviewReturnInvoiceAmounts,makePracticeDocumentRecord,encodePracticeDocument,decodePracticeDocument,PRACTICE_DOCUMENT_MAX,LIMITS} from "./core.mjs";
@@ -269,7 +269,12 @@ function rollingControls(){if(!rollingMode)return;const blocked=busy||backupBusy
  for(const id of ["rollingFiles","rollingPeriodPassword","rollingActiveFile","rollingActivePassword","rollingActiveRepeat"])$(id).disabled=blocked;
  $("rollingSeal").disabled=blocked||!ready||!closed;$("rollingCheck").disabled=blocked||!ready||!closed;$("rollingActivate").disabled=blocked||!rollingToken;
  $("rollingSave").disabled=blocked||!ready||!rollingHead;$("rollingVerify").disabled=blocked||!ready||!rollingHead;
- $("rollingRestoreCheck").disabled=blocked||(!ready&&!recoveryMode);$("rollingAudit").disabled=blocked||!ready;$("rollingRestoreApply").disabled=blocked||!rollingRestorePlan;
+ $("rollingRestoreCheck").disabled=blocked||(!ready&&!recoveryMode);$("rollingAudit").disabled=blocked||!ready;$("rollingRestoreApply").disabled=blocked||!rollingRestorePlan||!!rollingRestorePlan.combined;
+ $("rollingCombinedPanel").hidden=!taxMode;
+ $("rollingCombinedSave").disabled=blocked||!taxMode||!ready||!rollingHead;
+ $("rollingCombinedVerify").disabled=blocked||!taxMode||!ready||!rollingHead;
+ $("rollingCombinedCheck").disabled=blocked||!taxMode||(!ready&&!recoveryMode);
+ $("rollingCombinedApply").disabled=blocked||!taxMode||!rollingRestorePlan?.combined;
 }
 window.ogbRollingControls=rollingControls;window.ogbRollingInvalidate=rollingInvalidate;
 for(const id of ["rollingFiles","rollingPeriodPassword","rollingActiveFile","rollingActivePassword","rollingActiveRepeat"])$(id).onchange=$(id).oninput=()=>{rollingInvalidate();rollingMessage("")};
@@ -284,7 +289,38 @@ $("rollingActivate").onclick=rollingAction(async()=>{const token=rollingToken;if
 $("rollingSave").onclick=rollingAction(async()=>{rollingInvalidate();const opts=rollingPasswords();if((opts.password??"")!==$("rollingActiveRepeat").value)throw Error("パスワードが一致しません");const text=await j.exportRollingBackup(await rollingInputs(),opts);downloadText("OGB-POS-ROLLING-active-"+String(rollingHead.number+1).padStart(3,"0")+"-"+day()+".json",text);rollingMessage("現行期間ファイルを作成しました。全確定期間ファイルと一緒に外部へ保存してください。")});
 $("rollingVerify").onclick=rollingAction(async()=>{rollingInvalidate();const opts=rollingPasswords(),texts=await rollingInputs(),saved=await decodeActivePeriod(texts,await rollingActiveText(),opts),current=await decodeActivePeriod(texts,await j.exportRollingBackup(texts,{periodPassword:opts.periodPassword}),{periodPassword:opts.periodPassword});if(JSON.stringify(saved)!==JSON.stringify(current))throw Error("保存ファイルが現在の全記録と一致しません");rollingMessage("全記録の一致を確認（確認時点）：確定 "+saved.archived.journal.entries.length+"件／現行 "+saved.active.journal.entries.length+"件");$("closeBackupState").textContent="全期間バックアップと現在の全記録が一致（確認時点）"});
 $("rollingRestoreCheck").onclick=rollingAction(async()=>{rollingInvalidate();const opts=rollingPasswords(),texts=await rollingInputs(),text=await rollingActiveText();if(recoveryMode){const p=await decodeActivePeriod(texts,text,opts);if(p.active.journal.registerId!==reg)throw Error("異なるレジのデータです");rollingRestorePlan={texts,text,opts,recovery:true};rollingMessage("復旧確認：確定 "+p.archived.journal.entries.length+"件／現行 "+p.active.journal.entries.length+"件／次の取引番号 "+p.active.journal.nextSequence+(p.active.journal.pending||p.active.cashbook.pending?"／未確定操作あり":""));return}const p=await j.previewRollingRestore(texts,text,opts);rollingRestorePlan={token:p.token};rollingMessage("復元確認：確定 "+p.archivedEntries+"件／現行 "+p.activeEntries+"件／次の取引番号 "+p.nextSequence+(p.pendingId||p.cashPendingId?"／未確定操作あり":""))});
-$("rollingRestoreApply").onclick=rollingAction(async()=>{const plan=rollingRestorePlan;if(!plan||!confirm("確認済みの全期間ファイルを復元しますか？ 既存記録の上書きはしません。"))return;rollingRestorePlan=null;if(plan.recovery){initialRecovery=false;markRecovery();j?.close();j=await openJournal({...journalOptions,allowCreate:true});const p=await j.previewRollingRestore(plan.texts,plan.text,plan.opts);await j.restoreRollingBackup(p.token,"rolling-restore-verified")}else await j.restoreRollingBackup(plan.token,"rolling-restore-verified");selectedEntry=null;selectedReversal=null;await refresh(false);markInitialized();recoveryMode=false;initialRecovery=false;ready=true;draw();rollingMessage("全期間の復元が完了しました。未確定の現金操作があれば確認してください。");status("長期運用試験データを復元しました。")});
+$("rollingRestoreApply").onclick=rollingAction(async()=>{const plan=rollingRestorePlan;if(!plan||plan.combined||!confirm("確認済みの全期間ファイルを復元しますか？ 既存記録の上書きはしません。"))return;rollingRestorePlan=null;if(plan.recovery){initialRecovery=false;markRecovery();j?.close();j=await openJournal({...journalOptions,allowCreate:true});const p=await j.previewRollingRestore(plan.texts,plan.text,plan.opts);await j.restoreRollingBackup(p.token,"rolling-restore-verified")}else await j.restoreRollingBackup(plan.token,"rolling-restore-verified");selectedEntry=null;selectedReversal=null;await refresh(false);markInitialized();recoveryMode=false;initialRecovery=false;ready=true;draw();rollingMessage("全期間の復元が完了しました。未確定の現金操作があれば確認してください。");status("長期運用試験データを復元しました。")});
+$("rollingCombinedSave").onclick=rollingAction(async()=>{
+ rollingInvalidate();if(!taxMode||!ready||!rollingHead)throw Error("期間切替後の税区分試験台帳のみ対応");
+ const opts=rollingPasswords();if((opts.password??"")!==$("rollingActiveRepeat").value)throw Error("パスワードが一致しません");
+ if(!opts.password&&!confirm("暗号化なしで現行期間と全帳票を保存しますか？"))return;
+ const text=await j.exportRollingCombinedPracticeBackup(await rollingInputs(),opts);
+ downloadText("OGB-POS-ROLLING-COMBINED-"+String(rollingHead.number+1).padStart(3,"0")+"-"+day()+".json",text);
+ rollingMessage("帳票込み現行ファイルを作成しました。全確定期間ファイルと一緒に端末外へ保存してください。")
+});
+$("rollingCombinedVerify").onclick=rollingAction(async()=>{
+ rollingInvalidate();const opts=rollingPasswords(),texts=await rollingInputs(),text=await rollingActiveText();
+ const v=await j.verifyRollingCombinedPracticeBackup(texts,text,opts);rollingMessage("取引・帳票の完全一致を確認（確認時点）：確定 "+v.archivedEntries+"件／現行 "+v.activeEntries+"件／帳票 "+v.documents+"件");
+ $("closeBackupState").textContent="全期間の取引・帳票が保存ファイルと一致（確認時点）"
+});
+$("rollingCombinedCheck").onclick=rollingAction(async()=>{
+ rollingInvalidate();if(!taxMode)throw Error("税区分試験台帳のみ対応");
+ const opts=rollingPasswords(),texts=await rollingInputs(),text=await rollingActiveText();
+ const v=recoveryMode?await inspectRollingCombinedPracticeBackup(texts,text,reg,opts):await j.previewRollingCombinedPracticeRestore(texts,text,opts);
+ rollingRestorePlan=recoveryMode?{combined:true,recovery:true,texts,text,opts}:{combined:true,token:v.token};
+ rollingMessage((recoveryMode?"消失復旧用：":"統合復元確認：")+"確定 "+v.archivedEntries+"件／現行 "+v.activeEntries+"件／帳票 "+v.documents+"件／次の取引番号 "+v.nextSequence+(v.pendingId||v.cashPendingId?"／未確定操作あり":""))
+});
+$("rollingCombinedApply").onclick=rollingAction(async()=>{
+ const plan=rollingRestorePlan;if(!taxMode||!plan?.combined||!confirm("確認した全期間の取引と帳票を復元しますか？ 既存記録は上書きしません。"))return;
+ rollingRestorePlan=null;
+ // Mark the device before writing even on a newly created empty register.
+ // If restore fails, force recovery rather than starting an empty till.
+ initialRecovery=false;markRecovery();recoveryMode=true;ready=false;draw();
+ if(plan.recovery){j?.close();j=await openJournal({...journalOptions,allowCreate:true});const v=await j.previewRollingCombinedPracticeRestore(plan.texts,plan.text,plan.opts);await j.restoreRollingCombinedPracticeBackup(v.token,"practice-rolling-combined-restore-verified")}
+ else await j.restoreRollingCombinedPracticeBackup(plan.token,"practice-rolling-combined-restore-verified");
+ selectedEntry=null;selectedReversal=null;await refresh(false);markInitialized();recoveryMode=false;initialRecovery=false;ready=true;draw();
+ rollingMessage("全期間の取引・帳票の復元が完了しました。未確定の現金操作を確認してください。");status("長期統合バックアップを復元しました。")
+});
 rollingControls();
 let fiscalPlan=null,fiscalBusy=false;function fiscalControls(){const blocked=busy||fiscalBusy||!!cart.length;$("fiscalCurrent").disabled=blocked||!ready;$("fiscalArchive").disabled=blocked;$("fiscalExport").disabled=blocked||!fiscalPlan;$("fiscalTaxExport").disabled=blocked||!fiscalPlan;for(const id of ["fiscalYear","fiscalMonth","fiscalFile","fiscalPassword"])$(id).disabled=blocked}
 function invalidateFiscal(){fiscalPlan=null;$("fiscalRows").replaceChildren();$("fiscalTaxRows").replaceChildren();$("fiscalStatus").textContent="";fiscalControls()}
