@@ -1,6 +1,6 @@
 // Development-only transactional journal. Do not deploy for actual sales.
 // One register, one pending cash operation, no remote or card/QR payment.
-import {makeCashSale,validateSale,makeCashReversal,makeCashPartialReversal,validateCashPartialReversal,readReturnBalance,makeTaxCashSale,validateTaxCashSale,makeTaxCashPartialReversal,validateTaxCashPartialReversal,readTaxReturnBalance,validatePracticeDocumentRecord,practiceArchiveShape,mergePracticeArchive,encodePracticeArchive,decodePracticeArchive,searchPracticeArchive,PRACTICE_ARCHIVE_LIMITS,PRACTICE_PART_LIMITS,encodePracticeArchiveParts,decodePracticeArchiveParts} from "./core.mjs";
+import {makeCashSale,validateSale,makeCashReversal,makeCashPartialReversal,validateCashPartialReversal,readReturnBalance,makeTaxCashSale,validateTaxCashSale,makeTaxCashPartialReversal,validateTaxCashPartialReversal,readTaxReturnBalance,validatePracticeDocumentRecord,practiceArchiveShape,mergePracticeArchive,encodePracticeArchive,decodePracticeArchive,searchPracticeArchive,PRACTICE_ARCHIVE_LIMITS,PRACTICE_PART_LIMITS,encodePracticeArchiveParts,decodePracticeArchiveParts,PRACTICE_VOLUME_LIMITS,encodePracticeArchiveVolumes,decodePracticeArchiveVolumes} from "./core.mjs";
 import {BACKUP_LIMITS,validateSnapshot,planRestore} from "./backup.mjs";
 import {encodePortableBackup,decodePortableBackup,encryptBackupText,decryptBackupText} from "./backup-crypto.mjs";
 import {emptyCatalog,validateCatalog,updateCatalog,promoteTaxCatalog,appendCatalogIssuer} from "./catalog.mjs";
@@ -400,6 +400,39 @@ async function previewDocumentArchiveParts(texts,{password}={}){
  const encoded=await encodePracticeArchive(incoming,registerId);if(revision!==documentRestoreRevision)throw error("Document preview superseded");
  return previewDocumentArchive(encoded)
 }
+// All volume files must be present and authenticated before any write plan.
+// The existing aggregate capacity remains enforced for journal restoration.
+const DOCUMENT_VOLUME_WIRE_MAX=4*Math.ceil((PRACTICE_ARCHIVE_LIMITS.bytes+2048+16)/3)+1024;
+const DOCUMENT_VOLUME_TOTAL_WIRE_MAX=4*Math.ceil(PRACTICE_VOLUME_LIMITS.inputBytes/3)+(PRACTICE_VOLUME_LIMITS.volumes+1)*2048;
+async function readDocumentVolumeFiles(texts,password){
+ if(!Array.isArray(texts)||!texts.length||texts.length>PRACTICE_VOLUME_LIMITS.volumes+1||texts.some(x=>typeof x!=="string"||x.length>DOCUMENT_VOLUME_WIRE_MAX)||texts.reduce((n,x)=>n+x.length,0)>DOCUMENT_VOLUME_TOTAL_WIRE_MAX)throw error("Document volume wire limit");
+ const plain=[];let total=0;
+ for(const text of texts){
+  const value=await decryptBackupText(text,password);total+=encoder.encode(value).length;
+  if(total>PRACTICE_VOLUME_LIMITS.inputBytes)throw error("Document volume decoded size limit");
+  plain.push(value)
+ }
+ return decodePracticeArchiveVolumes(plain,registerId)
+}
+async function exportDocumentArchiveVolumes({password,maxRows}={}){
+ const archive=await readDocumentArchive(),packed=await encodePracticeArchiveVolumes(archive.records,registerId,{maxRows}),files=[];
+ for(const f of packed.files)files.push({name:f.name,text:await encryptBackupText(f.text,password)});
+ return {...packed,files}
+}
+async function verifyDocumentArchiveVolumes(texts,{password}={}){
+ const packed=await readDocumentVolumeFiles(texts,password);
+ const incoming=packed.volumes.flatMap(v=>v.records),current=await readDocumentArchive();
+ if(!equal(incoming,current.records))throw error("Document volume set differs from current archive; export again");
+ return {identical:true,count:packed.count,volumes:packed.volumes.length,setId:packed.setId}
+}
+async function previewDocumentArchiveVolumes(texts,{password}={}){
+ documentRestorePlan=null;const rev=++documentRestoreRevision;
+ const packed=await readDocumentVolumeFiles(texts,password),incoming=practiceArchiveShape({version:1,registerId,records:packed.volumes.flatMap(v=>v.records)},registerId);
+ if(rev!==documentRestoreRevision)throw error("Document preview superseded");
+ const plan=await transact("readonly",(c,s)=>archiveRead(c,old=>verifyArchive(c,incoming,()=>{const result=mergePracticeArchive(old,incoming,registerId);c.done({old,result})})));
+ if(rev!==documentRestoreRevision)throw error("Document preview superseded");const token=crypto.randomUUID();documentRestorePlan={token,...plan};
+ return {token,added:plan.result.added,duplicates:plan.result.duplicates,total:plan.result.value.records.length,volumes:packed.volumes.length}
+}
 let documentRestorePlan=null,documentRestoreRevision=0;
 async function previewDocumentArchive(text,{password}={}){
  documentRestorePlan=null;const rev=++documentRestoreRevision,incoming=await decodePracticeArchive(await decryptBackupText(text,password),registerId);
@@ -504,5 +537,5 @@ function openDay(date,opening,confirmation){if(confirmation!=="opening-cash-veri
 function prepareCashMovement(input){return mutateCash((b,entries,head,roll)=>{if(roll&&(roll.archivedCashbook.abandoned.includes(input.id)||roll.archivedCashbook.days.some(d=>d.movements.some(m=>m.id===input.id))))throw error("Cash movement ID used in archived period");return prepareMovement(b,input)})}
 function confirmCashMovement(key,confirmation){return mutateCash(b=>finishMovement(b,key,confirmation))}
 function closeDay(date,actual,expected,confirmation){if(confirmation!=="closing-cash-verified")throw error("Explicit closing confirmation required");return mutateCash((b,entries)=>{const d=b.days.at(-1);if(!d||d.date!==date||!equal(dailyTotals(date,d.opening,d.movements,entries),expected))throw error("Cash totals changed; recount and refresh");return closeCashDay(b,date,actual,new Date().toISOString(),entries)})}
-return Object.freeze({readReportingSnapshot,sealCurrentPeriod,exportRollingBackup,previewRollingRestore,restoreRollingBackup,activateNextPeriod,readActiveSnapshot,readRolloverArchive,readPeriodHead,previewPeriodBoundary,recordPeriodBoundary,readCapacity,auditJournal,readCash,openDay,prepareCashMovement,confirmCashMovement,closeDay,registerId,prepareSale,prepareTaxSale,prepareReversal,preparePartialReversal,confirmCash,abandon,recover,getEntry,listEntries,searchEntries,getTransactionDetail,readSnapshot,exportBackup,previewRestore,restoreBackup,readCatalog,saveCatalog,migrateTaxCatalog,saveIssuerProfile,readDocumentArchive,searchDocumentArchive,getDocumentRecord,saveDocumentRecord,exportDocumentArchive,exportDocumentArchiveParts,listDocumentPeriods,exportDocumentPeriod,verifyDocumentPeriod,listDocumentPeriodReceipts,previewDocumentPeriodReceipt,recordDocumentPeriodReceipt,relocateDocumentPeriod,readDocumentStorageLayout,previewDocumentArchive,previewDocumentArchiveParts,restoreDocumentArchive,exportCombinedPracticeBackup,previewCombinedPracticeRestore,restoreCombinedPracticeBackup,exportRollingCombinedPracticeBackup,verifyRollingCombinedPracticeBackup,previewRollingCombinedPracticeRestore,restoreRollingCombinedPracticeBackup,readFull,exportFullBackup,previewFullRestore,restoreFullBackup,close:()=>{restorePreview=null;previewRevision++;fullPreview=null;fullRevision++;periodPreview=null;periodRevision++;rollingPreview=null;rollingRevision++;documentRestorePlan=null;documentRestoreRevision++;documentPeriodReceiptPlan=null;documentPeriodReceiptRevision++;combinedPreview=null;combinedRevision++;rollingCombinedPreview=null;rollingCombinedRevision++;db.close()}})
+return Object.freeze({readReportingSnapshot,sealCurrentPeriod,exportRollingBackup,previewRollingRestore,restoreRollingBackup,activateNextPeriod,readActiveSnapshot,readRolloverArchive,readPeriodHead,previewPeriodBoundary,recordPeriodBoundary,readCapacity,auditJournal,readCash,openDay,prepareCashMovement,confirmCashMovement,closeDay,registerId,prepareSale,prepareTaxSale,prepareReversal,preparePartialReversal,confirmCash,abandon,recover,getEntry,listEntries,searchEntries,getTransactionDetail,readSnapshot,exportBackup,previewRestore,restoreBackup,readCatalog,saveCatalog,migrateTaxCatalog,saveIssuerProfile,readDocumentArchive,searchDocumentArchive,getDocumentRecord,saveDocumentRecord,exportDocumentArchive,exportDocumentArchiveParts,exportDocumentArchiveVolumes,verifyDocumentArchiveVolumes,previewDocumentArchiveVolumes,listDocumentPeriods,exportDocumentPeriod,verifyDocumentPeriod,listDocumentPeriodReceipts,previewDocumentPeriodReceipt,recordDocumentPeriodReceipt,relocateDocumentPeriod,readDocumentStorageLayout,previewDocumentArchive,previewDocumentArchiveParts,restoreDocumentArchive,exportCombinedPracticeBackup,previewCombinedPracticeRestore,restoreCombinedPracticeBackup,exportRollingCombinedPracticeBackup,verifyRollingCombinedPracticeBackup,previewRollingCombinedPracticeRestore,restoreRollingCombinedPracticeBackup,readFull,exportFullBackup,previewFullRestore,restoreFullBackup,close:()=>{restorePreview=null;previewRevision++;fullPreview=null;fullRevision++;periodPreview=null;periodRevision++;rollingPreview=null;rollingRevision++;documentRestorePlan=null;documentRestoreRevision++;documentPeriodReceiptPlan=null;documentPeriodReceiptRevision++;combinedPreview=null;combinedRevision++;rollingCombinedPreview=null;rollingCombinedRevision++;db.close()}})
 }

@@ -253,12 +253,33 @@ const archiveResult=await ipage.evaluate(async()=>{
  const latestFile=await chainTarget.exportDocumentPeriod(periods,1,periodOpts),lateMove=await chainTarget.previewDocumentPeriodReceipt(periods,1,latestFile.text,periodOpts);
  if((await chainTarget.relocateDocumentPeriod(lateMove.token,"practice-document-period-relocation-verified")).moved!==1)throw Error("Late copy relocation");
  const beforeRestore=await chainTarget.readDocumentArchive(),backupSplit=await chainTarget.exportDocumentArchive({password}),addPlan=await chainTarget.previewDocumentArchive(backupSplit,{password});if(addPlan.duplicates!==6||addPlan.added!==0)throw Error("Split backup duplicate preview");await chainTarget.restoreDocumentArchive(addPlan.token,"practice-document-archive-verified");
- const splitCombined=await chainTarget.exportRollingCombinedPracticeBackup(periods,periodOpts),splitRestored=await openJournal({...opts,name:"ogb-pos-development-document-split-restore"});
+ const splitCombined=await chainTarget.exportRollingCombinedPracticeBackup(periods,periodOpts),splitRestored=await openJournal({...opts,name:"ogb-pos-development-rollover-tax-document-split-restore"});
  const splitPlan=await splitRestored.previewRollingCombinedPracticeRestore(periods,splitCombined,periodOpts);await splitRestored.restoreRollingCombinedPracticeBackup(splitPlan.token,"practice-rolling-combined-restore-verified");
  if(JSON.stringify(await splitRestored.readDocumentArchive())!==JSON.stringify(beforeRestore))throw Error("Split combined restore lost documents");
- splitRestored.close();chainTarget.close();source.close();
+ const volumes=await chainTarget.exportDocumentArchiveVolumes({password,maxRows:2}),volumeFiles=volumes.files.map(f=>f.text);
+ if(volumes.count!==6||volumes.volumes!==3||volumeFiles.length!==4)throw Error("Journal volume export count");
+ const volumeCheck=await chainTarget.verifyDocumentArchiveVolumes(volumeFiles.slice().reverse(),{password});
+ if(!volumeCheck.identical||volumeCheck.count!==6)throw Error("Journal volume exact verification");
+ for(const invalid of [volumeFiles.slice(1),volumeFiles.slice(0,-1),[...volumeFiles,volumeFiles[1]]])await reject(()=>chainTarget.previewDocumentArchiveVolumes(invalid,{password}));
+ await reject(()=>chainTarget.previewDocumentArchiveVolumes(volumeFiles,{password:"wrong-password"}));
+ const wrongSet=await chainTarget.exportDocumentArchiveVolumes({password,maxRows:2});await reject(()=>chainTarget.previewDocumentArchiveVolumes([volumeFiles[0],wrongSet.files[1].text,...volumeFiles.slice(2)],{password}));
+ const volumeTarget=await openJournal({...opts,name:"ogb-pos-development-rollover-tax-document-volume-restore"});
+ await reject(()=>volumeTarget.previewDocumentArchiveVolumes(volumeFiles,{password}));
+ const journalOnly=await chainTarget.exportRollingBackup(periods,periodOpts),journalPlan=await volumeTarget.previewRollingRestore(periods,journalOnly,periodOpts);
+ await volumeTarget.restoreRollingBackup(journalPlan.token,"rolling-restore-verified");
+ const volumePlan=await volumeTarget.previewDocumentArchiveVolumes(volumeFiles.slice().reverse(),{password});
+ if(volumePlan.added!==6||volumePlan.duplicates!==0||volumePlan.volumes!==3||(await volumeTarget.readDocumentArchive()).records.length!==0)throw Error("Volume preview count or mutation");
+ await reject(()=>volumeTarget.restoreDocumentArchive(volumePlan.token,"wrong"));
+ await volumeTarget.restoreDocumentArchive(volumePlan.token,"practice-document-archive-verified");
+ if(JSON.stringify(await volumeTarget.readDocumentArchive())!==JSON.stringify(beforeRestore))throw Error("Volume restore differs");
+ const volumeDuplicate=await volumeTarget.previewDocumentArchiveVolumes(volumeFiles,{password});
+ if(volumeDuplicate.added!==0||volumeDuplicate.duplicates!==6)throw Error("Volume duplicate preview");
+ const peerCopy={...first,id:crypto.randomUUID(),createdAt:d3+"T08:00:00.000Z"};await volumeTarget.saveDocumentRecord(peerCopy,"practice-document-verified");
+ await reject(()=>volumeTarget.restoreDocumentArchive(volumeDuplicate.token,"practice-document-archive-verified"));
+ await reject(()=>volumeTarget.verifyDocumentArchiveVolumes(volumeFiles,{password}));
+ volumeTarget.close();splitRestored.close();chainTarget.close();source.close();
  const legacy=await openJournal({registerId:reg,name:"ogb-pos-development-ordinary-combined-refusal"});await reject(()=>legacy.previewCombinedPracticeRestore(combined,{password}));legacy.close();db.close();return records.records.length;
-});assert.equal(archiveResult,2);console.log("PASS "+name+" document period grouping, persistent receipt verification, atomic historical row relocation, search, duplicate prevention and combined recovery");
+});assert.equal(archiveResult,2);console.log("PASS "+name+" document period grouping, persistent receipt verification, atomic historical row relocation, search, duplicate prevention, combined recovery and encrypted multi-volume journal restore");
 
  // Exercise the document partition UI, restoring the original transaction ledger first.
  await ipage.locator("#documentArchivePartsPassword").fill("document-parts-ui-password");await ipage.locator("#documentArchivePartsRepeat").fill("wrong-password-repeat");await ipage.locator("#documentArchivePartsCreate").click();await ipage.waitForFunction(()=>document.getElementById("documentArchivePartsSaveStatus").textContent.includes("一致しません"));assert.equal(await ipage.locator("#documentArchivePartsPassword").inputValue(),"");
