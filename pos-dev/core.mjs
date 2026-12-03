@@ -263,7 +263,7 @@ export async function decodePracticeDocument(input,entry,context){
 
 // Bounded practice archive, separate from live transaction records.
 // Record identity is immutable; identical repeats are idempotent, conflicts fail.
-export const PRACTICE_ARCHIVE_LIMITS=Object.freeze({records:2000,bytes:8*1024*1024});
+export const PRACTICE_ARCHIVE_LIMITS=Object.freeze({records:10000,bytes:32*1024*1024});
 export function practiceArchiveShape(v,registerId){
  exact(v,["version","registerId","records"]);if(v.version!==1||v.registerId!==uuid(registerId)||!Array.isArray(v.records)||v.records.length>PRACTICE_ARCHIVE_LIMITS.records)throw Error("Invalid practice archive");
  const ids=new Set(),records=Array.from(v.records,r=>{if(!r||r.kind!=="practice-document-copy"||r.registerId!==registerId||ids.has(uuid(r.id))||new TextEncoder().encode(JSON.stringify(r)).length>PRACTICE_DOCUMENT_MAX)throw Error("Invalid archive record");ids.add(r.id);return r});
@@ -277,3 +277,12 @@ export function mergePracticeArchive(old,incoming,registerId){
 async function practiceArchiveDigest(v){return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(v)))),n=>n.toString(16).padStart(2,"0")).join("")}
 export async function encodePracticeArchive(v,registerId){const payload=practiceArchiveShape(v,registerId);return JSON.stringify({format:"ogb-pos-practice-document-archive",payload,checksum:await practiceArchiveDigest(payload)})}
 export async function decodePracticeArchive(input,registerId){if(typeof input!=="string"||input.length>PRACTICE_ARCHIVE_LIMITS.bytes+1024||new TextEncoder().encode(input).length>PRACTICE_ARCHIVE_LIMITS.bytes+1024)throw Error("Practice archive too large");const v=JSON.parse(input);exact(v,["format","payload","checksum"]);if(v.format!=="ogb-pos-practice-document-archive"||typeof v.checksum!=="string"||await practiceArchiveDigest(v.payload)!==v.checksum)throw Error("Practice archive checksum mismatch");return practiceArchiveShape(v.payload,registerId)}
+
+export function searchPracticeArchive(input,registerId,{query="",page=1,pageSize=50}={}){
+ const archive=practiceArchiveShape(input,registerId);
+ if(typeof query!=="string"||query.length>200||!Number.isSafeInteger(page)||page<1||!Number.isSafeInteger(pageSize)||pageSize<1||pageSize>100)throw Error("Invalid document search");
+ const norm=s=>String(s??"").normalize("NFKC").toLowerCase(),q=norm(query.trim());
+ const matches=archive.records.filter(r=>!q||[r.sequence,r.businessDate,r.recipient,r.id,r.document?.issuerName,r.mode].some(v=>norm(v).includes(q)));
+ const pages=Math.max(1,Math.ceil(matches.length/pageSize)),current=Math.min(page,pages),records=matches.slice().reverse().slice((current-1)*pageSize,current*pageSize);
+ return {records,total:archive.records.length,matches:matches.length,page:current,pages,bytes:new TextEncoder().encode(JSON.stringify(archive)).length,limits:{...PRACTICE_ARCHIVE_LIMITS}};
+}
