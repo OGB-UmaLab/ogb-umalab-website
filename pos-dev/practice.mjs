@@ -16,7 +16,7 @@ function button(t,fn){const b=el("button",t);b.type="button";b.onclick=fn;return
 function integer(s){if(!/^\d{1,10}$/.test(s))throw Error("金額は0以上の整数で入力してください。");const n=Number(s);if(!Number.isSafeInteger(n)||n>LIMITS.total)throw Error("金額上限を超えています。");return n}
 function day(){return new Intl.DateTimeFormat("sv-SE",{timeZone:"Asia/Tokyo",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date())}
 const taxLabels={standard:"標準10%",reduced:"軽減8%",exempt:"非課税","out-of-scope":"不課税"},basisLabel=b=>b==="tax-exclusive"?"税抜":"税込";
-function expandedCatalog(){return taxMode&&master?.version===2}
+function expandedCatalog(){return taxMode&&[2,3].includes(master?.version)}
 function taxSetupRequired(){return taxMode&&!expandedCatalog()}
 function taxCategoryLabel(l){return l.taxCategory?taxLabels[l.taxCategory]:"税"+l.rate+"%"}
 function priceCaption(l){return yen(l.unitPrice)+(expandedCatalog()?"（"+basisLabel(master.priceBasis)+"）":"")+" ／ "+taxCategoryLabel(l)}

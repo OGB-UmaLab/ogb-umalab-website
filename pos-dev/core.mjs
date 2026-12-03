@@ -173,3 +173,55 @@ export function reviewReturnInvoiceAmounts(original,history,returned){
  const taxableGross=rows.filter(g=>g.rate!==null).reduce((n,g)=>n+g.gross,0);
  return {version:1,kind:"return-invoice-practice-review",notice:"練習用・発行不可",originalId:s.id,originalDate:s.businessDate,returnId:e.id,returnDate:e.businessDate,refund:gross,taxableGross,internalTax,documentTax,requiresRoundingReview:rows.some(g=>g.difference!==0),below10000TaxableGross:taxableGross<10000,groups:rows};
 }
+
+// Date-versioned issuer settings: registration syntax only, never certification.
+// Effective date changes are append-only. The journal additionally prevents retroactive edits.
+export function validateIssuerHistory(input){
+ if(!Array.isArray(input)||input.length>200)throw Error("Invalid issuer history");
+ let previous=null;
+ return Array.from(input,v=>{exact(v,["effectiveFrom","issuer"]);const effectiveFrom=day(v.effectiveFrom),issuer=invoiceIssuer(v.issuer);if(previous!==null&&effectiveFrom<=previous)throw Error("Issuer dates must strictly increase");previous=effectiveFrom;return {effectiveFrom,issuer}});
+}
+export function appendIssuerProfile(history,input,confirmation){
+ const old=validateIssuerHistory(history);if(confirmation!=="issuer-profile-verified")throw Error("Explicit issuer profile confirmation required");
+ return validateIssuerHistory([...old,input]);
+}
+export function issuerAtDate(history,businessDate){
+ const date=day(businessDate),rows=validateIssuerHistory(history),row=rows.filter(v=>v.effectiveFrom<=date).at(-1);
+ if(!row)throw Error("No issuer profile for transaction date");return row;
+}
+export function makeHistoricalInvoicePracticeDraft(sale,history,{mode,recipient}={}){
+ const s=invoiceSale(sale),profile=issuerAtDate(history,s.businessDate),draft=makeInvoicePracticeDraft(s,{mode,recipient,issuer:profile.issuer});
+ return {...draft,issuerEffectiveFrom:profile.effectiveFrom};
+}
+// Independent dated tax-policy simulator. These schedules are NOT live statutory rules.
+// Classify food and newspaper separately; group taxable lines by actual rate, not product class.
+export const POLICY_CLASSES=Object.freeze(["standard","food","newspaper","exempt","out-of-scope"]);
+export function validatePracticeTaxSchedule(input){
+ if(!Array.isArray(input)||!input.length||input.length>100)throw Error("Invalid practice tax schedule");
+ let previous=null;const ids=new Set();
+ return Array.from(input,v=>{exact(v,["id","from","until","rates"]);const key=text(v.id,80),from=day(v.from),until=v.until===null?null:day(v.until);
+ if(ids.has(key)||until!==null&&until<from||previous&&(previous.until===null||from<=previous.until))throw Error("Overlapping or duplicate practice policy");ids.add(key);
+ exact(v.rates,POLICY_CLASSES);const rates={};for(const k of POLICY_CLASSES)rates[k]=k==="exempt"||k==="out-of-scope"?(v.rates[k]===null?null:(()=>{throw Error("Non-taxable class must not have a rate")})()):integer(v.rates[k],0,100);
+ const row={id:key,from,until,rates};previous=row;return row});
+}
+export function resolvePracticeTaxPolicy(schedule,businessDate){
+ const date=day(businessDate),rows=validatePracticeTaxSchedule(schedule),match=rows.find(v=>v.from<=date&&(v.until===null||date<=v.until));
+ if(!match)throw Error("No tax policy for transaction date");return match;
+}
+export function makePracticePolicyQuote(input,schedule){
+ exact(input,["businessDate","priceBasis","lines"]);const businessDate=day(input.businessDate),priceBasis=taxBasis(input.priceBasis),policy=resolvePracticeTaxPolicy(schedule,businessDate);
+ if(!Array.isArray(input.lines)||!input.lines.length||input.lines.length>LIMITS.lines)throw Error("Invalid cart length");
+ const lines=Array.from(input.lines,r=>{exact(r,["sku","name","unitPrice","quantity","classification","discount"]);const sku=text(r.sku,100),name=text(r.name,200),unitPrice=integer(r.unitPrice,0,LIMITS.unit),quantity=integer(r.quantity,1,LIMITS.quantity),classification=r.classification;if(!POLICY_CLASSES.includes(classification))throw Error("Invalid tax classification");const amount=bounded(BigInt(unitPrice)*BigInt(quantity)),discount=integer(r.discount,0,amount);return {sku,name,unitPrice,quantity,classification,discount,rate:policy.rates[classification],base:amount-discount}});
+ const groups=new Map();for(const l of lines){const key=l.rate===null?l.classification:"rate:"+l.rate;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(l)}
+ const inclusive=priceBasis==="tax-inclusive",summary=[];
+ for(const [key,rows] of groups){const rate=rows[0].rate,base=bounded(rows.reduce((n,l)=>n+BigInt(l.base),0n)),tax=rate===null?0:Number(BigInt(base)*BigInt(rate)/BigInt(inclusive?100+rate:100)),gross=bounded(BigInt(base)+(inclusive?0n:BigInt(tax))),allocation=allocateYen(rows.map(l=>l.base),tax);
+ for(let i=0;i<rows.length;i++){const l=rows[i];l.tax=allocation[i];l.gross=bounded(BigInt(l.base)+(inclusive?0n:BigInt(l.tax)));l.net=l.gross-l.tax}
+ summary.push({key,rate,base,gross,tax,net:gross-tax})}
+ const total=bounded(summary.reduce((n,g)=>n+BigInt(g.gross),0n)),tax=summary.reduce((n,g)=>n+g.tax,0);
+ return {version:1,kind:"practice-tax-policy-quote",notice:"税率試験用・会計不可",businessDate,priceBasis,policy,lines,groups:summary,total,tax,net:total-tax};
+}
+export function validatePracticePolicyQuote(quote){
+ if(!quote||quote.kind!=="practice-tax-policy-quote"||!Array.isArray(quote.lines))throw Error("Invalid practice quote");
+ const lines=quote.lines.map(({sku,name,unitPrice,quantity,classification,discount})=>({sku,name,unitPrice,quantity,classification,discount})),clean=makePracticePolicyQuote({businessDate:quote.businessDate,priceBasis:quote.priceBasis,lines},[quote.policy]);
+ if(!refundEqual(quote,clean))throw Error("Practice quote mismatch");return clean;
+}
