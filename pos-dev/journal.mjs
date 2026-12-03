@@ -221,14 +221,35 @@ async function exportDocumentArchiveParts({password,maxRows}={}){
 // Read-only period document snapshots. A document belongs to the period of
 // its committed transaction, not the date the copy was created. A later copy
 // of an old sale therefore changes that period's document snapshot.
-async function documentPeriodSnapshot(periodTexts,{periodPassword}={}){
+const DOCUMENT_PERIOD_RECEIPTS="practice-document-period-receipts-v1";
+const digestPattern=/^[0-9a-f]{64}$/;
+function checkedDocumentPeriodReceipts(raw,head){
+ if(raw===undefined)return [];
+ exact(raw,["version","registerId","receipts"]);
+ if(raw.version!==1||raw.registerId!==registerId||!Array.isArray(raw.receipts)||raw.receipts.length>120)throw error("Invalid document period receipt store");
+ let previous=0;
+ for(const x of raw.receipts){
+  exact(x,["number","periodChecksum","firstSequence","nextSequence","count","bytes","archiveChecksum","fileChecksum","verifiedAt"]);
+  if(!Number.isSafeInteger(x.number)||x.number<=previous||x.number>head.number||!Number.isSafeInteger(x.firstSequence)||x.firstSequence<1||!Number.isSafeInteger(x.nextSequence)||x.nextSequence<x.firstSequence||x.nextSequence>head.nextSequence||!Number.isSafeInteger(x.count)||x.count<0||x.count>PRACTICE_ARCHIVE_LIMITS.records||!Number.isSafeInteger(x.bytes)||x.bytes<1||x.bytes>PRACTICE_ARCHIVE_LIMITS.bytes||![x.periodChecksum,x.archiveChecksum,x.fileChecksum].every(v=>typeof v==="string"&&digestPattern.test(v))||typeof x.verifiedAt!=="string"||!Number.isFinite(Date.parse(x.verifiedAt))||new Date(x.verifiedAt).toISOString()!==x.verifiedAt)throw error("Invalid document period receipt");
+  previous=x.number;
+ }
+ return raw.receipts;
+}
+function documentPeriodReceiptRead(c,head,fn){c.request(c.s.get(DOCUMENT_PERIOD_RECEIPTS),raw=>fn(checkedDocumentPeriodReceipts(raw,head)))}
+function activatedDocumentHead(c,s,fn){
+ if(!c.roll)throw error("No activated sealed transaction periods");
+ headRead(c,s,head=>{
+  if(!head||head.number!==c.roll.number||head.lastHash!==c.roll.lastHash||head.nextSequence!==c.roll.firstSequence||head.firstAllowedDate!==c.roll.firstAllowedDate)throw error("Activated period head mismatch");
+  fn(head)
+ })
+}
+async function documentPeriodSnapshot(periodTexts,{periodPassword,includeState=false}={}){
  if(!experimentalTax||!experimentalRollover)throw error("Isolated rolling tax journal required");
  const snapshot=await transact("readonly",(c,s)=>{
-  if(!c.roll)throw error("No activated sealed transaction periods");
-  headRead(c,s,head=>{
-   if(!head||head.number!==c.roll.number||head.lastHash!==c.roll.lastHash||head.nextSequence!==c.roll.firstSequence||head.firstAllowedDate!==c.roll.firstAllowedDate)throw error("Activated period head mismatch");
-   archiveRead(c,archive=>verifyArchive(c,archive,()=>c.done({head,archive,nextSequence:s.nextSequence})))
-  })
+  activatedDocumentHead(c,s,head=>archiveRead(c,archive=>verifyArchive(c,archive,()=>{
+   const finish=receipts=>c.done({head,archive,nextSequence:s.nextSequence,receipts});
+   if(includeState)documentPeriodReceiptRead(c,head,finish);else finish([])
+  })))
  });
  const chain=await readSealedPeriods(periodTexts,periodPassword,headRef(snapshot.head));
  const last=chain.periods.at(-1);
@@ -240,7 +261,7 @@ async function documentPeriodSnapshot(periodTexts,{periodPassword}={}){
   if(!group||record.businessDate<group.startDate||group.endDate!==null&&record.businessDate>group.endDate)throw error("Document outside verified transaction period");
   group.records.push(record)
  }
- return groups;
+ return includeState?{groups,head:snapshot.head,receipts:snapshot.receipts}:groups;
 }
 function scopedDocumentArchive(group){return practiceArchiveShape({version:1,registerId,records:group.records},registerId)}
 function documentPeriodInfo(group){const {records,...scope}=group;return {...scope,count:records.length,bytes:bytes(scopedDocumentArchive(group))}}
@@ -263,6 +284,57 @@ async function verifyDocumentPeriod(periodTexts,number,text,{periodPassword,pass
  const group=await selectedDocumentPeriod(periodTexts,number,{periodPassword});
  if(!equal(incoming,scopedDocumentArchive(group)))throw error("Document period backup differs from current period records; export again");
  return {...documentPeriodInfo(group),identical:true}
+}
+// A receipt attests only to the file presented at verification time. It never
+// proves the external file still exists, and does not authorize deletion.
+let documentPeriodReceiptPlan=null,documentPeriodReceiptRevision=0;
+const documentPeriodDigest=async group=>JSON.parse(await encodePracticeArchive(scopedDocumentArchive(group),registerId)).checksum;
+const documentFileDigest=async text=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",encoder.encode(text))),b=>b.toString(16).padStart(2,"0")).join("");
+function receiptScopeMatches(receipt,group){return receipt.periodChecksum===group.periodChecksum&&receipt.firstSequence===group.firstSequence&&receipt.nextSequence===group.nextSequence}
+async function listDocumentPeriodReceipts(periodTexts,{periodPassword}={}){
+ const {groups,receipts}=await documentPeriodSnapshot(periodTexts,{periodPassword,includeState:true});
+ const result=[];
+ for(const group of groups){
+  const receipt=receipts.find(x=>x.number===group.number)??null,info=documentPeriodInfo(group);
+  if(receipt&&!receiptScopeMatches(receipt,group))throw error("Document period receipt boundary mismatch");
+  const status=!group.sealed?"active":!receipt?"unverified":receipt.count===info.count&&receipt.bytes===info.bytes&&receipt.archiveChecksum===await documentPeriodDigest(group)?"verified-at-check":"stale";
+  result.push({...info,status,receipt})
+ }
+ return result;
+}
+async function previewDocumentPeriodReceipt(periodTexts,number,text,{periodPassword,password}={}){
+ documentPeriodReceiptPlan=null;const revision=++documentPeriodReceiptRevision;
+ if(!Number.isSafeInteger(number)||number<1)throw error("Invalid document period number");
+ const incoming=await decodePracticeArchive(await decryptBackupText(text,password),registerId);
+ const {groups,head,receipts}=await documentPeriodSnapshot(periodTexts,{periodPassword,includeState:true}),group=groups.find(x=>x.number===number);
+ if(!group?.sealed||!equal(incoming,scopedDocumentArchive(group)))throw error("Document period backup differs from current period records; export again");
+ const prior=receipts.find(x=>x.number===number)??null;
+ if(prior&&!receiptScopeMatches(prior,group))throw error("Document period receipt boundary mismatch");
+ const info=documentPeriodInfo(group),archiveChecksum=await documentPeriodDigest(group),fileChecksum=await documentFileDigest(text),token=crypto.randomUUID();
+ if(revision!==documentPeriodReceiptRevision)throw error("Document period receipt preview superseded");
+ documentPeriodReceiptPlan={token,head,group,prior,archiveChecksum,fileChecksum};
+ return {...info,token,archiveChecksum,fileChecksum,identical:true};
+}
+function recordDocumentPeriodReceipt(token,confirmation){
+ if(confirmation!=="practice-document-period-receipt-verified"||!documentPeriodReceiptPlan||documentPeriodReceiptPlan.token!==token)throw error("Document period receipt preview and explicit confirmation required");
+ const {head,group,prior,archiveChecksum,fileChecksum}=documentPeriodReceiptPlan;documentPeriodReceiptPlan=null;
+ return transact("readwrite",(c,s)=>activatedDocumentHead(c,s,currentHead=>{
+  if(!equal(currentHead,head))throw error("Transaction period changed after preview; preview again");
+  if(s.pending)throw error("Pending cash operation");
+  cashRead(c,book=>{
+   if(book.pending)throw error("Pending cash movement");
+   archiveRead(c,archive=>verifyArchive(c,archive,()=>{
+    const records=archive.records.filter(x=>x.sequence>=group.firstSequence&&x.sequence<group.nextSequence);
+    if(!equal(records,group.records))throw error("Document period changed after preview; preview again");
+    documentPeriodReceiptRead(c,head,receipts=>{
+     if(!equal(receipts.find(x=>x.number===group.number)??null,prior))throw error("Document period receipt changed after preview; preview again");
+     const info=documentPeriodInfo(group),receipt={number:group.number,periodChecksum:group.periodChecksum,firstSequence:group.firstSequence,nextSequence:group.nextSequence,count:info.count,bytes:info.bytes,archiveChecksum,fileChecksum,verifiedAt:new Date().toISOString()};
+     const next=[...receipts.filter(x=>x.number!==group.number),receipt].sort((a,b)=>a.number-b.number),value={version:1,registerId,receipts:next};
+     checkedDocumentPeriodReceipts(value,head);c.s.put(value,DOCUMENT_PERIOD_RECEIPTS);c.done(receipt)
+    })
+   }))
+  })
+ }))
 }
 async function previewDocumentArchiveParts(texts,{password}={}){
  documentRestorePlan=null;const revision=++documentRestoreRevision;
@@ -376,5 +448,5 @@ function openDay(date,opening,confirmation){if(confirmation!=="opening-cash-veri
 function prepareCashMovement(input){return mutateCash((b,entries,head,roll)=>{if(roll&&(roll.archivedCashbook.abandoned.includes(input.id)||roll.archivedCashbook.days.some(d=>d.movements.some(m=>m.id===input.id))))throw error("Cash movement ID used in archived period");return prepareMovement(b,input)})}
 function confirmCashMovement(key,confirmation){return mutateCash(b=>finishMovement(b,key,confirmation))}
 function closeDay(date,actual,expected,confirmation){if(confirmation!=="closing-cash-verified")throw error("Explicit closing confirmation required");return mutateCash((b,entries)=>{const d=b.days.at(-1);if(!d||d.date!==date||!equal(dailyTotals(date,d.opening,d.movements,entries),expected))throw error("Cash totals changed; recount and refresh");return closeCashDay(b,date,actual,new Date().toISOString(),entries)})}
-return Object.freeze({readReportingSnapshot,sealCurrentPeriod,exportRollingBackup,previewRollingRestore,restoreRollingBackup,activateNextPeriod,readActiveSnapshot,readRolloverArchive,readPeriodHead,previewPeriodBoundary,recordPeriodBoundary,readCapacity,auditJournal,readCash,openDay,prepareCashMovement,confirmCashMovement,closeDay,registerId,prepareSale,prepareTaxSale,prepareReversal,preparePartialReversal,confirmCash,abandon,recover,getEntry,listEntries,searchEntries,getTransactionDetail,readSnapshot,exportBackup,previewRestore,restoreBackup,readCatalog,saveCatalog,migrateTaxCatalog,saveIssuerProfile,readDocumentArchive,searchDocumentArchive,getDocumentRecord,saveDocumentRecord,exportDocumentArchive,exportDocumentArchiveParts,listDocumentPeriods,exportDocumentPeriod,verifyDocumentPeriod,previewDocumentArchive,previewDocumentArchiveParts,restoreDocumentArchive,exportCombinedPracticeBackup,previewCombinedPracticeRestore,restoreCombinedPracticeBackup,exportRollingCombinedPracticeBackup,verifyRollingCombinedPracticeBackup,previewRollingCombinedPracticeRestore,restoreRollingCombinedPracticeBackup,readFull,exportFullBackup,previewFullRestore,restoreFullBackup,close:()=>{restorePreview=null;previewRevision++;fullPreview=null;fullRevision++;periodPreview=null;periodRevision++;rollingPreview=null;rollingRevision++;documentRestorePlan=null;documentRestoreRevision++;combinedPreview=null;combinedRevision++;rollingCombinedPreview=null;rollingCombinedRevision++;db.close()}})
+return Object.freeze({readReportingSnapshot,sealCurrentPeriod,exportRollingBackup,previewRollingRestore,restoreRollingBackup,activateNextPeriod,readActiveSnapshot,readRolloverArchive,readPeriodHead,previewPeriodBoundary,recordPeriodBoundary,readCapacity,auditJournal,readCash,openDay,prepareCashMovement,confirmCashMovement,closeDay,registerId,prepareSale,prepareTaxSale,prepareReversal,preparePartialReversal,confirmCash,abandon,recover,getEntry,listEntries,searchEntries,getTransactionDetail,readSnapshot,exportBackup,previewRestore,restoreBackup,readCatalog,saveCatalog,migrateTaxCatalog,saveIssuerProfile,readDocumentArchive,searchDocumentArchive,getDocumentRecord,saveDocumentRecord,exportDocumentArchive,exportDocumentArchiveParts,listDocumentPeriods,exportDocumentPeriod,verifyDocumentPeriod,listDocumentPeriodReceipts,previewDocumentPeriodReceipt,recordDocumentPeriodReceipt,previewDocumentArchive,previewDocumentArchiveParts,restoreDocumentArchive,exportCombinedPracticeBackup,previewCombinedPracticeRestore,restoreCombinedPracticeBackup,exportRollingCombinedPracticeBackup,verifyRollingCombinedPracticeBackup,previewRollingCombinedPracticeRestore,restoreRollingCombinedPracticeBackup,readFull,exportFullBackup,previewFullRestore,restoreFullBackup,close:()=>{restorePreview=null;previewRevision++;fullPreview=null;fullRevision++;periodPreview=null;periodRevision++;rollingPreview=null;rollingRevision++;documentRestorePlan=null;documentRestoreRevision++;documentPeriodReceiptPlan=null;documentPeriodReceiptRevision++;combinedPreview=null;combinedRevision++;rollingCombinedPreview=null;rollingCombinedRevision++;db.close()}})
 }
