@@ -225,3 +225,38 @@ export function validatePracticePolicyQuote(quote){
  const lines=quote.lines.map(({sku,name,unitPrice,quantity,classification,discount})=>({sku,name,unitPrice,quantity,classification,discount})),clean=makePracticePolicyQuote({businessDate:quote.businessDate,priceBasis:quote.priceBasis,lines},[quote.policy]);
  if(!refundEqual(quote,clean))throw Error("Practice quote mismatch");return clean;
 }
+
+// Portable practice-only document copies. The checksum detects accidental damage,
+// not authorship. A trusted committed journal entry and issuer history are required
+// to verify and display a copy. These are not issuance records.
+export const PRACTICE_DOCUMENT_MAX=512*1024;
+function practiceDocumentMeta(v){exact(v,["id","createdAt","mode","recipient"]);const id=uuid(v.id),createdAt=timestamp(v.createdAt),mode=v.mode,recipient=v.recipient;if(!["receipt","standard","simplified","return-review"].includes(mode)||typeof recipient!=="string"||mode==="return-review"&&recipient!=="")throw Error("Invalid document metadata");if(recipient)text(recipient,200);return {id,createdAt,mode,recipient}}
+export function makePracticeDocumentRecord(meta,entry,{issuerHistory=[],original=null,priorReturns=[]}={}){
+ const m=practiceDocumentMeta(meta),sequence=integer(entry?.sequence,1,Number.MAX_SAFE_INTEGER),e=entry?.event;
+ if(!e||m.createdAt<e.createdAt)throw Error("Document predates transaction");
+ let document;
+ if(m.mode==="return-review"){
+  if(e.kind!=="partial-reversal"&&e.kind!=="reversal")throw Error("Select a return transaction");
+  document=reviewReturnInvoiceAmounts(original,priorReturns,e);
+ }else{
+  if(e.kind!=="sale")throw Error("Select a sale transaction");
+  document=makeHistoricalInvoicePracticeDraft(e,issuerHistory,{mode:m.mode,recipient:m.recipient});
+ }
+ return {version:1,kind:"practice-document-copy",notice:"練習用・発行不可",...m,registerId:uuid(e.registerId),transactionId:uuid(e.id),sequence,businessDate:day(e.businessDate),document};
+}
+export function validatePracticeDocumentRecord(record,entry,context){
+ if(!record||record.kind!=="practice-document-copy")throw Error("Invalid practice document copy");
+ const clean=makePracticeDocumentRecord({id:record.id,createdAt:record.createdAt,mode:record.mode,recipient:record.recipient},entry,context);
+ if(!refundEqual(record,clean))throw Error("Document does not match committed transaction or issuer history");return clean;
+}
+async function documentDigest(v){const bytes=new TextEncoder().encode(JSON.stringify(v));if(bytes.length>PRACTICE_DOCUMENT_MAX)throw Error("Practice document too large");return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),n=>n.toString(16).padStart(2,"0")).join("")}
+export async function encodePracticeDocument(record,entry,context){
+ const payload=validatePracticeDocumentRecord(record,entry,context),checksum=await documentDigest(payload),result=JSON.stringify({format:"ogb-pos-practice-document",payload,checksum});
+ if(new TextEncoder().encode(result).length>PRACTICE_DOCUMENT_MAX)throw Error("Practice document too large");return result;
+}
+export async function decodePracticeDocument(input,entry,context){
+ if(typeof input!=="string"||input.length>PRACTICE_DOCUMENT_MAX||new TextEncoder().encode(input).length>PRACTICE_DOCUMENT_MAX)throw Error("Practice document too large");
+ const v=JSON.parse(input);exact(v,["format","payload","checksum"]);
+ if(v.format!=="ogb-pos-practice-document"||typeof v.checksum!=="string"||!/^[0-9a-f]{64}$/.test(v.checksum)||await documentDigest(v.payload)!==v.checksum)throw Error("Practice document checksum mismatch");
+ return validatePracticeDocumentRecord(v.payload,entry,context);
+}
