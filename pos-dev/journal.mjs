@@ -4,7 +4,7 @@ import {makeCashSale,validateSale,makeCashReversal,makeCashPartialReversal,valid
 import {BACKUP_LIMITS,validateSnapshot,planRestore} from "./backup.mjs";
 import {encodePortableBackup,decodePortableBackup,encryptBackupText,decryptBackupText} from "./backup-crypto.mjs";
 import {emptyCatalog,validateCatalog,updateCatalog,promoteTaxCatalog,appendCatalogIssuer} from "./catalog.mjs";
-import {validateReportingSnapshot,validateFull,encodeFull,decodeFull,planFull,previewPeriodTransition,previewRollingTransition,sealActivePeriod,encodeActivePeriod,decodeActivePeriod} from "./full-backup.mjs";
+import {validateReportingSnapshot,validateFull,encodeFull,decodeFull,planFull,previewPeriodTransition,previewRollingTransition,readSealedPeriods,sealActivePeriod,encodeActivePeriod,decodeActivePeriod} from "./full-backup.mjs";
 import {emptyCashBook,validateCashBook,checkCashDay,openCashDay,prepareMovement,finishMovement,closeCashDay,dailyTotals} from "./cashbook.mjs";
 const STORES=["state","events","abandoned","catalog","cashbook"],STATE="register",UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const error=m=>new Error(m),PERIOD_HEAD="period-head-v1",ROLL="rolling-window-v1",CAPACITY="capacity-v1",encoder=new TextEncoder(),bytes=v=>encoder.encode(JSON.stringify(v)).length;
@@ -218,6 +218,52 @@ async function exportDocumentArchiveParts({password,maxRows}={}){
  for(const f of result.files)files.push({name:f.name,text:await encryptBackupText(f.text,password)});
  return {...result,files}
 }
+// Read-only period document snapshots. A document belongs to the period of
+// its committed transaction, not the date the copy was created. A later copy
+// of an old sale therefore changes that period's document snapshot.
+async function documentPeriodSnapshot(periodTexts,{periodPassword}={}){
+ if(!experimentalTax||!experimentalRollover)throw error("Isolated rolling tax journal required");
+ const snapshot=await transact("readonly",(c,s)=>{
+  if(!c.roll)throw error("No activated sealed transaction periods");
+  headRead(c,s,head=>{
+   if(!head||head.number!==c.roll.number||head.lastHash!==c.roll.lastHash||head.nextSequence!==c.roll.firstSequence||head.firstAllowedDate!==c.roll.firstAllowedDate)throw error("Activated period head mismatch");
+   archiveRead(c,archive=>verifyArchive(c,archive,()=>c.done({head,archive,nextSequence:s.nextSequence})))
+  })
+ });
+ const chain=await readSealedPeriods(periodTexts,periodPassword,headRef(snapshot.head));
+ const last=chain.periods.at(-1);
+ if(!last||new Date(Date.parse(last.endDate+"T00:00:00Z")+86400000).toISOString().slice(0,10)!==snapshot.head.firstAllowedDate)throw error("Document period date boundary mismatch");
+ const groups=chain.periods.map(p=>({number:p.number,firstSequence:p.firstSequence,nextSequence:p.nextSequence,startDate:p.startDate,endDate:p.endDate,periodChecksum:p.checksum,sealed:true,records:[]}));
+ groups.push({number:snapshot.head.number+1,firstSequence:snapshot.head.nextSequence,nextSequence:snapshot.nextSequence,startDate:snapshot.head.firstAllowedDate,endDate:null,periodChecksum:null,sealed:false,records:[]});
+ for(const record of snapshot.archive.records){
+  const group=groups.find(p=>record.sequence>=p.firstSequence&&record.sequence<p.nextSequence);
+  if(!group||record.businessDate<group.startDate||group.endDate!==null&&record.businessDate>group.endDate)throw error("Document outside verified transaction period");
+  group.records.push(record)
+ }
+ return groups;
+}
+function scopedDocumentArchive(group){return practiceArchiveShape({version:1,registerId,records:group.records},registerId)}
+function documentPeriodInfo(group){const {records,...scope}=group;return {...scope,count:records.length,bytes:bytes(scopedDocumentArchive(group))}}
+async function listDocumentPeriods(periodTexts,options={}){
+ return (await documentPeriodSnapshot(periodTexts,options)).map(documentPeriodInfo)
+}
+async function selectedDocumentPeriod(periodTexts,number,options){
+ if(!Number.isSafeInteger(number)||number<1)throw error("Invalid document period number");
+ const group=(await documentPeriodSnapshot(periodTexts,options)).find(p=>p.number===number);
+ if(!group||!group.sealed)throw error("Only activated sealed periods can be exported");
+ return group;
+}
+async function exportDocumentPeriod(periodTexts,number,{periodPassword,password}={}){
+ const group=await selectedDocumentPeriod(periodTexts,number,{periodPassword});
+ const text=await encryptBackupText(await encodePracticeArchive(scopedDocumentArchive(group),registerId),password);
+ return {...documentPeriodInfo(group),name:"OGB-POS-PRACTICE-DOC-PERIOD-"+String(number).padStart(3,"0")+"-"+group.periodChecksum.slice(0,12)+".json",text}
+}
+async function verifyDocumentPeriod(periodTexts,number,text,{periodPassword,password}={}){
+ const incoming=await decodePracticeArchive(await decryptBackupText(text,password),registerId);
+ const group=await selectedDocumentPeriod(periodTexts,number,{periodPassword});
+ if(!equal(incoming,scopedDocumentArchive(group)))throw error("Document period backup differs from current period records; export again");
+ return {...documentPeriodInfo(group),identical:true}
+}
 async function previewDocumentArchiveParts(texts,{password}={}){
  documentRestorePlan=null;const revision=++documentRestoreRevision;
  if(!Array.isArray(texts)||!texts.length||texts.length>PRACTICE_PART_LIMITS.files||texts.some(x=>typeof x!=="string"||x.length>4*Math.ceil((PRACTICE_PART_LIMITS.bytes+16)/3)+1024)||texts.reduce((n,x)=>n+x.length,0)>64*1024*1024)throw error("Document files too large");
@@ -330,5 +376,5 @@ function openDay(date,opening,confirmation){if(confirmation!=="opening-cash-veri
 function prepareCashMovement(input){return mutateCash((b,entries,head,roll)=>{if(roll&&(roll.archivedCashbook.abandoned.includes(input.id)||roll.archivedCashbook.days.some(d=>d.movements.some(m=>m.id===input.id))))throw error("Cash movement ID used in archived period");return prepareMovement(b,input)})}
 function confirmCashMovement(key,confirmation){return mutateCash(b=>finishMovement(b,key,confirmation))}
 function closeDay(date,actual,expected,confirmation){if(confirmation!=="closing-cash-verified")throw error("Explicit closing confirmation required");return mutateCash((b,entries)=>{const d=b.days.at(-1);if(!d||d.date!==date||!equal(dailyTotals(date,d.opening,d.movements,entries),expected))throw error("Cash totals changed; recount and refresh");return closeCashDay(b,date,actual,new Date().toISOString(),entries)})}
-return Object.freeze({readReportingSnapshot,sealCurrentPeriod,exportRollingBackup,previewRollingRestore,restoreRollingBackup,activateNextPeriod,readActiveSnapshot,readRolloverArchive,readPeriodHead,previewPeriodBoundary,recordPeriodBoundary,readCapacity,auditJournal,readCash,openDay,prepareCashMovement,confirmCashMovement,closeDay,registerId,prepareSale,prepareTaxSale,prepareReversal,preparePartialReversal,confirmCash,abandon,recover,getEntry,listEntries,searchEntries,getTransactionDetail,readSnapshot,exportBackup,previewRestore,restoreBackup,readCatalog,saveCatalog,migrateTaxCatalog,saveIssuerProfile,readDocumentArchive,searchDocumentArchive,getDocumentRecord,saveDocumentRecord,exportDocumentArchive,exportDocumentArchiveParts,previewDocumentArchive,previewDocumentArchiveParts,restoreDocumentArchive,exportCombinedPracticeBackup,previewCombinedPracticeRestore,restoreCombinedPracticeBackup,exportRollingCombinedPracticeBackup,verifyRollingCombinedPracticeBackup,previewRollingCombinedPracticeRestore,restoreRollingCombinedPracticeBackup,readFull,exportFullBackup,previewFullRestore,restoreFullBackup,close:()=>{restorePreview=null;previewRevision++;fullPreview=null;fullRevision++;periodPreview=null;periodRevision++;rollingPreview=null;rollingRevision++;documentRestorePlan=null;documentRestoreRevision++;combinedPreview=null;combinedRevision++;rollingCombinedPreview=null;rollingCombinedRevision++;db.close()}})
+return Object.freeze({readReportingSnapshot,sealCurrentPeriod,exportRollingBackup,previewRollingRestore,restoreRollingBackup,activateNextPeriod,readActiveSnapshot,readRolloverArchive,readPeriodHead,previewPeriodBoundary,recordPeriodBoundary,readCapacity,auditJournal,readCash,openDay,prepareCashMovement,confirmCashMovement,closeDay,registerId,prepareSale,prepareTaxSale,prepareReversal,preparePartialReversal,confirmCash,abandon,recover,getEntry,listEntries,searchEntries,getTransactionDetail,readSnapshot,exportBackup,previewRestore,restoreBackup,readCatalog,saveCatalog,migrateTaxCatalog,saveIssuerProfile,readDocumentArchive,searchDocumentArchive,getDocumentRecord,saveDocumentRecord,exportDocumentArchive,exportDocumentArchiveParts,listDocumentPeriods,exportDocumentPeriod,verifyDocumentPeriod,previewDocumentArchive,previewDocumentArchiveParts,restoreDocumentArchive,exportCombinedPracticeBackup,previewCombinedPracticeRestore,restoreCombinedPracticeBackup,exportRollingCombinedPracticeBackup,verifyRollingCombinedPracticeBackup,previewRollingCombinedPracticeRestore,restoreRollingCombinedPracticeBackup,readFull,exportFullBackup,previewFullRestore,restoreFullBackup,close:()=>{restorePreview=null;previewRevision++;fullPreview=null;fullRevision++;periodPreview=null;periodRevision++;rollingPreview=null;rollingRevision++;documentRestorePlan=null;documentRestoreRevision++;combinedPreview=null;combinedRevision++;rollingCombinedPreview=null;rollingCombinedRevision++;db.close()}})
 }
