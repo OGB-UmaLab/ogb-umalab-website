@@ -260,3 +260,20 @@ export async function decodePracticeDocument(input,entry,context){
  if(v.format!=="ogb-pos-practice-document"||typeof v.checksum!=="string"||!/^[0-9a-f]{64}$/.test(v.checksum)||await documentDigest(v.payload)!==v.checksum)throw Error("Practice document checksum mismatch");
  return validatePracticeDocumentRecord(v.payload,entry,context);
 }
+
+// Bounded practice archive, separate from live transaction records.
+// Record identity is immutable; identical repeats are idempotent, conflicts fail.
+export const PRACTICE_ARCHIVE_LIMITS=Object.freeze({records:2000,bytes:8*1024*1024});
+export function practiceArchiveShape(v,registerId){
+ exact(v,["version","registerId","records"]);if(v.version!==1||v.registerId!==uuid(registerId)||!Array.isArray(v.records)||v.records.length>PRACTICE_ARCHIVE_LIMITS.records)throw Error("Invalid practice archive");
+ const ids=new Set(),records=Array.from(v.records,r=>{if(!r||r.kind!=="practice-document-copy"||r.registerId!==registerId||ids.has(uuid(r.id))||new TextEncoder().encode(JSON.stringify(r)).length>PRACTICE_DOCUMENT_MAX)throw Error("Invalid archive record");ids.add(r.id);return r});
+ const result={version:1,registerId,records};if(new TextEncoder().encode(JSON.stringify(result)).length>PRACTICE_ARCHIVE_LIMITS.bytes)throw Error("Practice archive capacity reached");return result;
+}
+export function mergePracticeArchive(old,incoming,registerId){
+ const a=practiceArchiveShape(old,registerId),b=practiceArchiveShape(incoming,registerId),map=new Map(a.records.map(r=>[r.id,r]));let added=0,duplicates=0;
+ for(const r of b.records){const existing=map.get(r.id);if(existing){if(!refundEqual(existing,r))throw Error("Practice document ID conflict");duplicates++}else{map.set(r.id,r);added++}}
+ return {value:practiceArchiveShape({version:1,registerId,records:[...map.values()]},registerId),added,duplicates};
+}
+async function practiceArchiveDigest(v){return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(v)))),n=>n.toString(16).padStart(2,"0")).join("")}
+export async function encodePracticeArchive(v,registerId){const payload=practiceArchiveShape(v,registerId);return JSON.stringify({format:"ogb-pos-practice-document-archive",payload,checksum:await practiceArchiveDigest(payload)})}
+export async function decodePracticeArchive(input,registerId){if(typeof input!=="string"||input.length>PRACTICE_ARCHIVE_LIMITS.bytes+1024||new TextEncoder().encode(input).length>PRACTICE_ARCHIVE_LIMITS.bytes+1024)throw Error("Practice archive too large");const v=JSON.parse(input);exact(v,["format","payload","checksum"]);if(v.format!=="ogb-pos-practice-document-archive"||typeof v.checksum!=="string"||await practiceArchiveDigest(v.payload)!==v.checksum)throw Error("Practice archive checksum mismatch");return practiceArchiveShape(v.payload,registerId)}

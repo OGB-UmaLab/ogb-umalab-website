@@ -1,8 +1,8 @@
 // Development-only transactional journal. Do not deploy for actual sales.
 // One register, one pending cash operation, no remote or card/QR payment.
-import {makeCashSale,validateSale,makeCashReversal,makeCashPartialReversal,validateCashPartialReversal,readReturnBalance,makeTaxCashSale,validateTaxCashSale,makeTaxCashPartialReversal,validateTaxCashPartialReversal,readTaxReturnBalance} from "./core.mjs";
+import {makeCashSale,validateSale,makeCashReversal,makeCashPartialReversal,validateCashPartialReversal,readReturnBalance,makeTaxCashSale,validateTaxCashSale,makeTaxCashPartialReversal,validateTaxCashPartialReversal,readTaxReturnBalance,validatePracticeDocumentRecord,practiceArchiveShape,mergePracticeArchive,encodePracticeArchive,decodePracticeArchive} from "./core.mjs";
 import {BACKUP_LIMITS,validateSnapshot,planRestore} from "./backup.mjs";
-import {encodePortableBackup,decodePortableBackup} from "./backup-crypto.mjs";
+import {encodePortableBackup,decodePortableBackup,encryptBackupText,decryptBackupText} from "./backup-crypto.mjs";
 import {emptyCatalog,validateCatalog,updateCatalog,promoteTaxCatalog,appendCatalogIssuer} from "./catalog.mjs";
 import {validateReportingSnapshot,validateFull,encodeFull,decodeFull,planFull,previewPeriodTransition,previewRollingTransition,sealActivePeriod,encodeActivePeriod,decodeActivePeriod} from "./full-backup.mjs";
 import {emptyCashBook,validateCashBook,checkCashDay,openCashDay,prepareMovement,finishMovement,closeCashDay,dailyTotals} from "./cashbook.mjs";
@@ -91,6 +91,29 @@ function getTransactionDetail(idValue){id(idValue);return transact("readonly",(c
 function checkedCatalog(v){const cat=validateCatalog(v);if(cat.version!==1&&!experimentalTax)throw error("Expanded tax catalog requires isolated tax journal");return cat}
 function catalogRead(c,fn){c.request(c.cat.get("master"),v=>{const cat=checkedCatalog(v);if(cat.registerId!==registerId)throw error("Catalog register mismatch");fn(cat)})}
 function readCatalog(){return transact("readonly",(c,s)=>catalogRead(c,c.done))}
+const DOCUMENT_ARCHIVE="practice-document-archive-v1";
+function archiveRead(c,fn){if(!experimentalTax)throw error("Practice document archive requires isolated tax journal");c.request(c.s.get(DOCUMENT_ARCHIVE),v=>fn(practiceArchiveShape(v??{version:1,registerId,records:[]},registerId)))}
+function checkDocument(c,record,fn){
+ c.request(c.e.get(id(record.transactionId)),raw=>{
+  if(!raw)throw error("Original committed transaction missing");
+  stored(c,registerId,raw,entry=>{
+   if(entry.event.kind==="sale"){catalogRead(c,cat=>fn(validatePracticeDocumentRecord(record,entry,{issuerHistory:cat.issuerHistory??[]})));return}
+   returnHistory(c,registerId,entry.event.originalId,(sale,rows)=>fn(validatePracticeDocumentRecord(record,entry,{original:sale,priorReturns:rows.filter(r=>r.sequence<entry.sequence).map(r=>r.event)})));
+  });
+ });
+}
+function verifyArchive(c,archive,fn){let i=0;const next=()=>{if(i===archive.records.length){fn(archive);return}checkDocument(c,archive.records[i++],next)};next()}
+function readDocumentArchive(){return transact("readonly",(c,s)=>archiveRead(c,v=>verifyArchive(c,v,c.done)))}
+function saveDocumentRecord(record,confirmation){if(confirmation!=="practice-document-verified")throw error("Explicit document confirmation required");return transact("readwrite",(c,s)=>{if(s.pending)throw error("Pending cash operation");cashRead(c,book=>{if(book.pending)throw error("Pending cash movement");archiveRead(c,old=>checkDocument(c,record,clean=>{const result=mergePracticeArchive(old,{version:1,registerId,records:[clean]},registerId);if(result.added)c.s.put(result.value,DOCUMENT_ARCHIVE);c.done({record:clean,added:result.added,duplicates:result.duplicates})}))})})}
+async function exportDocumentArchive({password}={}){return encryptBackupText(await encodePracticeArchive(await readDocumentArchive(),registerId),password)}
+let documentRestorePlan=null,documentRestoreRevision=0;
+async function previewDocumentArchive(text,{password}={}){
+ documentRestorePlan=null;const rev=++documentRestoreRevision,incoming=await decodePracticeArchive(await decryptBackupText(text,password),registerId);
+ const plan=await transact("readonly",(c,s)=>archiveRead(c,old=>verifyArchive(c,incoming,()=>{const result=mergePracticeArchive(old,incoming,registerId);c.done({old,result})})));
+ if(rev!==documentRestoreRevision)throw error("Document preview superseded");const token=crypto.randomUUID();documentRestorePlan={token,...plan};return {token,added:plan.result.added,duplicates:plan.result.duplicates,total:plan.result.value.records.length};
+}
+function restoreDocumentArchive(token,confirmation){if(confirmation!=="practice-document-archive-verified"||!documentRestorePlan||documentRestorePlan.token!==token)throw error("Document archive preview and confirmation required");const {old,result}=documentRestorePlan;documentRestorePlan=null;return transact("readwrite",(c,s)=>{if(s.pending)throw error("Pending cash operation");cashRead(c,book=>{if(book.pending)throw error("Pending cash movement");archiveRead(c,current=>{if(!equal(current,old))throw error("Archive changed after preview; preview again");verifyArchive(c,result.value,()=>{if(result.added)c.s.put(result.value,DOCUMENT_ARCHIVE);c.done({added:result.added,duplicates:result.duplicates,total:result.value.records.length})})})})})}
+
 function migrateTaxCatalog(expectedRevision,priceBasis,confirmation){if(!experimentalTax)throw error("Expanded tax test journal only");return transact("readwrite",(c,s)=>{if(s.pending)throw error("Pending cash operation");cashRead(c,book=>{if(book.pending)throw error("Cash movement pending");catalogRead(c,v=>{if(v.revision!==expectedRevision)throw error("Catalog changed; reload before saving");const next=promoteTaxCatalog(v,priceBasis,confirmation);activeCapRead(c,s,cap=>{ensureBudget(s,cap,next,book,byteBudget);c.cat.put(next,"master");c.done(next)})})})})}
 function saveIssuerProfile(expectedRevision,profile,confirmation){
  if(!experimentalTax)throw error("Expanded tax test journal only");
@@ -135,5 +158,5 @@ function openDay(date,opening,confirmation){if(confirmation!=="opening-cash-veri
 function prepareCashMovement(input){return mutateCash((b,entries,head,roll)=>{if(roll&&(roll.archivedCashbook.abandoned.includes(input.id)||roll.archivedCashbook.days.some(d=>d.movements.some(m=>m.id===input.id))))throw error("Cash movement ID used in archived period");return prepareMovement(b,input)})}
 function confirmCashMovement(key,confirmation){return mutateCash(b=>finishMovement(b,key,confirmation))}
 function closeDay(date,actual,expected,confirmation){if(confirmation!=="closing-cash-verified")throw error("Explicit closing confirmation required");return mutateCash((b,entries)=>{const d=b.days.at(-1);if(!d||d.date!==date||!equal(dailyTotals(date,d.opening,d.movements,entries),expected))throw error("Cash totals changed; recount and refresh");return closeCashDay(b,date,actual,new Date().toISOString(),entries)})}
-return Object.freeze({readReportingSnapshot,sealCurrentPeriod,exportRollingBackup,previewRollingRestore,restoreRollingBackup,activateNextPeriod,readActiveSnapshot,readRolloverArchive,readPeriodHead,previewPeriodBoundary,recordPeriodBoundary,readCapacity,auditJournal,readCash,openDay,prepareCashMovement,confirmCashMovement,closeDay,registerId,prepareSale,prepareTaxSale,prepareReversal,preparePartialReversal,confirmCash,abandon,recover,getEntry,listEntries,searchEntries,getTransactionDetail,readSnapshot,exportBackup,previewRestore,restoreBackup,readCatalog,saveCatalog,migrateTaxCatalog,saveIssuerProfile,readFull,exportFullBackup,previewFullRestore,restoreFullBackup,close:()=>{restorePreview=null;previewRevision++;fullPreview=null;fullRevision++;periodPreview=null;periodRevision++;rollingPreview=null;rollingRevision++;db.close()}})
+return Object.freeze({readReportingSnapshot,sealCurrentPeriod,exportRollingBackup,previewRollingRestore,restoreRollingBackup,activateNextPeriod,readActiveSnapshot,readRolloverArchive,readPeriodHead,previewPeriodBoundary,recordPeriodBoundary,readCapacity,auditJournal,readCash,openDay,prepareCashMovement,confirmCashMovement,closeDay,registerId,prepareSale,prepareTaxSale,prepareReversal,preparePartialReversal,confirmCash,abandon,recover,getEntry,listEntries,searchEntries,getTransactionDetail,readSnapshot,exportBackup,previewRestore,restoreBackup,readCatalog,saveCatalog,migrateTaxCatalog,saveIssuerProfile,readDocumentArchive,saveDocumentRecord,exportDocumentArchive,previewDocumentArchive,restoreDocumentArchive,readFull,exportFullBackup,previewFullRestore,restoreFullBackup,close:()=>{restorePreview=null;previewRevision++;fullPreview=null;fullRevision++;periodPreview=null;periodRevision++;rollingPreview=null;rollingRevision++;documentRestorePlan=null;documentRestoreRevision++;db.close()}})
 }
