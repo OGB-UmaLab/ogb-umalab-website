@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {calculateCart,makeCashSale,validateSale,makeCashReversal,percentageDiscount,applyLinePercent,applyBasketDiscount,readReturnBalance,makeCashPartialReversal,validateCashPartialReversal,calculateTaxCart,applyTaxLinePercent,applyTaxBasketDiscount,makeTaxCashSale,validateTaxCashSale,LIMITS} from '../pos-dev/core.mjs';
+import {calculateCart,makeCashSale,validateSale,makeCashReversal,percentageDiscount,applyLinePercent,applyBasketDiscount,readReturnBalance,makeCashPartialReversal,validateCashPartialReversal,calculateTaxCart,applyTaxLinePercent,applyTaxBasketDiscount,makeTaxCashSale,validateTaxCashSale,readTaxReturnBalance,makeTaxCashPartialReversal,validateTaxCashPartialReversal,makeTaxCashRemainingReversal,LIMITS} from '../pos-dev/core.mjs';
 const id='11111111-1111-4111-8111-111111111111',registerId='22222222-2222-4222-8222-222222222222',rid='33333333-3333-4333-8333-333333333333',createdAt='2026-12-02T01:00:00.000Z',businessDate='2026-12-02';
 const line=(sku,unitPrice,quantity,rate,discount=0)=>({sku,name:'商品'+sku,unitPrice,quantity,rate,discount});
 const lines=[line('A',108,2,8),line('B',110,3,10,30)];
@@ -66,3 +66,31 @@ for(const bad of [[],new Array(1),[taxLine("bad",100,1,"0%")],[taxLine("bad",100
 assert.throws(()=>calculateTaxCart(taxRows,"mixed"));assert.throws(()=>applyTaxBasketDiscount(taxRows,"tax-exclusive","yen",3001));assert.throws(()=>makeTaxCashSale({...args,priceBasis:"tax-exclusive",lines:taxRows,received:3179}));
 for(const basis of ["tax-inclusive","tax-exclusive"])for(let n=0;n<=100;n++){const rows=[taxLine("A",n,1,"standard"),taxLine("B",n+1,1,"standard"),taxLine("C",n+2,1,"reduced"),taxLine("D",n,1,"exempt"),taxLine("E",n,1,"out-of-scope")],cart=calculateTaxCart(rows,basis);for(const key of ["gross","net","tax"])assert.equal(cart.lines.reduce((sum,l)=>sum+l[key],0),cart.groups.reduce((sum,g)=>sum+g[key],0));assert.equal(cart.net+cart.tax,cart.total);for(const l of cart.lines)assert.equal(l.net+l.tax,l.gross)}
 console.log("PASS v2 tax proposals: exclusive/inclusive, four categories, rate rounding once, deterministic allocation, discounts, limits and v1 format isolation");
+
+for(const basis of ["tax-inclusive","tax-exclusive"]){
+ const sale=makeTaxCashSale({...args,priceBasis:basis,lines:[taxLine("A",101,3,"standard",2),taxLine("A",7,2,"standard",1),taxLine("B",108,2,"reduced",3),taxLine("E",500,2,"exempt",1),taxLine("N",500,3,"out-of-scope",2),taxLine("FREE",50,2,"standard",100)],received:10000});
+ const history=[],first=makeTaxCashPartialReversal(input(1,[select(0,1),select(2,1),select(3,1),select(4,1),select(5,1)]),sale);
+ assert.equal(first.version,3);assert.equal(first.priorReturns,0);assert.deepEqual(validateTaxCashPartialReversal(JSON.parse(JSON.stringify(first)),sale),first);history.push(first);
+ assert.equal(first.lines.find(l=>l.taxCategory==="exempt").tax,0);assert.equal(first.lines.find(l=>l.taxCategory==="out-of-scope").tax,0);assert.equal(first.lines.find(l=>l.sku==="FREE").gross,0);
+ const second=makeTaxCashPartialReversal(input(2,[select(1,1),select(0,1)]),sale,history);history.push(second);assert.equal(second.priorReturns,1);
+ const bal=readTaxReturnBalance(sale,history);assert.equal(bal.lines[0].remainingQuantity,1);assert.equal(bal.lines[1].remainingQuantity,1);assert.equal(bal.lines[5].remainingQuantity,1);
+ assert.throws(()=>makeTaxCashPartialReversal(input(3,[select(0,2)]),sale,history));
+ assert.throws(()=>makeTaxCashPartialReversal(input(2,[select(0,1)]),sale,history));
+ assert.throws(()=>makeTaxCashPartialReversal({...input(3,[select(0,1)]),businessDate:"2026-12-01"},sale,history));
+ for(const bad of [[],[select(0,0)],[select(0,1),select(0,1)],[select(6,1)],[select(0,0.5)],new Array(1)])assert.throws(()=>makeTaxCashPartialReversal(input(3,bad),sale,history));
+ for(const bad of [{...first,refund:first.refund+1},{...first,priorReturns:1},{...first,priceBasis:basis==="tax-inclusive"?"tax-exclusive":"tax-inclusive"},{...first,lines:first.lines.map((l,i)=>i===0?{...l,tax:l.tax+1}:l)},{...first,groups:first.groups.map((g,i)=>i===0?{...g,taxCategory:"out-of-scope"}:g)}])assert.throws(()=>validateTaxCashPartialReversal(bad,sale));
+ assert.throws(()=>readTaxReturnBalance(sale,[second,first]));assert.throws(()=>readTaxReturnBalance(sale,[first,first]));assert.throws(()=>readTaxReturnBalance(sale,[p1]));
+ const {selection:ignored,...remainingInput}=input(3,[]);const last=makeTaxCashRemainingReversal(remainingInput,sale,history);assert.equal(last.refund,bal.remainingRefund);history.push(last);
+ const end=readTaxReturnBalance(sale,history);assert.equal(end.fullyReturned,true);assert.equal(end.remainingRefund,0);assert.equal(end.remainingTax,0);assert.equal(end.remainingDiscount,0);
+ const sum=(k)=>history.reduce((n,e)=>n+e[k],0);assert.equal(sum("refund"),sale.cart.total);assert.equal(sum("tax"),sale.cart.tax);assert.equal(sum("base"),sale.cart.base);assert.equal(sum("net"),sale.cart.net);
+ for(const [i,l] of sale.cart.lines.entries())for(const k of ["quantity","discount","base","tax","gross","net"])assert.equal(history.flatMap(e=>e.lines).filter(r=>r.lineIndex===i).reduce((n,r)=>n+r[k],0),l[k]);
+ for(const group of sale.cart.groups)for(const k of ["base","gross","net","tax"])assert.equal(history.flatMap(e=>e.groups).filter(g=>g.taxCategory===group.taxCategory).reduce((n,g)=>n+g[k],0),group[k]);
+ assert.throws(()=>makeTaxCashRemainingReversal(remainingInput,sale,history));assert.throws(()=>validateCashPartialReversal(first,sale));assert.throws(()=>validateTaxCashPartialReversal(p1,partialSale));
+}
+for(const basis of ["tax-inclusive","tax-exclusive"])for(const category of ["standard","reduced","exempt","out-of-scope"])for(let q=1;q<=8;q++)for(let price=0;price<=12;price++)for(const discount of new Set([0,Math.floor(price*q/2),price*q])){
+ const sale=makeTaxCashSale({...args,priceBasis:basis,lines:[taxLine("T",price,q,category,discount),taxLine("S",7,1,category)],received:1000}),history=[];
+ for(let n=1;n<=q;n++)history.push(makeTaxCashPartialReversal(input(n,[select(0,1)]),sale,history));
+ history.push(makeTaxCashPartialReversal(input(q+1,[select(1,1)]),sale,history));
+ const bal=readTaxReturnBalance(sale,history);assert.equal(bal.refunded,sale.cart.total);assert.equal(bal.refundedTax,sale.cart.tax);assert.equal(bal.remainingRefund,0);assert.ok(history.every(e=>e.lines.every(l=>l.net>=0&&l.tax>=0&&l.discount>=0&&l.gross===l.net+l.tax)));
+}
+console.log("PASS v3 tax return proposals: original tax allocation, four categories, both price bases, repeated partial/full remainder, exact line/group reconciliation, tamper rejection and legacy isolation");

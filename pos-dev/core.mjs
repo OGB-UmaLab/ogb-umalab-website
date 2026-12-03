@@ -74,3 +74,69 @@ export function applyTaxLinePercent(input,priceBasis,index,percent){const cart=c
 export function applyTaxBasketDiscount(input,priceBasis,kind,value){const cart=calculateTaxCart(input,priceBasis),next=taxCartInputs(cart.lines);if(kind!=="yen"&&kind!=="percent")throw Error("Unsupported discount type");const amount=kind==="yen"?integer(value,0,cart.base):percentageDiscount(cart.base,value),shares=allocateYen(cart.lines.map(l=>l.base),amount);for(let i=0;i<next.length;i++)next[i].discount+=shares[i];if(calculateTaxCart(next,priceBasis).base!==cart.base-amount)throw Error("Discount allocation mismatch");return next}
 export function makeTaxCashSale(input){exact(input,["id","registerId","businessDate","createdAt","priceBasis","lines","received"]);const id=uuid(input.id),registerId=uuid(input.registerId),businessDate=day(input.businessDate),createdAt=timestamp(input.createdAt),cart=calculateTaxCart(input.lines,input.priceBasis),received=integer(input.received,cart.total,LIMITS.total);return {version:2,kind:"sale",id,registerId,businessDate,createdAt,cart,payment:{method:"cash",received,change:received-cart.total}}}
 export function validateTaxCashSale(v){exact(v,["version","kind","id","registerId","businessDate","createdAt","cart","payment"]);if(v.version!==2||v.kind!=="sale")throw Error("Unsupported tax sale format");exact(v.cart,["lines","groups","base","total","tax","net","rounding","priceBasis"]);exact(v.payment,["method","received","change"]);if(!Array.isArray(v.cart.lines)||v.cart.lines.length>LIMITS.lines||v.payment.method!=="cash")throw Error("Invalid tax sale");for(const l of v.cart.lines)exact(l,["sku","name","unitPrice","quantity","taxCategory","discount","base","tax","gross","net"]);const clean=makeTaxCashSale({id:v.id,registerId:v.registerId,businessDate:v.businessDate,createdAt:v.createdAt,priceBasis:v.cart.priceBasis,lines:taxCartInputs(v.cart.lines),received:v.payment.received});if(!refundEqual(v,clean))throw Error("Tax sale data mismatch");return clean}
+
+// V2 sale -> V3 partial-return proposal. Isolated calculations, no journal writes.
+// Retain the original line's allocated tax. Cumulative base/tax differences
+// make successive returns reconcile exactly to the original sale.
+function taxReturnContext(sale){
+ const s=validateTaxCashSale(sale);
+ return {sale:s,used:s.cart.lines.map(()=>0),ids:new Set([s.id]),lastDate:s.businessDate,lastTime:s.createdAt,closed:false};
+}
+function taxLineCumulative(l,quantity,basis){
+ integer(quantity,0,l.quantity);
+ const base=Number(BigInt(l.base)*BigInt(quantity)/BigInt(l.quantity));
+ const tax=l.base?Number(BigInt(l.tax)*BigInt(base)/BigInt(l.base)):0;
+ const gross=bounded(BigInt(base)+(basis==="tax-exclusive"?BigInt(tax):0n));
+ return {base,tax,gross,net:gross-tax,discount:bounded(BigInt(l.unitPrice)*BigInt(quantity))-base};
+}
+function taxReturnLine(l,idx,before,quantity,basis){
+ const a=taxLineCumulative(l,before,basis),b=taxLineCumulative(l,before+quantity,basis);
+ const result={lineIndex:idx,sku:l.sku,name:l.name,unitPrice:l.unitPrice,quantity,taxCategory:l.taxCategory,discount:b.discount-a.discount,base:b.base-a.base,tax:b.tax-a.tax,gross:b.gross-a.gross,net:b.net-a.net};
+ for(const k of ["discount","base","tax","gross","net"])integer(result[k],0,LIMITS.total);
+ if(result.gross!==result.net+result.tax||result.base+result.discount!==l.unitPrice*quantity)throw Error("Tax return line reconciliation mismatch");
+ return result;
+}
+function taxReturnGroups(lines){
+ return TAX_CATEGORIES.filter(taxCategory=>lines.some(l=>l.taxCategory===taxCategory)).map(taxCategory=>{
+  const rows=lines.filter(l=>l.taxCategory===taxCategory),sum=k=>bounded(rows.reduce((n,l)=>n+BigInt(l[k]),0n));
+  return {taxCategory,rate:taxRates[taxCategory],base:sum("base"),gross:sum("gross"),net:sum("net"),tax:sum("tax")};
+ });
+}
+function taxReturnTotals(groups){const sum=k=>bounded(groups.reduce((n,g)=>n+BigInt(g[k]),0n));return {base:sum("base"),refund:sum("gross"),tax:sum("tax"),net:sum("net")}}
+function taxReturnProposal(input,ctx){
+ exact(input,["id","registerId","businessDate","createdAt","reason","selection"]);
+ const s=ctx.sale,base=partialIdentity(input,s,ctx);
+ if(ctx.closed)throw Error("Original sale already fully returned");
+ if(!Array.isArray(input.selection)||!input.selection.length||input.selection.length>s.cart.lines.length)throw Error("Select original line quantities");
+ const seen=new Set(),selection=Array.from(input.selection,r=>{exact(r,["lineIndex","quantity"]);const lineIndex=integer(r.lineIndex,0,s.cart.lines.length-1),quantity=integer(r.quantity,1,s.cart.lines[lineIndex].quantity-ctx.used[lineIndex]);if(seen.has(lineIndex))throw Error("Duplicate return line");seen.add(lineIndex);return {lineIndex,quantity}}).sort((a,b)=>a.lineIndex-b.lineIndex);
+ const priceBasis=s.cart.priceBasis,lines=selection.map(r=>taxReturnLine(s.cart.lines[r.lineIndex],r.lineIndex,ctx.used[r.lineIndex],r.quantity,priceBasis)),groups=taxReturnGroups(lines),totals=taxReturnTotals(groups);
+ return {version:3,kind:"partial-reversal",...base,originalId:s.id,priorReturns:ctx.ids.size-1,priceBasis,selection,lines,groups,...totals,delta:-totals.refund||0};
+}
+function acceptTaxReturn(ctx,e){ctx.ids.add(e.id);ctx.lastDate=e.businessDate;ctx.lastTime=e.createdAt;for(const l of e.lines)ctx.used[l.lineIndex]+=l.quantity;ctx.closed=ctx.used.every((n,i)=>n===ctx.sale.cart.lines[i].quantity)}
+function replayTaxReturns(sale,history){
+ const ctx=taxReturnContext(sale),max=ctx.sale.cart.lines.reduce((n,l)=>n+l.quantity,0);
+ if(!Array.isArray(history)||history.length>max)throw Error("Invalid return history");
+ for(const e of history){
+  if(!e||e.kind!=="partial-reversal"||e.version!==3||ctx.closed)throw Error("Invalid tax return history");
+  const clean=taxReturnProposal({id:e.id,registerId:e.registerId,businessDate:e.businessDate,createdAt:e.createdAt,reason:e.reason,selection:e.selection},ctx);
+  if(!refundEqual(e,clean))throw Error("Tax return history mismatch");
+  acceptTaxReturn(ctx,clean);
+ }
+ return ctx;
+}
+function taxReturnBalance(ctx){
+ const s=ctx.sale,basis=s.cart.priceBasis;
+ const lines=s.cart.lines.map((l,i)=>{const used=ctx.used[i],cum=taxLineCumulative(l,used,basis);return {lineIndex:i,sku:l.sku,name:l.name,taxCategory:l.taxCategory,originalQuantity:l.quantity,returnedQuantity:used,remainingQuantity:l.quantity-used,remainingBase:l.base-cum.base,remainingGross:l.gross-cum.gross,remainingTax:l.tax-cum.tax,remainingNet:l.net-cum.net,remainingDiscount:l.discount-cum.discount}});
+ const groups=TAX_CATEGORIES.filter(k=>lines.some(l=>l.taxCategory===k)).map(taxCategory=>{const ls=lines.filter(l=>l.taxCategory===taxCategory),sum=k=>bounded(ls.reduce((n,l)=>n+BigInt(l[k]),0n));return {taxCategory,rate:taxRates[taxCategory],remainingBase:sum("remainingBase"),remainingGross:sum("remainingGross"),remainingTax:sum("remainingTax"),remainingNet:sum("remainingNet"),remainingDiscount:sum("remainingDiscount")}});
+ const sum=k=>bounded(groups.reduce((n,g)=>n+BigInt(g[k]),0n)),remainingRefund=sum("remainingGross"),remainingTax=sum("remainingTax"),remainingBase=sum("remainingBase"),remainingNet=sum("remainingNet"),remainingDiscount=sum("remainingDiscount");
+ if(remainingNet+remainingTax!==remainingRefund||ctx.closed&&[remainingRefund,remainingTax,remainingBase,remainingNet,remainingDiscount].some(Boolean))throw Error("Tax return balance mismatch");
+ return {originalId:s.id,priceBasis:basis,fullyReturned:ctx.closed,refunded:s.cart.total-remainingRefund,remainingRefund,refundedTax:s.cart.tax-remainingTax,remainingTax,remainingBase,remainingNet,remainingDiscount,lines,groups};
+}
+export function readTaxReturnBalance(sale,history=[]){return taxReturnBalance(replayTaxReturns(sale,history))}
+export function makeTaxCashPartialReversal(input,sale,history=[]){return taxReturnProposal(input,replayTaxReturns(sale,history))}
+export function validateTaxCashPartialReversal(v,sale,history=[]){if(!v||v.version!==3||v.kind!=="partial-reversal")throw Error("Unsupported tax return format");const clean=makeTaxCashPartialReversal({id:v.id,registerId:v.registerId,businessDate:v.businessDate,createdAt:v.createdAt,reason:v.reason,selection:v.selection},sale,history);if(!refundEqual(v,clean))throw Error("Tax return data mismatch");return clean}
+export function makeTaxCashRemainingReversal(input,sale,history=[]){
+ exact(input,["id","registerId","businessDate","createdAt","reason"]);
+ const ctx=replayTaxReturns(sale,history),selection=ctx.sale.cart.lines.map((l,i)=>({lineIndex:i,quantity:l.quantity-ctx.used[i]})).filter(r=>r.quantity>0);
+ return taxReturnProposal({...input,selection},ctx);
+}
