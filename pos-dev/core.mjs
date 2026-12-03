@@ -32,7 +32,7 @@ export function applyBasketDiscount(input,kind,value){const current=calculateCar
 // Partial cash returns: pure proposal/replay foundation only. No journal write path.
 // Every line is addressed by its immutable original index, even if SKUs repeat.
 // Cumulative proportional allocation conserves original discounted gross and tax.
-function refundEqual(a,b){if(a===b)return true;if(!a||!b||typeof a!=="object"||typeof b!=="object"||Array.isArray(a)!==Array.isArray(b))return false;const keys=Object.keys(b);return Object.keys(a).length===keys.length&&keys.every(k=>Object.hasOwn(a,k)&&refundEqual(a[k],b[k]))}
+function refundEqual(a,b){if(a===b)return true;if(!a||!b||typeof a!=="object"||typeof b!=="object"||Array.isArray(a)!==Array.isArray(b))return false;if(Array.isArray(a)){if(a.length!==b.length)return false}else if(![Object.prototype,null].includes(Object.getPrototypeOf(a))||![Object.prototype,null].includes(Object.getPrototypeOf(b)))return false;const keys=Object.keys(b);return Object.keys(a).length===keys.length&&keys.every(k=>Object.hasOwn(a,k)&&refundEqual(a[k],b[k]))}
 function partialContext(s){return {sale:s,used:s.cart.lines.map(()=>0),gross:{8:0,10:0},tax:{8:0,10:0},ids:new Set([s.id]),lastDate:s.businessDate,lastTime:s.createdAt,refund:0,closed:false}}
 function partialAmount(l,quantity){return Number(BigInt(l.gross)*BigInt(quantity)/BigInt(l.quantity))}
 function cumulativeTax(gross,rate){return Number(BigInt(gross)*BigInt(rate)/BigInt(100+rate))}
@@ -139,4 +139,37 @@ export function makeTaxCashRemainingReversal(input,sale,history=[]){
  exact(input,["id","registerId","businessDate","createdAt","reason"]);
  const ctx=replayTaxReturns(sale,history),selection=ctx.sale.cart.lines.map((l,i)=>({lineIndex:i,quantity:l.quantity-ctx.used[i]})).filter(r=>r.quantity>0);
  return taxReturnProposal({...input,selection},ctx);
+}
+
+// Practice-only document proposals: no issuance, persistence, or registration verification.
+// Never recompute historical sale taxes from a later product master.
+function invoiceSale(v){return v?.version===2?validateTaxCashSale(v):validateSale(v)}
+function invoiceGroup(g){const taxCategory=g.taxCategory??(g.rate===8?"reduced":g.rate===10?"standard":null);if(!TAX_CATEGORIES.includes(taxCategory))throw Error("Unknown invoice tax category");return {taxCategory,rate:g.rate,gross:g.gross,tax:g.tax,net:g.net}}
+function invoiceLine(l){const taxCategory=l.taxCategory??(l.rate===8?"reduced":l.rate===10?"standard":null);if(!TAX_CATEGORIES.includes(taxCategory))throw Error("Unknown invoice line category");return {sku:l.sku,name:l.name,quantity:l.quantity,taxCategory,reduced:taxCategory==="reduced",gross:l.gross}}
+function invoiceIssuer(v){exact(v,["name","registrationNumber","simplifiedEligible"]);const name=text(v.name,200),registrationNumber=v.registrationNumber;if(typeof registrationNumber!=="string"||registrationNumber!==""&&!/^T[0-9]{13}$/.test(registrationNumber)||typeof v.simplifiedEligible!=="boolean")throw Error("Invalid issuer information");return {name,registrationNumber,simplifiedEligible:v.simplifiedEligible}}
+function invoiceOption(v){exact(v,["mode","issuer","recipient"]);const issuer=invoiceIssuer(v.issuer),mode=v.mode,recipient=v.recipient;if(!["receipt","standard","simplified"].includes(mode)||typeof recipient!=="string")throw Error("Invalid invoice options");if(recipient)text(recipient,200);if(mode==="standard"&&!recipient)throw Error("Standard invoice requires recipient");if(mode!=="receipt"&&!issuer.registrationNumber)throw Error("Registration number required");if(mode==="simplified"&&!issuer.simplifiedEligible)throw Error("Simplified invoice eligibility confirmation required");return {mode,issuer,recipient}}
+export function makeInvoicePracticeDraft(sale,options){
+ const s=invoiceSale(sale),{mode,issuer,recipient}=invoiceOption(options),groups=(s.cart.groups??s.cart.rates).map(invoiceGroup),lines=s.cart.lines.map(invoiceLine);
+ const taxable=groups.filter(g=>g.rate!==null),nonTaxable=groups.filter(g=>g.rate===null);
+ if(taxable.some(g=>g.rate!==8&&g.rate!==10)||groups.reduce((n,g)=>n+g.gross,0)!==s.cart.total||groups.reduce((n,g)=>n+g.tax,0)!==s.cart.tax)throw Error("Document amount mismatch");
+ // An ordinary receipt never suggests a registered invoice by showing a registration number.
+ return {version:1,kind:"invoice-practice-draft",notice:"練習用・発行不可",mode,registrationVerified:false,issuerName:issuer.name,registrationNumber:mode==="receipt"?"":issuer.registrationNumber,recipient,transactionId:s.id,businessDate:s.businessDate,priceBasis:s.cart.priceBasis,lines,taxable,nonTaxable,total:s.cart.total,tax:s.cart.tax,net:s.cart.total-s.cart.tax,payment:{...s.payment}};
+}
+export function validateInvoicePracticeDraft(draft,sale,options){const clean=makeInvoicePracticeDraft(sale,options);if(!refundEqual(draft,clean))throw Error("Invoice draft mismatch");return clean}
+// Compare each return's allocated ledger tax with document-level tax rounding.
+// The difference is intentionally exposed, not silently posted back to the journal.
+export function reviewReturnInvoiceAmounts(original,history,returned){
+ const s=invoiceSale(original);if(!Array.isArray(history))throw Error("Invalid return history");
+ let e,groups;
+ if(returned?.kind==="reversal"){
+  if(s.version!==1||history.length)throw Error("Legacy full reversal cannot follow partial returns");
+  e=makeCashReversal({id:returned.id,registerId:returned.registerId,businessDate:returned.businessDate,createdAt:returned.createdAt,reason:returned.reason},s);
+  if(!refundEqual(e,returned))throw Error("Invalid full reversal");groups=s.cart.rates;
+ }else{
+  e=(s.version===2?validateTaxCashPartialReversal:validateCashPartialReversal)(returned,s,history);groups=e.groups??e.rates;
+ }
+ const rows=groups.map(invoiceGroup).map(g=>{const documentTax=g.rate===null?0:Number(BigInt(g.gross)*BigInt(g.rate)/BigInt(100+g.rate));return {...g,documentTax,internalTax:g.tax,difference:documentTax-g.tax}});
+ const gross=rows.reduce((n,g)=>n+g.gross,0),internalTax=rows.reduce((n,g)=>n+g.internalTax,0),documentTax=rows.reduce((n,g)=>n+g.documentTax,0);if(gross!==e.refund)throw Error("Return document amount mismatch");
+ const taxableGross=rows.filter(g=>g.rate!==null).reduce((n,g)=>n+g.gross,0);
+ return {version:1,kind:"return-invoice-practice-review",notice:"練習用・発行不可",originalId:s.id,originalDate:s.businessDate,returnId:e.id,returnDate:e.businessDate,refund:gross,taxableGross,internalTax,documentTax,requiresRoundingReview:rows.some(g=>g.difference!==0),below10000TaxableGross:taxableGross<10000,groups:rows};
 }
