@@ -240,6 +240,9 @@ const archiveResult=await ipage.evaluate(async()=>{
  const moved=await chainTarget.relocateDocumentPeriod(move.token,"practice-document-period-relocation-verified");if(moved.moved!==3)throw Error("Historical move count");
  await reject(()=>chainTarget.relocateDocumentPeriod(move.token,"practice-document-period-relocation-verified"));
  const layoutAfter=await chainTarget.readDocumentStorageLayout();if(layoutAfter.version!==4||layoutAfter.historical!==3||layoutAfter.unfiled!==2||layoutAfter.bytes!==layoutBefore.bytes)throw Error("Split document layout");
+ const capBefore=layoutBefore.capacity,capAfter=layoutAfter.capacity;
+ if(capBefore.historical.count!==0||capAfter.historical.count!==3||capAfter.unfiled.count!==2||capAfter.aggregate.count!==5||capAfter.aggregate.archiveBytes!==layoutAfter.bytes||capAfter.historical.recordBytes+capAfter.unfiled.recordBytes!==capAfter.aggregate.recordBytes||capAfter.aggregate.recordBytes!==capBefore.aggregate.recordBytes||!capAfter.aggregateLimitEnforced||capAfter.unfiled.remainingRecords!==9998)throw Error("Independent document capacity accounting");
+ if(capAfter.historical.recordBytes!==allBeforeMove.records.filter(x=>x.sequence<periodList[0].nextSequence).reduce((n,x)=>n+new TextEncoder().encode(JSON.stringify(x)).length,0))throw Error("Historical document bytes mismatch");
  if(JSON.stringify(await chainTarget.readDocumentArchive())!==JSON.stringify(allBeforeMove)||JSON.stringify(await chainTarget.readReportingSnapshot())!==JSON.stringify(moneyBeforeMove))throw Error("Relocation changed records");
  const found=await chainTarget.getDocumentRecord(first.id);if(JSON.stringify(found)!==JSON.stringify(first))throw Error("Historical direct read");
  const allSearch=await chainTarget.searchDocumentArchive({pageSize:50});if(allSearch.total!==5||allSearch.records.length!==5)throw Error("Split search");

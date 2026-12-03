@@ -317,3 +317,66 @@ export async function decodePracticeArchiveParts(texts,registerId){
  for(let i=0;i<manifest.parts.length;i++){const m=manifest.parts[i],f=parts.get(i+1);exact(m,["number","start","count","checksum"]);if(!f||m.number!==i+1||m.start!==records.length||m.count!==f.payload.records.length||m.checksum!==f.checksum||f.payload.setId!==manifest.setId||f.payload.registerId!==registerId||f.payload.start!==m.start)throw Error("Mixed or incomplete document archive");records.push(...f.payload.records);if(records.length>PRACTICE_ARCHIVE_LIMITS.records)throw Error("Document count limit")}
  const archive=practiceArchiveShape({version:1,registerId,records},registerId);if(records.length!==manifest.count||await practiceArchiveDigest(archive)!==manifest.archiveChecksum)throw Error("Document archive checksum mismatch");return archive;
 }
+
+// Independently bounded document volumes. This transport is not a journal
+// restore format: callers must separately validate all original transactions.
+export const PRACTICE_VOLUME_LIMITS=Object.freeze({volumes:120,manifestBytes:128*1024,inputBytes:256*1024*1024});
+export async function encodePracticeArchiveVolumes(records,registerId,{maxRows=PRACTICE_ARCHIVE_LIMITS.records}={}){
+ uuid(registerId);
+ if(!Array.isArray(records)||records.length>PRACTICE_VOLUME_LIMITS.volumes*PRACTICE_ARCHIVE_LIMITS.records||!Number.isSafeInteger(maxRows)||maxRows<1||maxRows>PRACTICE_ARCHIVE_LIMITS.records)throw Error("Invalid document volume input");
+ const setId=crypto.randomUUID(),files=[],volumes=[],seen=new Set(),base=partBytes({version:1,registerId,records:[]});
+ let group=[],size=base,start=0,totalBytes=0;
+ async function flush(){
+  if(!group.length)return;
+  if(volumes.length>=PRACTICE_VOLUME_LIMITS.volumes)throw Error("Document volume count limit");
+  const payload={setId,registerId,number:volumes.length+1,start,archive:practiceArchiveShape({version:1,registerId,records:group},registerId)},checksum=await practiceArchiveDigest(payload),file=JSON.stringify({format:"ogb-pos-practice-document-volume",version:1,payload,checksum}),fileBytes=new TextEncoder().encode(file).length;
+  totalBytes+=fileBytes;if(fileBytes>PRACTICE_ARCHIVE_LIMITS.bytes+2048||totalBytes>PRACTICE_VOLUME_LIMITS.inputBytes-PRACTICE_VOLUME_LIMITS.manifestBytes)throw Error("Document volume size limit");
+  volumes.push({number:payload.number,start,count:group.length,checksum});
+  files.push({name:"OGB-POS-DOC-VOLUME-"+setId+"-"+String(payload.number).padStart(3,"0")+".json",text:file});
+  start+=group.length;group=[];size=base
+ }
+ for(const record of records){
+  const clean=practiceArchiveShape({version:1,registerId,records:[record]},registerId).records[0];
+  if(seen.has(clean.id))throw Error("Duplicate document across volumes");seen.add(clean.id);
+  const n=partBytes(clean);
+  if(group.length&&(group.length>=maxRows||size+n+1>PRACTICE_ARCHIVE_LIMITS.bytes))await flush();
+  size+=n+(group.length?1:0);group.push(clean)
+ }await flush();
+ const payload={setId,registerId,count:start,volumes},checksum=await practiceArchiveDigest(payload),manifest=JSON.stringify({format:"ogb-pos-practice-document-volume-index",version:1,payload,checksum});
+ if(new TextEncoder().encode(manifest).length>PRACTICE_VOLUME_LIMITS.manifestBytes)throw Error("Document volume manifest too large");
+ files.unshift({name:"OGB-POS-DOC-VOLUME-"+setId+"-index.json",text:manifest});
+ return {files,count:start,setId,volumes:volumes.length}
+}
+export async function decodePracticeArchiveVolumes(texts,registerId){
+ uuid(registerId);
+ if(!Array.isArray(texts)||!texts.length||texts.length>PRACTICE_VOLUME_LIMITS.volumes+1)throw Error("Invalid document volume file count");
+ let manifest=null,totalBytes=0;const files=new Map();
+ for(const text of texts){
+  if(typeof text!=="string"||text.length>PRACTICE_ARCHIVE_LIMITS.bytes+2048)throw Error("Invalid document volume size");
+  const n=new TextEncoder().encode(text).length;totalBytes+=n;
+  if(n>PRACTICE_ARCHIVE_LIMITS.bytes+2048||totalBytes>PRACTICE_VOLUME_LIMITS.inputBytes)throw Error("Document volume input limit");
+  const f=JSON.parse(text);exact(f,["format","version","payload","checksum"]);
+  if(f.version!==1||typeof f.checksum!=="string"||await practiceArchiveDigest(f.payload)!==f.checksum)throw Error("Document volume checksum mismatch");
+  const p=f.payload;
+  if(f.format==="ogb-pos-practice-document-volume-index"){
+   if(manifest||n>PRACTICE_VOLUME_LIMITS.manifestBytes)throw Error("Invalid or duplicate document volume manifest");
+   exact(p,["setId","registerId","count","volumes"]);manifest=p;continue
+  }
+  if(f.format!=="ogb-pos-practice-document-volume")throw Error("Unknown document volume format");
+  exact(p,["setId","registerId","number","start","archive"]);
+  if(!Number.isSafeInteger(p.number)||p.number<1||p.number>PRACTICE_VOLUME_LIMITS.volumes||files.has(p.number)||p.registerId!==registerId)throw Error("Invalid or duplicate document volume");
+  const archive=practiceArchiveShape(p.archive,registerId);
+  if(!archive.records.length)throw Error("Empty document volume");
+  files.set(p.number,{...f,payload:{...p,archive}})
+ }
+ if(!manifest||manifest.registerId!==registerId||!Array.isArray(manifest.volumes)||manifest.volumes.length!==files.size||!Number.isSafeInteger(manifest.count)||manifest.count<0||manifest.count>PRACTICE_VOLUME_LIMITS.volumes*PRACTICE_ARCHIVE_LIMITS.records)throw Error("Incomplete document volume set");
+ uuid(manifest.setId);let count=0;const volumes=[],seen=new Set();
+ for(let i=0;i<manifest.volumes.length;i++){
+  const m=manifest.volumes[i],f=files.get(i+1);exact(m,["number","start","count","checksum"]);
+  if(!f||m.number!==i+1||m.start!==count||m.count!==f.payload.archive.records.length||m.checksum!==f.checksum||f.payload.setId!==manifest.setId||f.payload.start!==count)throw Error("Mixed or incomplete document volume set");
+  for(const record of f.payload.archive.records){if(seen.has(record.id))throw Error("Duplicate document across volumes");seen.add(record.id)}
+  volumes.push(f.payload.archive);count+=m.count
+ }
+ if(count!==manifest.count)throw Error("Document volume count mismatch");
+ return {registerId,setId:manifest.setId,count,volumes}
+}

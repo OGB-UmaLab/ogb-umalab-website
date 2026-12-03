@@ -151,13 +151,14 @@ function checkedDocRow(row,key,header){
  practiceArchiveShape({version:1,registerId,records:[row.record]},registerId);return row;
 }
 function archiveRead(c,fn){archiveHeader(c,(header,legacy)=>{
- if(!header){fn(legacy);return}
+ if(!header){fn(legacy,{historicalCount:0,historicalRecordBytes:0,unfiledRecordBytes:legacy.records.reduce((n,r)=>n+bytes(r),0)});return}
  c.request(c.s.getAllKeys(docRange()),keys=>c.request(c.s.getAll(docRange()),raw=>{
   const finishRows=(historicalKeys,historicalRows)=>{
   if(raw.length+historicalRows.length!==header.count||keys.length!==raw.length||historicalKeys.length!==historicalRows.length)throw error("Practice archive row count mismatch");
   const rows=[...raw.map((r,i)=>checkedDocRow(r,keys[i],header)),...historicalRows.map((r,i)=>checkedDocRow(r,historicalKeys[i],header))].sort((a,b)=>a.position-b.position);
   if(rows.some((r,i)=>r.position!==i+1)||rows.reduce((n,r)=>n+bytes(r.record),0)!==header.recordBytes)throw error("Practice archive sequence or byte mismatch");
-  const finish=()=>fn(practiceArchiveShape({version:1,registerId,records:rows.map(r=>r.record)},registerId));
+  const historicalRecordBytes=historicalRows.reduce((n,r)=>n+bytes(r.record),0),layout={historicalCount:historicalRows.length,historicalRecordBytes,unfiledRecordBytes:header.recordBytes-historicalRecordBytes};
+  const finish=()=>fn(practiceArchiveShape({version:1,registerId,records:rows.map(r=>r.record)},registerId),layout);
   if(header.version===2){finish();return}
   c.request(c.s.getAll(indexRange()),indexes=>{if(indexes.length!==rows.length||indexes.some((x,i)=>!equal(checkedDocIndex(x,i+1),docIndex(rows[i].record,i+1))))throw error("Practice archive search index differs from records");finish()})
   };
@@ -379,10 +380,16 @@ function relocateVerifiedDocumentRows(c,archive,group,fn){
   };next()
  })
 }
+function documentAreaCapacity(count,recordBytes){
+ const archiveBytes=bytes(docEmpty())+recordBytes+Math.max(0,count-1),limits={...PRACTICE_ARCHIVE_LIMITS};
+ return {count,recordBytes,archiveBytes,remainingRecords:limits.records-count,remainingBytes:limits.bytes-archiveBytes,limits}
+}
 function readDocumentStorageLayout(){
- return transact("readonly",(c,s)=>archiveRead(c,archive=>verifyArchive(c,archive,()=>archiveHeader(c,(header,legacy)=>{
-  const historical=header?.archivedCount??0;const total=archive.records.length;
-  c.done({version:header?.version??1,total,historical,unfiled:total-historical,bytes:bytes(archive),limits:{...PRACTICE_ARCHIVE_LIMITS}})
+ return transact("readonly",(c,s)=>archiveRead(c,(archive,layout)=>verifyArchive(c,archive,()=>archiveHeader(c,(header,legacy)=>{
+  const historical=layout.historicalCount,total=archive.records.length,unfiled=total-historical;
+  const aggregate=documentAreaCapacity(total,layout.historicalRecordBytes+layout.unfiledRecordBytes);
+  if(aggregate.archiveBytes!==bytes(archive)||historical!==(header?.archivedCount??0))throw error("Document storage capacity mismatch");
+  c.done({version:header?.version??1,total,historical,unfiled,bytes:aggregate.archiveBytes,limits:{...PRACTICE_ARCHIVE_LIMITS},capacity:{historical:documentAreaCapacity(historical,layout.historicalRecordBytes),unfiled:documentAreaCapacity(unfiled,layout.unfiledRecordBytes),aggregate,aggregateLimitEnforced:true}})
  }))))
 }
 async function previewDocumentArchiveParts(texts,{password}={}){

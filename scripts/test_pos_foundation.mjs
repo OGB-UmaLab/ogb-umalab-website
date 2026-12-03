@@ -145,3 +145,17 @@ await assert.rejects(()=>decodePracticeArchiveParts([partitionTexts[0],foreignPa
 const broken=JSON.parse(partitionTexts[1]);broken.payload.records[0].document.total++;await assert.rejects(()=>decodePracticeArchiveParts([partitionTexts[0],JSON.stringify(broken),...partitionTexts.slice(2)],copy.registerId));
 const emptyParts=await encodePracticeArchiveParts({version:1,registerId:copy.registerId,records:[]},copy.registerId);assert.equal(emptyParts.files.length,1);assert.equal((await decodePracticeArchiveParts(emptyParts.files.map(f=>f.text),copy.registerId)).records.length,0);
 console.log("PASS 10000 partitioned document archive, shuffled, missing, duplicate, mixed, tampered and empty files");
+
+const {encodePracticeArchiveVolumes,decodePracticeArchiveVolumes}=await import("../pos-dev/core.mjs");
+const longRecords=[...manyCopies.records,{...copy,id:crypto.randomUUID()}],volumeSet=await encodePracticeArchiveVolumes(longRecords,copy.registerId),volumeTexts=volumeSet.files.map(f=>f.text);
+assert.equal(volumeSet.count,10001);assert.equal(volumeSet.volumes,2);
+const decodedVolumes=await decodePracticeArchiveVolumes(volumeTexts.slice().reverse(),copy.registerId);
+assert.deepEqual(decodedVolumes.volumes.flatMap(v=>v.records),longRecords);
+assert.deepEqual(decodedVolumes.volumes.map(v=>v.records.length),[10000,1]);
+for(const invalid of [volumeTexts.slice(1),volumeTexts.slice(0,-1),[...volumeTexts,volumeTexts[1]]])await assert.rejects(()=>decodePracticeArchiveVolumes(invalid,copy.registerId));
+const otherVolumeSet=await encodePracticeArchiveVolumes([copy],copy.registerId);
+await assert.rejects(()=>decodePracticeArchiveVolumes([volumeTexts[0],otherVolumeSet.files[1].text,volumeTexts[2]],copy.registerId));
+await assert.rejects(()=>encodePracticeArchiveVolumes([copy,copy],copy.registerId,{maxRows:1}));
+const badVolume=JSON.parse(volumeTexts[2]);badVolume.payload.archive.records[0].document.total++;await assert.rejects(()=>decodePracticeArchiveVolumes([volumeTexts[0],volumeTexts[1],JSON.stringify(badVolume)],copy.registerId));
+const emptyVolume=await encodePracticeArchiveVolumes([],copy.registerId);assert.equal((await decodePracticeArchiveVolumes(emptyVolume.files.map(f=>f.text),copy.registerId)).count,0);
+console.log("PASS 10001 practice document multi-volume transport, order, global duplicate, missing, mixed, corrupted and empty sets");
