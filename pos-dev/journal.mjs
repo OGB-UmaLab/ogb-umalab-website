@@ -1,6 +1,6 @@
 // Development-only transactional journal. Do not deploy for actual sales.
 // One register, one pending cash operation, no remote or card/QR payment.
-import {makeCashSale,validateSale,makeCashReversal,makeCashPartialReversal,validateCashPartialReversal,readReturnBalance,makeTaxCashSale,validateTaxCashSale,makeTaxCashPartialReversal,validateTaxCashPartialReversal,readTaxReturnBalance,validatePracticeDocumentRecord,practiceArchiveShape,mergePracticeArchive,encodePracticeArchive,decodePracticeArchive,searchPracticeArchive,PRACTICE_ARCHIVE_LIMITS,PRACTICE_PART_LIMITS,encodePracticeArchiveParts,decodePracticeArchiveParts,PRACTICE_VOLUME_LIMITS,encodePracticeArchiveVolumes,decodePracticeArchiveVolumes} from "./core.mjs";
+import {makeCashSale,validateSale,makeCashReversal,makeCashPartialReversal,validateCashPartialReversal,readReturnBalance,makeTaxCashSale,validateTaxCashSale,makeTaxCashPartialReversal,validateTaxCashPartialReversal,readTaxReturnBalance,validatePracticeDocumentRecord,practiceArchiveShape,practiceStorageArchiveShape,PRACTICE_STORAGE_LIMITS,mergePracticeArchive,encodePracticeArchive,decodePracticeArchive,searchPracticeArchive,PRACTICE_ARCHIVE_LIMITS,PRACTICE_PART_LIMITS,encodePracticeArchiveParts,decodePracticeArchiveParts,PRACTICE_VOLUME_LIMITS,encodePracticeArchiveVolumes,decodePracticeArchiveVolumes} from "./core.mjs";
 import {BACKUP_LIMITS,validateSnapshot,planRestore} from "./backup.mjs";
 import {encodePortableBackup,decodePortableBackup,encryptBackupText,decryptBackupText} from "./backup-crypto.mjs";
 import {emptyCatalog,validateCatalog,updateCatalog,promoteTaxCatalog,appendCatalogIssuer} from "./catalog.mjs";
@@ -40,10 +40,10 @@ function returnHistory(ctx,registerId,originalId,fn){ctx.request(ctx.e.get(id(or
 function verifyPartial(ctx,registerId,v,fn,{sequence=null,historical=false}={}){if(!ctx.partial)throw error("Partial return journal is experimental");returnHistory(ctx,registerId,v.originalId,(sale,rows)=>{const history=rows.filter(r=>sequence===null||r.sequence<sequence).map(r=>r.event);if(!Number.isSafeInteger(v.priorReturns)||v.priorReturns<0||v.priorReturns>history.length||!historical&&v.priorReturns!==history.length)throw error("Partial return history changed");fn((sale.version===2?validateTaxCashPartialReversal:validateCashPartialReversal)(v,sale,history.slice(0,v.priorReturns)))})}
 function stored(ctx,registerId,v,fn){const x=envelope(v,registerId),ev=x.event;if(ev.kind==="sale"){fn({sequence:x.sequence,event:checkedSale(ctx,ev)});return}if(ev.kind==="partial-reversal"){verifyPartial(ctx,registerId,ev,clean=>fn({sequence:x.sequence,event:clean}),{sequence:x.sequence});return}if(ev.kind!=="reversal")throw error("Unsupported journal event");id(ev.originalId);ctx.request(ctx.e.get(ev.originalId),original=>{const orig=envelope(original,registerId);if(orig.sequence>=x.sequence)throw error("Original sequence mismatch");fn({sequence:x.sequence,event:validateReversal(ev,validateSale(orig.event))})})}
 function pending(ctx,registerId,v,fn,historical=false){if(v===null){fn(null);return}if(v.kind==="sale"){fn(checkedSale(ctx,v));return}if(v.kind==="partial-reversal"){verifyPartial(ctx,registerId,v,fn,{historical});return}if(v.kind!=="reversal")throw error("Unsupported pending event");id(v.originalId);ctx.request(ctx.e.get(v.originalId),orig=>{const e=envelope(orig,registerId);fn(validateReversal(v,validateSale(e.event)))})}
-function checkCombinedDocuments(full,archive,registerId){
+function checkCombinedDocuments(full,archive,registerId,{expanded=false}={}){
  const rows=full.journal.entries,byId=new Map(rows.map(r=>[r.event.id,r])),returns=new Map();
  for(const r of rows)if(r.event.kind!=="sale"){const key=r.event.originalId;if(!returns.has(key))returns.set(key,[]);returns.get(key).push(r)}
- const clean=practiceArchiveShape(archive,registerId);
+ const clean=(expanded?practiceStorageArchiveShape:practiceArchiveShape)(archive,registerId);
  for(const record of clean.records){const entry=byId.get(record.transactionId);if(!entry)throw error("Original committed transaction missing");const e=entry.event,context=e.kind==="sale"?{issuerHistory:full.catalog.issuerHistory??[]}:{original:byId.get(e.originalId)?.event,priorReturns:(returns.get(e.originalId)??[]).filter(r=>r.sequence<entry.sequence).map(r=>r.event)};validatePracticeDocumentRecord(record,entry,context)}
  return clean;
 }
@@ -125,7 +125,7 @@ function readCatalog(){return transact("readonly",(c,s)=>catalogRead(c,c.done))}
 const DOCUMENT_ARCHIVE="practice-document-archive-v1",DOCUMENT_ROW="practice-document-row-v2",DOCUMENT_INDEX="practice-document-index-v3",DOCUMENT_HISTORICAL="practice-document-historical-v4";
 const docEmpty=()=>({version:1,registerId,records:[]}),docKey=recordId=>[DOCUMENT_ROW,id(recordId)],docRange=()=>IDBKeyRange.bound([DOCUMENT_ROW,""],[DOCUMENT_ROW,"\uffff"]);
 const historicalKey=recordId=>[DOCUMENT_HISTORICAL,id(recordId)],historicalRange=()=>IDBKeyRange.bound([DOCUMENT_HISTORICAL,""],[DOCUMENT_HISTORICAL,"\uffff"]);
-const indexKey=position=>[DOCUMENT_INDEX,position],indexRange=()=>IDBKeyRange.bound([DOCUMENT_INDEX,1],[DOCUMENT_INDEX,PRACTICE_ARCHIVE_LIMITS.records]);
+const indexKey=position=>[DOCUMENT_INDEX,position],indexRange=()=>IDBKeyRange.bound([DOCUMENT_INDEX,1],[DOCUMENT_INDEX,PRACTICE_STORAGE_LIMITS.records]);
 function docIndex(record,position){return {position,id:record.id,sequence:record.sequence,businessDate:record.businessDate,recipient:record.recipient,issuerName:record.document?.issuerName??"",mode:record.mode}}
 function checkedDocIndex(row,position){
  exact(row,["position","id","sequence","businessDate","recipient","issuerName","mode"]);
@@ -136,10 +136,10 @@ function checkedDocumentArea(count,recordBytes){
  if(!Number.isSafeInteger(count)||count<0||count>PRACTICE_ARCHIVE_LIMITS.records||!Number.isSafeInteger(recordBytes)||recordBytes<0||(count===0)!==(recordBytes===0)||total>PRACTICE_ARCHIVE_LIMITS.bytes)throw error("Practice document storage area capacity or header mismatch");
 }
 function docHeader(count,recordBytes,version=3,archivedCount=0,archivedRecordBytes=0){
- const totalBytes=bytes(docEmpty())+recordBytes+Math.max(0,count-1);
- if(!Number.isSafeInteger(count)||count<0||count>PRACTICE_ARCHIVE_LIMITS.records||!Number.isSafeInteger(recordBytes)||recordBytes<0||count===0&&recordBytes!==0||count>0&&recordBytes===0||totalBytes>PRACTICE_ARCHIVE_LIMITS.bytes)throw error("Practice document archive capacity or header mismatch");
- if(![2,3,4,5].includes(version)||!Number.isSafeInteger(archivedCount)||archivedCount<0||archivedCount>count||version<4&&archivedCount!==0)throw error("Practice document historical count mismatch");
- if(version===5){
+ const totalBytes=bytes(docEmpty())+recordBytes+Math.max(0,count-1),limits=version===6?PRACTICE_STORAGE_LIMITS:PRACTICE_ARCHIVE_LIMITS;
+ if(!Number.isSafeInteger(count)||count<0||count>limits.records||!Number.isSafeInteger(recordBytes)||recordBytes<0||count===0&&recordBytes!==0||count>0&&recordBytes===0||totalBytes>limits.bytes)throw error("Practice document archive capacity or header mismatch");
+ if(![2,3,4,5,6].includes(version)||!Number.isSafeInteger(archivedCount)||archivedCount<0||archivedCount>count||version<4&&archivedCount!==0)throw error("Practice document historical count mismatch");
+ if(version>=5){
   checkedDocumentArea(archivedCount,archivedRecordBytes);checkedDocumentArea(count-archivedCount,recordBytes-archivedRecordBytes);
   return {version,registerId,count,recordBytes,archivedCount,archivedRecordBytes}
  }
@@ -148,7 +148,7 @@ function docHeader(count,recordBytes,version=3,archivedCount=0,archivedRecordByt
 function archiveHeader(c,fn){
  if(!experimentalTax)throw error("Practice document archive requires isolated tax journal");
  c.request(c.s.get(DOCUMENT_ARCHIVE),raw=>c.request(c.s.count(docRange()),n=>c.request(c.s.count(indexRange()),i=>c.request(c.s.count(historicalRange()),h=>{
-  if(raw?.version===5){exact(raw,["version","registerId","count","recordBytes","archivedCount","archivedRecordBytes"]);if(raw.registerId!==registerId||h!==raw.archivedCount||n+h!==raw.count||i!==raw.count)throw error("Practice archive area row or index count mismatch");fn(docHeader(raw.count,raw.recordBytes,5,h,raw.archivedRecordBytes),null);return}
+  if(raw?.version===5||raw?.version===6){exact(raw,["version","registerId","count","recordBytes","archivedCount","archivedRecordBytes"]);if(raw.registerId!==registerId||h!==raw.archivedCount||n+h!==raw.count||i!==raw.count||raw.version===6&&!c.roll)throw error("Practice archive area row or index count mismatch");fn(docHeader(raw.count,raw.recordBytes,raw.version,h,raw.archivedRecordBytes),null);return}
   if(raw?.version===4){exact(raw,["version","registerId","count","recordBytes","archivedCount"]);if(raw.registerId!==registerId||h!==raw.archivedCount||n+h!==raw.count||i!==raw.count)throw error("Practice archive split row or index count mismatch");fn(docHeader(raw.count,raw.recordBytes,4,h),null);return}
   if(raw?.version===2||raw?.version===3){exact(raw,["version","registerId","count","recordBytes"]);if(raw.registerId!==registerId||h!==0||n!==raw.count||i!==(raw.version===3?raw.count:0))throw error("Practice archive row or index count mismatch");fn(docHeader(raw.count,raw.recordBytes,raw.version),null);return}
   if(n!==0||i!==0||h!==0)throw error("Unexpected practice archive rows");
@@ -167,8 +167,8 @@ function archiveRead(c,fn){archiveHeader(c,(header,legacy)=>{
   const rows=[...raw.map((r,i)=>checkedDocRow(r,keys[i],header)),...historicalRows.map((r,i)=>checkedDocRow(r,historicalKeys[i],header))].sort((a,b)=>a.position-b.position);
   if(rows.some((r,i)=>r.position!==i+1)||rows.reduce((n,r)=>n+bytes(r.record),0)!==header.recordBytes)throw error("Practice archive sequence or byte mismatch");
   const historicalRecordBytes=historicalRows.reduce((n,r)=>n+bytes(r.record),0),layout={historicalCount:historicalRows.length,historicalIds:historicalRows.map(x=>x.record.id).sort(),historicalRecordBytes,unfiledRecordBytes:header.recordBytes-historicalRecordBytes};
-  if(header.version===5&&historicalRecordBytes!==header.archivedRecordBytes)throw error("Practice archive historical byte mismatch");
-  const finish=()=>fn(practiceArchiveShape({version:1,registerId,records:rows.map(r=>r.record)},registerId),layout);
+  if(header.version>=5&&historicalRecordBytes!==header.archivedRecordBytes)throw error("Practice archive historical byte mismatch");
+  const finish=()=>fn((header.version===6?practiceStorageArchiveShape:practiceArchiveShape)({version:1,registerId,records:rows.map(r=>r.record)},registerId),layout);
   if(header.version===2){finish();return}
   c.request(c.s.getAll(indexRange()),indexes=>{if(indexes.length!==rows.length||indexes.some((x,i)=>!equal(checkedDocIndex(x,i+1),docIndex(rows[i].record,i+1))))throw error("Practice archive search index differs from records");finish()})
   };
@@ -188,12 +188,24 @@ function readDocumentRow(c,header,recordId,fn){
 }
 // Called within the same write transaction as all related restored records.
 // Old rows are never overwritten. Legacy arrays are converted atomically.
+function nextDocumentHeader(c,header,count,recordBytes){
+ const oldVersion=header?.version>=4?header.version:3,aggregateBytes=bytes(docEmpty())+recordBytes+Math.max(0,count-1),overflow=count>PRACTICE_ARCHIVE_LIMITS.records||aggregateBytes>PRACTICE_ARCHIVE_LIMITS.bytes;
+ const version=overflow&&oldVersion>=5&&c.roll?6:oldVersion;
+ return docHeader(count,recordBytes,version,header?.archivedCount??0,header?.archivedRecordBytes??0)
+}
+function mergeDocumentStorage(c,header,old,incoming){
+ const a=practiceStorageArchiveShape(old,registerId),b=practiceStorageArchiveShape(incoming,registerId),map=new Map(a.records.map(r=>[r.id,r]));let added=0,duplicates=0,addedBytes=0;
+ for(const record of b.records){const existing=map.get(record.id);if(existing){if(!equal(existing,record))throw error("Practice document ID conflict");duplicates++}else{map.set(record.id,record);added++;addedBytes+=bytes(record)}}
+ const value=practiceStorageArchiveShape({version:1,registerId,records:[...map.values()]},registerId);
+ nextDocumentHeader(c,header,value.records.length,(header?.recordBytes??a.records.reduce((n,r)=>n+bytes(r),0))+addedBytes);
+ return {value,added,duplicates}
+}
 function archiveWrite(c,old,next,fn){
- const clean=practiceArchiveShape(next,registerId);if(old.records.length>clean.records.length||old.records.some((r,i)=>!equal(r,clean.records[i])))throw error("Practice archive must be append-only");
+ const clean=practiceStorageArchiveShape(next,registerId);if(old.records.length>clean.records.length||old.records.some((r,i)=>!equal(r,clean.records[i])))throw error("Practice archive must be append-only");
  archiveHeader(c,(header,legacy)=>{
   if(header&&header.count!==old.records.length||!header&&!equal(legacy,old))throw error("Practice archive changed");
   const rows=header?clean.records.slice(old.records.length):clean.records,offset=header?old.records.length:0;
-  const size=(header?.recordBytes??0)+rows.reduce((n,r)=>n+bytes(r),0),nextHeader=docHeader(clean.records.length,size,header?.version>=4?header.version:3,header?.archivedCount??0,header?.archivedRecordBytes??0);
+  const size=(header?.recordBytes??0)+rows.reduce((n,r)=>n+bytes(r),0),nextHeader=nextDocumentHeader(c,header,clean.records.length,size);
   for(const [i,record] of rows.entries())c.s.add({position:offset+i+1,record},docKey(record.id));
   const indexStart=header?.version>=3?old.records.length:0;
   for(let i=indexStart;i<clean.records.length;i++)c.s.add(docIndex(clean.records[i],i+1),indexKey(i+1));
@@ -205,7 +217,7 @@ function appendDocument(c,clean,fn){archiveHeader(c,(header,legacy)=>{
  if(header.version===2){archiveRead(c,old=>{const result=mergePracticeArchive(old,{version:1,registerId,records:[clean]},registerId);archiveWrite(c,old,result.value,()=>fn(result))});return}
  readDocumentRow(c,header,clean.id,(raw,key)=>{
   if(raw!==undefined){const row=checkedDocRow(raw,key,header);if(!equal(row.record,clean))throw error("Practice document ID conflict");c.request(c.s.get(indexKey(row.position)),meta=>{if(!equal(checkedDocIndex(meta,row.position),docIndex(row.record,row.position)))throw error("Practice archive index mismatch");fn({added:0,duplicates:1})});return}
-  const next=docHeader(header.count+1,header.recordBytes+bytes(clean),header.version,header.archivedCount??0,header.archivedRecordBytes??0);c.s.add({position:next.count,record:clean},docKey(clean.id));c.s.add(docIndex(clean,next.count),indexKey(next.count));c.s.put(next,DOCUMENT_ARCHIVE);fn({added:1,duplicates:0})
+  const next=nextDocumentHeader(c,header,header.count+1,header.recordBytes+bytes(clean));c.s.add({position:next.count,record:clean},docKey(clean.id));c.s.add(docIndex(clean,next.count),indexKey(next.count));c.s.put(next,DOCUMENT_ARCHIVE);fn({added:1,duplicates:0})
  })
 })}
 function checkDocument(c,record,fn){
@@ -228,7 +240,7 @@ function searchDocumentArchive({query="",page=1,pageSize=50}={}){
    const seen=new Set(),norm=v=>String(v??"").normalize("NFKC").toLowerCase(),q=norm(query.trim()),matches=[];
    for(let i=0;i<raw.length;i++){const x=checkedDocIndex(raw[i],i+1);if(seen.has(x.id))throw error("Duplicate practice archive index ID");seen.add(x.id);if(!q||[x.sequence,x.businessDate,x.recipient,x.id,x.issuerName,x.mode].some(v=>norm(v).includes(q)))matches.push(x)}
    const pages=Math.max(1,Math.ceil(matches.length/pageSize)),current=Math.min(page,pages),chosen=matches.reverse().slice((current-1)*pageSize,current*pageSize),records=[];
-   let i=0;function next(){if(i===chosen.length){c.done({records,total:header.count,matches:matches.length,page:current,pages,bytes:bytes(docEmpty())+header.recordBytes+Math.max(0,header.count-1),limits:{...PRACTICE_ARCHIVE_LIMITS}});return}
+   let i=0;function next(){if(i===chosen.length){c.done({records,total:header.count,matches:matches.length,page:current,pages,bytes:bytes(docEmpty())+header.recordBytes+Math.max(0,header.count-1),limits:{...(header.version===6?PRACTICE_STORAGE_LIMITS:PRACTICE_ARCHIVE_LIMITS)}});return}
     const meta=chosen[i++];readDocumentRow(c,header,meta.id,(raw,key)=>{const row=checkedDocRow(raw,key,header);if(!equal(meta,docIndex(row.record,row.position)))throw error("Practice archive index differs from record");checkDocument(c,row.record,record=>{records.push(record);next()})})
    }next()
   })
@@ -292,7 +304,7 @@ async function documentPeriodSnapshot(periodTexts,{periodPassword,includeState=f
  return includeState?{groups,head:snapshot.head,receipts:snapshot.receipts}:groups;
 }
 function scopedDocumentArchive(group){return practiceArchiveShape({version:1,registerId,records:group.records},registerId)}
-function documentPeriodInfo(group){const {records,...scope}=group;return {...scope,count:records.length,bytes:bytes(scopedDocumentArchive(group))}}
+function documentPeriodInfo(group){const {records,...scope}=group;return {...scope,count:records.length,bytes:bytes(practiceStorageArchiveShape({version:1,registerId,records},registerId))}}
 async function listDocumentPeriods(periodTexts,options={}){
  return (await documentPeriodSnapshot(periodTexts,options)).map(documentPeriodInfo)
 }
@@ -316,7 +328,7 @@ async function verifyDocumentPeriod(periodTexts,number,text,{periodPassword,pass
 // A receipt attests only to the file presented at verification time. It never
 // proves the external file still exists, and does not authorize deletion.
 let documentPeriodReceiptPlan=null,documentPeriodReceiptRevision=0;
-const documentPeriodDigest=async group=>JSON.parse(await encodePracticeArchive(scopedDocumentArchive(group),registerId)).checksum;
+const documentPeriodDigest=async group=>documentFileDigest(JSON.stringify(practiceStorageArchiveShape({version:1,registerId,records:group.records},registerId)));
 const documentFileDigest=async text=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",encoder.encode(text))),b=>b.toString(16).padStart(2,"0")).join("");
 function receiptScopeMatches(receipt,group){return receipt.periodChecksum===group.periodChecksum&&receipt.firstSequence===group.firstSequence&&receipt.nextSequence===group.nextSequence}
 async function listDocumentPeriodReceipts(periodTexts,{periodPassword}={}){
@@ -385,7 +397,7 @@ function relocateVerifiedDocumentRows(c,archive,group,fn){
   let i=0,moved=0,movedBytes=0;
   const next=()=>{
    if(i===group.records.length){
-    c.s.put(docHeader(header.count,header.recordBytes,5,(header.archivedCount??0)+moved,(header.archivedRecordBytes??0)+movedBytes),DOCUMENT_ARCHIVE);fn(moved);return
+    c.s.put(docHeader(header.count,header.recordBytes,header.version===6?6:5,(header.archivedCount??0)+moved,(header.archivedRecordBytes??0)+movedBytes),DOCUMENT_ARCHIVE);fn(moved);return
    }
    const record=group.records[i++];
    readDocumentRow(c,header,record.id,(raw,key)=>{
@@ -397,8 +409,8 @@ function relocateVerifiedDocumentRows(c,archive,group,fn){
   };next()
  })
 }
-function documentAreaCapacity(count,recordBytes){
- const archiveBytes=bytes(docEmpty())+recordBytes+Math.max(0,count-1),limits={...PRACTICE_ARCHIVE_LIMITS};
+function documentAreaCapacity(count,recordBytes,expanded=false){
+ const archiveBytes=bytes(docEmpty())+recordBytes+Math.max(0,count-1),limits={...(expanded?PRACTICE_STORAGE_LIMITS:PRACTICE_ARCHIVE_LIMITS)};
  return {count,recordBytes,archiveBytes,remainingRecords:limits.records-count,remainingBytes:limits.bytes-archiveBytes,limits}
 }
 // Fast capacity summary is a header/count check, not a substitute for a
@@ -410,15 +422,15 @@ function readDocumentCapacitySummary(){
    const count=header?.count??legacy.records.length,recordBytes=header?.recordBytes??legacy.records.reduce((n,r)=>n+bytes(r),0);
    c.done({available:true,version:header?.version??1,aggregateLimitEnforced:true,historical:documentAreaCapacity(0,0),unfiled:documentAreaCapacity(count,recordBytes),aggregate:documentAreaCapacity(count,recordBytes)});return
   }
-  c.done({available:true,version:5,aggregateLimitEnforced:true,historical:documentAreaCapacity(header.archivedCount,header.archivedRecordBytes),unfiled:documentAreaCapacity(header.count-header.archivedCount,header.recordBytes-header.archivedRecordBytes),aggregate:documentAreaCapacity(header.count,header.recordBytes)})
+  c.done({available:true,version:header.version,aggregateLimitEnforced:header.version!==6,historical:documentAreaCapacity(header.archivedCount,header.archivedRecordBytes),unfiled:documentAreaCapacity(header.count-header.archivedCount,header.recordBytes-header.archivedRecordBytes),aggregate:documentAreaCapacity(header.count,header.recordBytes,header.version===6)})
  }))
 }
 function readDocumentStorageLayout(){
  return transact("readonly",(c,s)=>archiveRead(c,(archive,layout)=>verifyArchive(c,archive,()=>archiveHeader(c,(header,legacy)=>{
   const historical=layout.historicalCount,total=archive.records.length,unfiled=total-historical;
-  const aggregate=documentAreaCapacity(total,layout.historicalRecordBytes+layout.unfiledRecordBytes);
+  const expanded=header?.version===6,aggregate=documentAreaCapacity(total,layout.historicalRecordBytes+layout.unfiledRecordBytes,expanded);
   if(aggregate.archiveBytes!==bytes(archive)||historical!==(header?.archivedCount??0))throw error("Document storage capacity mismatch");
-  c.done({version:header?.version??1,total,historical,unfiled,bytes:aggregate.archiveBytes,limits:{...PRACTICE_ARCHIVE_LIMITS},capacity:{historical:documentAreaCapacity(historical,layout.historicalRecordBytes),unfiled:documentAreaCapacity(unfiled,layout.unfiledRecordBytes),aggregate,aggregateLimitEnforced:true}})
+  c.done({version:header?.version??1,total,historical,unfiled,bytes:aggregate.archiveBytes,limits:{...(expanded?PRACTICE_STORAGE_LIMITS:PRACTICE_ARCHIVE_LIMITS)},capacity:{historical:documentAreaCapacity(historical,layout.historicalRecordBytes),unfiled:documentAreaCapacity(unfiled,layout.unfiledRecordBytes),aggregate,aggregateLimitEnforced:!expanded}})
  }))))
 }
 async function previewDocumentArchiveParts(texts,{password}={}){
@@ -456,16 +468,16 @@ async function verifyDocumentArchiveVolumes(texts,{password}={}){
 }
 async function previewDocumentArchiveVolumes(texts,{password}={}){
  documentRestorePlan=null;const rev=++documentRestoreRevision;
- const packed=await readDocumentVolumeFiles(texts,password),incoming=practiceArchiveShape({version:1,registerId,records:packed.volumes.flatMap(v=>v.records)},registerId);
+ const packed=await readDocumentVolumeFiles(texts,password),incoming=practiceStorageArchiveShape({version:1,registerId,records:packed.volumes.flatMap(v=>v.records)},registerId);
  if(rev!==documentRestoreRevision)throw error("Document preview superseded");
- const plan=await transact("readonly",(c,s)=>archiveRead(c,old=>verifyArchive(c,incoming,()=>{const result=mergePracticeArchive(old,incoming,registerId);c.done({old,result})})));
+ const plan=await transact("readonly",(c,s)=>archiveRead(c,old=>verifyArchive(c,incoming,()=>archiveHeader(c,(header,legacy)=>{const result=mergeDocumentStorage(c,header,old,incoming);c.done({old,result})}))));
  if(rev!==documentRestoreRevision)throw error("Document preview superseded");const token=crypto.randomUUID();documentRestorePlan={token,...plan};
  return {token,added:plan.result.added,duplicates:plan.result.duplicates,total:plan.result.value.records.length,volumes:packed.volumes.length}
 }
 let documentRestorePlan=null,documentRestoreRevision=0;
 async function previewDocumentArchive(text,{password}={}){
  documentRestorePlan=null;const rev=++documentRestoreRevision,incoming=await decodePracticeArchive(await decryptBackupText(text,password),registerId);
- const plan=await transact("readonly",(c,s)=>archiveRead(c,old=>verifyArchive(c,incoming,()=>{const result=mergePracticeArchive(old,incoming,registerId);c.done({old,result})})));
+ const plan=await transact("readonly",(c,s)=>archiveRead(c,old=>verifyArchive(c,incoming,()=>archiveHeader(c,(header,legacy)=>{const result=mergeDocumentStorage(c,header,old,incoming);c.done({old,result})}))));
  if(rev!==documentRestoreRevision)throw error("Document preview superseded");const token=crypto.randomUUID();documentRestorePlan={token,...plan};return {token,added:plan.result.added,duplicates:plan.result.duplicates,total:plan.result.value.records.length};
 }
 function restoreDocumentArchive(token,confirmation){if(confirmation!=="practice-document-archive-verified"||!documentRestorePlan||documentRestorePlan.token!==token)throw error("Document archive preview and confirmation required");const {old,result}=documentRestorePlan;documentRestorePlan=null;return transact("readwrite",(c,s)=>{if(s.pending)throw error("Pending cash operation");cashRead(c,book=>{if(book.pending)throw error("Pending cash movement");archiveRead(c,current=>{if(!equal(current,old))throw error("Archive changed after preview; preview again");verifyArchive(c,result.value,()=>{const done=()=>c.done({added:result.added,duplicates:result.duplicates,total:result.value.records.length});if(result.added)archiveWrite(c,current,result.value,done);else done()})})})})}
@@ -543,12 +555,13 @@ function separatedLayout(archive,historicalIds,firstSequence){
   if(historic.has(record.id)){if(record.sequence>=firstSequence)throw error("Active transaction cannot be in historical document area");matched++;historicalBytes+=n}
  }
  if(matched!==historic.size)throw error("Historical document missing");
- return {historic,header:docHeader(archive.records.length,totalBytes,5,matched,historicalBytes)}
+ const version=archive.records.length>PRACTICE_ARCHIVE_LIMITS.records||bytes(docEmpty())+totalBytes+Math.max(0,archive.records.length-1)>PRACTICE_ARCHIVE_LIMITS.bytes?6:5;
+ return {historic,header:docHeader(archive.records.length,totalBytes,version,matched,historicalBytes)}
 }
 function separatedRead(c,s,fn){
  if(!experimentalTax||!experimentalRollover||!c.roll)throw error("Separated practice backup requires activated rolling tax journal");
  activatedDocumentHead(c,s,head=>archivedFull(c,s,archived=>activeFull(c,s,active=>archiveRead(c,(archive,layout)=>{
-  checkCombinedDocuments({journal:{entries:[...archived.journal.entries,...active.journal.entries]},catalog:active.catalog},archive,registerId);
+  checkCombinedDocuments({journal:{entries:[...archived.journal.entries,...active.journal.entries]},catalog:active.catalog},archive,registerId,{expanded:true});
   separatedLayout(archive,layout.historicalIds,head.nextSequence);
   fn({archived,active,archive,historicalIds:layout.historicalIds})
  }))))
@@ -569,14 +582,14 @@ async function decodeRollingSeparatedPracticeBackup(periodTexts,controlText,acti
  const v=JSON.parse(plain);exact(v,["format","version","payload","checksum"]);const p=v.payload;
  if(v.format!=="ogb-pos-practice-rolling-separated"||v.version!==1||typeof v.checksum!=="string"||await documentFileDigest(JSON.stringify(p))!==v.checksum)throw error("Separated backup control checksum mismatch");
  exact(p,["registerId","activeChecksum","documentSetId","documentCount","documentChecksum","historicalIds"]);
- if(p.registerId!==registerId||typeof activeText!=="string"||activeText.length>4*Math.ceil((BACKUP_LIMITS.bytes+16)/3)+1024||!digestPattern.test(p.activeChecksum)||!digestPattern.test(p.documentChecksum)||!Number.isSafeInteger(p.documentCount)||p.documentCount<0||p.documentCount>PRACTICE_ARCHIVE_LIMITS.records)throw error("Invalid separated backup control");
+ if(p.registerId!==registerId||typeof activeText!=="string"||activeText.length>4*Math.ceil((BACKUP_LIMITS.bytes+16)/3)+1024||!digestPattern.test(p.activeChecksum)||!digestPattern.test(p.documentChecksum)||!Number.isSafeInteger(p.documentCount)||p.documentCount<0||p.documentCount>PRACTICE_STORAGE_LIMITS.records)throw error("Invalid separated backup control");
  id(p.documentSetId);
  if(await documentFileDigest(activeText)!==p.activeChecksum)throw error("Separated active file mismatch");
  const next=await decodeActivePeriod(periodTexts,activeText,{periodPassword,password}),packed=await readDocumentVolumeFiles(documentTexts,password);
- const archive=practiceArchiveShape({version:1,registerId,records:packed.volumes.flatMap(x=>x.records)},registerId);
+ const archive=practiceStorageArchiveShape({version:1,registerId,records:packed.volumes.flatMap(x=>x.records)},registerId);
  if(packed.setId!==p.documentSetId||packed.count!==p.documentCount||await documentFileDigest(JSON.stringify(archive))!==p.documentChecksum)throw error("Separated document set mismatch");
  if(next.active.journal.registerId!==registerId)throw error("Register mismatch");
- checkCombinedDocuments({journal:{entries:[...next.archived.journal.entries,...next.active.journal.entries]},catalog:next.active.catalog},archive,registerId);
+ checkCombinedDocuments({journal:{entries:[...next.archived.journal.entries,...next.active.journal.entries]},catalog:next.active.catalog},archive,registerId,{expanded:true});
  separatedLayout(archive,p.historicalIds,next.active.journal.firstSequence);
  return {next,archive,historicalIds:p.historicalIds}
 }

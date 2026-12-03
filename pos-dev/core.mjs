@@ -264,10 +264,13 @@ export async function decodePracticeDocument(input,entry,context){
 // Bounded practice archive, separate from live transaction records.
 // Record identity is immutable; identical repeats are idempotent, conflicts fail.
 export const PRACTICE_ARCHIVE_LIMITS=Object.freeze({records:10000,bytes:32*1024*1024});
-export function practiceArchiveShape(v,registerId){
- exact(v,["version","registerId","records"]);if(v.version!==1||v.registerId!==uuid(registerId)||!Array.isArray(v.records)||v.records.length>PRACTICE_ARCHIVE_LIMITS.records)throw Error("Invalid practice archive");
+export const PRACTICE_STORAGE_LIMITS=Object.freeze({records:2*PRACTICE_ARCHIVE_LIMITS.records,bytes:2*PRACTICE_ARCHIVE_LIMITS.bytes});
+export function practiceArchiveShape(v,registerId){return boundedPracticeArchive(v,registerId,PRACTICE_ARCHIVE_LIMITS)}
+export function practiceStorageArchiveShape(v,registerId){return boundedPracticeArchive(v,registerId,PRACTICE_STORAGE_LIMITS)}
+function boundedPracticeArchive(v,registerId,limits){
+ exact(v,["version","registerId","records"]);if(v.version!==1||v.registerId!==uuid(registerId)||!Array.isArray(v.records)||v.records.length>limits.records)throw Error("Invalid practice archive");
  const ids=new Set(),records=Array.from(v.records,r=>{if(!r||r.kind!=="practice-document-copy"||r.registerId!==registerId||ids.has(uuid(r.id))||new TextEncoder().encode(JSON.stringify(r)).length>PRACTICE_DOCUMENT_MAX)throw Error("Invalid archive record");ids.add(r.id);return r});
- const result={version:1,registerId,records};if(new TextEncoder().encode(JSON.stringify(result)).length>PRACTICE_ARCHIVE_LIMITS.bytes)throw Error("Practice archive capacity reached");return result;
+ const result={version:1,registerId,records};if(new TextEncoder().encode(JSON.stringify(result)).length>limits.bytes)throw Error("Practice archive capacity reached");return result;
 }
 export function mergePracticeArchive(old,incoming,registerId){
  const a=practiceArchiveShape(old,registerId),b=practiceArchiveShape(incoming,registerId),map=new Map(a.records.map(r=>[r.id,r]));let added=0,duplicates=0;
