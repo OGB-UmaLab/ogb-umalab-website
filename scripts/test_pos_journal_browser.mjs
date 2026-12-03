@@ -293,9 +293,30 @@ const archiveResult=await ipage.evaluate(async()=>{
  const peerCopy={...first,id:crypto.randomUUID(),createdAt:d3+"T08:00:00.000Z"};await volumeTarget.saveDocumentRecord(peerCopy,"practice-document-verified");
  await reject(()=>volumeTarget.restoreDocumentArchive(volumeDuplicate.token,"practice-document-archive-verified"));
  await reject(()=>volumeTarget.verifyDocumentArchiveVolumes(volumeFiles,{password}));
- volumeTarget.close();splitRestored.close();chainTarget.close();source.close();
+ const separated=await chainTarget.exportRollingSeparatedPracticeBackup(periods,{...periodOpts,maxRows:2}),separatedFiles=separated.files.map(f=>f.text);
+ if(separated.documents!==6||separated.historical!==4||separated.unfiled!==2||separatedFiles.length!==4)throw Error("Separated backup counts");
+ const exactSeparated=await chainTarget.verifyRollingSeparatedPracticeBackup(periods.slice().reverse(),separated.controlText,separated.activeText,separatedFiles.slice().reverse(),periodOpts);
+ if(!exactSeparated.identical||exactSeparated.historical!==4)throw Error("Separated backup verification");
+ const separatedTarget=await openJournal({...opts,name:"ogb-pos-development-rollover-tax-separated-restore"});
+ const verifySeparated=(control=separated.controlText,active=separated.activeText,files=separatedFiles,options=periodOpts,chain=periods)=>separatedTarget.previewRollingSeparatedPracticeRestore(chain,control,active,files,options);
+ await reject(()=>verifySeparated(separated.controlText,separated.activeText,separatedFiles.slice(1)));
+ await reject(()=>verifySeparated(separated.controlText,separated.activeText,separatedFiles,{...periodOpts,password:"wrong-password"}));
+ await reject(()=>verifySeparated(separated.controlText,journalOnly));
+ await reject(()=>verifySeparated("{}",separated.activeText));
+ await reject(()=>verifySeparated(separated.controlText,separated.activeText,volumeFiles));
+ await reject(()=>verifySeparated(separated.controlText,separated.activeText,separatedFiles,periodOpts,periods.slice(1)));
+ const sp=await verifySeparated(separated.controlText,separated.activeText,separatedFiles.slice().reverse());
+ if(sp.documents!==6||sp.historical!==4||sp.unfiled!==2||(await separatedTarget.readDocumentArchive()).records.length!==0||(await separatedTarget.readSnapshot()).entries.length!==0)throw Error("Separated preview mutation or counts");
+ await reject(()=>separatedTarget.restoreRollingSeparatedPracticeBackup(sp.token,"wrong"));
+ await separatedTarget.restoreRollingSeparatedPracticeBackup(sp.token,"practice-rolling-separated-restore-verified");
+ await reject(()=>separatedTarget.restoreRollingSeparatedPracticeBackup(sp.token,"practice-rolling-separated-restore-verified"));
+ await reject(()=>verifySeparated());
+ if(JSON.stringify(await separatedTarget.readDocumentArchive())!==JSON.stringify(beforeRestore)||JSON.stringify(await separatedTarget.readReportingSnapshot())!==JSON.stringify(await chainTarget.readReportingSnapshot())||JSON.stringify(await separatedTarget.readDocumentStorageLayout())!==JSON.stringify(await chainTarget.readDocumentStorageLayout()))throw Error("Separated restore differs");
+ const reread=await separatedTarget.verifyRollingSeparatedPracticeBackup(periods,separated.controlText,separated.activeText,separatedFiles,periodOpts);
+ if(!reread.identical||(await separatedTarget.listDocumentPeriodReceipts(periods,periodOpts)).some(x=>x.receipt!==null))throw Error("Separated recovery receipt or identity mismatch");
+ separatedTarget.close();volumeTarget.close();splitRestored.close();chainTarget.close();source.close();
  const legacy=await openJournal({registerId:reg,name:"ogb-pos-development-ordinary-combined-refusal"});await reject(()=>legacy.previewCombinedPracticeRestore(combined,{password}));legacy.close();db.close();return records.records.length;
-});assert.equal(archiveResult,2);console.log("PASS "+name+" document period grouping, persistent receipt verification, atomic historical row relocation, search, duplicate prevention, combined recovery, encrypted multi-volume journal restore, persistent area capacity and v4 migration");
+});assert.equal(archiveResult,2);console.log("PASS "+name+" document period grouping, persistent receipt verification, atomic historical row relocation, search, duplicate prevention, combined recovery, encrypted multi-volume journal restore, persistent area capacity, v4 migration and atomic separated-layout recovery");
 
  // Exercise the document partition UI, restoring the original transaction ledger first.
  await ipage.locator("#documentArchivePartsPassword").fill("document-parts-ui-password");await ipage.locator("#documentArchivePartsRepeat").fill("wrong-password-repeat");await ipage.locator("#documentArchivePartsCreate").click();await ipage.waitForFunction(()=>document.getElementById("documentArchivePartsSaveStatus").textContent.includes("一致しません"));assert.equal(await ipage.locator("#documentArchivePartsPassword").inputValue(),"");

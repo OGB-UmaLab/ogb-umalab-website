@@ -160,13 +160,13 @@ function checkedDocRow(row,key,header){
  practiceArchiveShape({version:1,registerId,records:[row.record]},registerId);return row;
 }
 function archiveRead(c,fn){archiveHeader(c,(header,legacy)=>{
- if(!header){fn(legacy,{historicalCount:0,historicalRecordBytes:0,unfiledRecordBytes:legacy.records.reduce((n,r)=>n+bytes(r),0)});return}
+ if(!header){fn(legacy,{historicalCount:0,historicalIds:[],historicalRecordBytes:0,unfiledRecordBytes:legacy.records.reduce((n,r)=>n+bytes(r),0)});return}
  c.request(c.s.getAllKeys(docRange()),keys=>c.request(c.s.getAll(docRange()),raw=>{
   const finishRows=(historicalKeys,historicalRows)=>{
   if(raw.length+historicalRows.length!==header.count||keys.length!==raw.length||historicalKeys.length!==historicalRows.length)throw error("Practice archive row count mismatch");
   const rows=[...raw.map((r,i)=>checkedDocRow(r,keys[i],header)),...historicalRows.map((r,i)=>checkedDocRow(r,historicalKeys[i],header))].sort((a,b)=>a.position-b.position);
   if(rows.some((r,i)=>r.position!==i+1)||rows.reduce((n,r)=>n+bytes(r.record),0)!==header.recordBytes)throw error("Practice archive sequence or byte mismatch");
-  const historicalRecordBytes=historicalRows.reduce((n,r)=>n+bytes(r.record),0),layout={historicalCount:historicalRows.length,historicalRecordBytes,unfiledRecordBytes:header.recordBytes-historicalRecordBytes};
+  const historicalRecordBytes=historicalRows.reduce((n,r)=>n+bytes(r.record),0),layout={historicalCount:historicalRows.length,historicalIds:historicalRows.map(x=>x.record.id).sort(),historicalRecordBytes,unfiledRecordBytes:header.recordBytes-historicalRecordBytes};
   if(header.version===5&&historicalRecordBytes!==header.archivedRecordBytes)throw error("Practice archive historical byte mismatch");
   const finish=()=>fn(practiceArchiveShape({version:1,registerId,records:rows.map(r=>r.record)},registerId),layout);
   if(header.version===2){finish();return}
@@ -531,6 +531,84 @@ function restoreRollingCombinedPracticeBackup(token,confirmation){
  const {next,archive}=rollingCombinedPreview;rollingCombinedPreview=null;
  return transact("readwrite",(c,s)=>requireEmptyCombinedRolling(c,s,()=>{const result=applyRollingRestore(c,next);const done=()=>c.done({...result,documents:archive.records.length});if(archive.records.length)archiveWrite(c,docEmpty(),archive,done);else done()}));
 }
+// Full separated backup: all components originate from one verified database
+// snapshot. The manifest binds the exact active file and document set, plus
+// the historical row placement. Receipt evidence is deliberately not restored.
+const SEPARATED_CONTROL_MAX=1024*1024,SEPARATED_CONTROL_WIRE_MAX=4*Math.ceil((SEPARATED_CONTROL_MAX+16)/3)+1024;
+function separatedLayout(archive,historicalIds,firstSequence){
+ if(!Array.isArray(historicalIds)||historicalIds.length>archive.records.length||historicalIds.some((x,i)=>!UUID.test(x)||i>0&&x<=historicalIds[i-1]))throw error("Invalid historical document layout");
+ const historic=new Set(historicalIds);let matched=0,totalBytes=0,historicalBytes=0;
+ for(const record of archive.records){
+  const n=bytes(record);totalBytes+=n;
+  if(historic.has(record.id)){if(record.sequence>=firstSequence)throw error("Active transaction cannot be in historical document area");matched++;historicalBytes+=n}
+ }
+ if(matched!==historic.size)throw error("Historical document missing");
+ return {historic,header:docHeader(archive.records.length,totalBytes,5,matched,historicalBytes)}
+}
+function separatedRead(c,s,fn){
+ if(!experimentalTax||!experimentalRollover||!c.roll)throw error("Separated practice backup requires activated rolling tax journal");
+ activatedDocumentHead(c,s,head=>archivedFull(c,s,archived=>activeFull(c,s,active=>archiveRead(c,(archive,layout)=>{
+  checkCombinedDocuments({journal:{entries:[...archived.journal.entries,...active.journal.entries]},catalog:active.catalog},archive,registerId);
+  separatedLayout(archive,layout.historicalIds,head.nextSequence);
+  fn({archived,active,archive,historicalIds:layout.historicalIds})
+ }))))
+}
+async function exportRollingSeparatedPracticeBackup(periodTexts,{periodPassword,password,maxRows}={}){
+ const current=await transact("readonly",(c,s)=>separatedRead(c,s,c.done));
+ const activeText=await encodeActivePeriod(periodTexts,current.active,{periodPassword,password,archived:current.archived});
+ const packed=await encodePracticeArchiveVolumes(current.archive.records,registerId,{maxRows}),files=[];
+ for(const f of packed.files)files.push({name:f.name,text:await encryptBackupText(f.text,password)});
+ const payload={registerId,activeChecksum:await documentFileDigest(activeText),documentSetId:packed.setId,documentCount:packed.count,documentChecksum:await documentFileDigest(JSON.stringify(current.archive)),historicalIds:current.historicalIds};
+ const plain=JSON.stringify({format:"ogb-pos-practice-rolling-separated",version:1,payload,checksum:await documentFileDigest(JSON.stringify(payload))});
+ if(encoder.encode(plain).length>SEPARATED_CONTROL_MAX)throw error("Separated backup control size limit");
+ return {controlText:await encryptBackupText(plain,password),activeText,files,documents:packed.count,historical:payload.historicalIds.length,unfiled:packed.count-payload.historicalIds.length}
+}
+async function decodeRollingSeparatedPracticeBackup(periodTexts,controlText,activeText,documentTexts,{periodPassword,password}={}){
+ if(typeof controlText!=="string"||controlText.length>SEPARATED_CONTROL_WIRE_MAX)throw error("Separated backup control size limit");
+ const plain=await decryptBackupText(controlText,password);if(encoder.encode(plain).length>SEPARATED_CONTROL_MAX)throw error("Separated backup control size limit");
+ const v=JSON.parse(plain);exact(v,["format","version","payload","checksum"]);const p=v.payload;
+ if(v.format!=="ogb-pos-practice-rolling-separated"||v.version!==1||typeof v.checksum!=="string"||await documentFileDigest(JSON.stringify(p))!==v.checksum)throw error("Separated backup control checksum mismatch");
+ exact(p,["registerId","activeChecksum","documentSetId","documentCount","documentChecksum","historicalIds"]);
+ if(p.registerId!==registerId||typeof activeText!=="string"||activeText.length>4*Math.ceil((BACKUP_LIMITS.bytes+16)/3)+1024||!digestPattern.test(p.activeChecksum)||!digestPattern.test(p.documentChecksum)||!Number.isSafeInteger(p.documentCount)||p.documentCount<0||p.documentCount>PRACTICE_ARCHIVE_LIMITS.records)throw error("Invalid separated backup control");
+ id(p.documentSetId);
+ if(await documentFileDigest(activeText)!==p.activeChecksum)throw error("Separated active file mismatch");
+ const next=await decodeActivePeriod(periodTexts,activeText,{periodPassword,password}),packed=await readDocumentVolumeFiles(documentTexts,password);
+ const archive=practiceArchiveShape({version:1,registerId,records:packed.volumes.flatMap(x=>x.records)},registerId);
+ if(packed.setId!==p.documentSetId||packed.count!==p.documentCount||await documentFileDigest(JSON.stringify(archive))!==p.documentChecksum)throw error("Separated document set mismatch");
+ if(next.active.journal.registerId!==registerId)throw error("Register mismatch");
+ checkCombinedDocuments({journal:{entries:[...next.archived.journal.entries,...next.active.journal.entries]},catalog:next.active.catalog},archive,registerId);
+ separatedLayout(archive,p.historicalIds,next.active.journal.firstSequence);
+ return {next,archive,historicalIds:p.historicalIds}
+}
+function separatedCounts(v){
+ return {archivedEntries:v.next.archived.journal.entries.length,activeEntries:v.next.active.journal.entries.length,nextSequence:v.next.active.journal.nextSequence,documents:v.archive.records.length,historical:v.historicalIds.length,unfiled:v.archive.records.length-v.historicalIds.length,pendingId:v.next.active.journal.pending?.id??null,cashPendingId:v.next.active.cashbook.pending?.id??null}
+}
+async function verifyRollingSeparatedPracticeBackup(periodTexts,controlText,activeText,documentTexts,opts={}){
+ const v=await decodeRollingSeparatedPracticeBackup(periodTexts,controlText,activeText,documentTexts,opts);
+ const current=await transact("readonly",(c,s)=>separatedRead(c,s,c.done));
+ if(!equal(current.archived,v.next.archived)||!equal(current.active,v.next.active)||!equal(current.archive,v.archive)||!equal(current.historicalIds,v.historicalIds))throw error("Separated backup differs from current register or document placement");
+ return {...separatedCounts(v),identical:true}
+}
+let separatedPreview=null,separatedRevision=0;
+async function previewRollingSeparatedPracticeRestore(periodTexts,controlText,activeText,documentTexts,opts={}){
+ if(!experimentalTax||!experimentalRollover)throw error("Separated practice restore requires isolated rolling tax journal");
+ separatedPreview=null;const rev=++separatedRevision,v=await decodeRollingSeparatedPracticeBackup(periodTexts,controlText,activeText,documentTexts,opts);
+ checkPartialImport(v.next.archived.journal);checkPartialImport(v.next.active.journal);checkedCatalog(v.next.archived.catalog);checkedCatalog(v.next.active.catalog);rollingRestoreBudget(v.next.active);
+ await transact("readonly",(c,s)=>requireEmptyCombinedRolling(c,s,()=>c.done(true)));
+ if(rev!==separatedRevision)throw error("Separated restore preview superseded");
+ const token=crypto.randomUUID();separatedPreview={token,...v};return {token,...separatedCounts(v)}
+}
+function restoreRollingSeparatedPracticeBackup(token,confirmation){
+ if(!experimentalTax||!experimentalRollover||confirmation!=="practice-rolling-separated-restore-verified"||!separatedPreview||separatedPreview.token!==token)throw error("Separated restore preview and explicit confirmation required");
+ const v=separatedPreview;separatedPreview=null;
+ return transact("readwrite",(c,s)=>requireEmptyCombinedRolling(c,s,()=>{
+  const {historic,header}=separatedLayout(v.archive,v.historicalIds,v.next.active.journal.firstSequence),result=applyRollingRestore(c,v.next);
+  for(const [i,record] of v.archive.records.entries()){
+   const position=i+1;c.s.add({position,record},historic.has(record.id)?historicalKey(record.id):docKey(record.id));c.s.add(docIndex(record,position),indexKey(position))
+  }
+  c.s.put(header,DOCUMENT_ARCHIVE);c.done({...result,...separatedCounts(v)})
+ }))
+}
 async function exportFullBackup({password}={}){return encodeFull(await readFull(),password)}
 let fullPreview=null,fullRevision=0;
 async function previewFullRestore(text,{password}={}){fullPreview=null;const rev=++fullRevision,next=await decodeFull(text,password);checkPartialImport(next.journal);checkedCatalog(next.catalog);const old=await readFull(),plan=planFull(old,next),token=crypto.randomUUID();if(rev!==fullRevision)throw error("Full restore preview superseded");fullPreview={token,old,next};return {token,...plan,registerId,pendingId:next.journal.pending?.id??null}}
@@ -566,5 +644,5 @@ function openDay(date,opening,confirmation){if(confirmation!=="opening-cash-veri
 function prepareCashMovement(input){return mutateCash((b,entries,head,roll)=>{if(roll&&(roll.archivedCashbook.abandoned.includes(input.id)||roll.archivedCashbook.days.some(d=>d.movements.some(m=>m.id===input.id))))throw error("Cash movement ID used in archived period");return prepareMovement(b,input)})}
 function confirmCashMovement(key,confirmation){return mutateCash(b=>finishMovement(b,key,confirmation))}
 function closeDay(date,actual,expected,confirmation){if(confirmation!=="closing-cash-verified")throw error("Explicit closing confirmation required");return mutateCash((b,entries)=>{const d=b.days.at(-1);if(!d||d.date!==date||!equal(dailyTotals(date,d.opening,d.movements,entries),expected))throw error("Cash totals changed; recount and refresh");return closeCashDay(b,date,actual,new Date().toISOString(),entries)})}
-return Object.freeze({readReportingSnapshot,sealCurrentPeriod,exportRollingBackup,previewRollingRestore,restoreRollingBackup,activateNextPeriod,readActiveSnapshot,readRolloverArchive,readPeriodHead,previewPeriodBoundary,recordPeriodBoundary,readCapacity,auditJournal,readCash,openDay,prepareCashMovement,confirmCashMovement,closeDay,registerId,prepareSale,prepareTaxSale,prepareReversal,preparePartialReversal,confirmCash,abandon,recover,getEntry,listEntries,searchEntries,getTransactionDetail,readSnapshot,exportBackup,previewRestore,restoreBackup,readCatalog,saveCatalog,migrateTaxCatalog,saveIssuerProfile,readDocumentArchive,searchDocumentArchive,getDocumentRecord,saveDocumentRecord,exportDocumentArchive,exportDocumentArchiveParts,exportDocumentArchiveVolumes,verifyDocumentArchiveVolumes,previewDocumentArchiveVolumes,listDocumentPeriods,exportDocumentPeriod,verifyDocumentPeriod,listDocumentPeriodReceipts,previewDocumentPeriodReceipt,recordDocumentPeriodReceipt,relocateDocumentPeriod,readDocumentStorageLayout,readDocumentCapacitySummary,previewDocumentArchive,previewDocumentArchiveParts,restoreDocumentArchive,exportCombinedPracticeBackup,previewCombinedPracticeRestore,restoreCombinedPracticeBackup,exportRollingCombinedPracticeBackup,verifyRollingCombinedPracticeBackup,previewRollingCombinedPracticeRestore,restoreRollingCombinedPracticeBackup,readFull,exportFullBackup,previewFullRestore,restoreFullBackup,close:()=>{restorePreview=null;previewRevision++;fullPreview=null;fullRevision++;periodPreview=null;periodRevision++;rollingPreview=null;rollingRevision++;documentRestorePlan=null;documentRestoreRevision++;documentPeriodReceiptPlan=null;documentPeriodReceiptRevision++;combinedPreview=null;combinedRevision++;rollingCombinedPreview=null;rollingCombinedRevision++;db.close()}})
+return Object.freeze({readReportingSnapshot,sealCurrentPeriod,exportRollingBackup,previewRollingRestore,restoreRollingBackup,activateNextPeriod,readActiveSnapshot,readRolloverArchive,readPeriodHead,previewPeriodBoundary,recordPeriodBoundary,readCapacity,auditJournal,readCash,openDay,prepareCashMovement,confirmCashMovement,closeDay,registerId,prepareSale,prepareTaxSale,prepareReversal,preparePartialReversal,confirmCash,abandon,recover,getEntry,listEntries,searchEntries,getTransactionDetail,readSnapshot,exportBackup,previewRestore,restoreBackup,readCatalog,saveCatalog,migrateTaxCatalog,saveIssuerProfile,readDocumentArchive,searchDocumentArchive,getDocumentRecord,saveDocumentRecord,exportDocumentArchive,exportDocumentArchiveParts,exportDocumentArchiveVolumes,verifyDocumentArchiveVolumes,previewDocumentArchiveVolumes,listDocumentPeriods,exportDocumentPeriod,verifyDocumentPeriod,listDocumentPeriodReceipts,previewDocumentPeriodReceipt,recordDocumentPeriodReceipt,relocateDocumentPeriod,readDocumentStorageLayout,readDocumentCapacitySummary,previewDocumentArchive,previewDocumentArchiveParts,restoreDocumentArchive,exportCombinedPracticeBackup,previewCombinedPracticeRestore,restoreCombinedPracticeBackup,exportRollingCombinedPracticeBackup,verifyRollingCombinedPracticeBackup,previewRollingCombinedPracticeRestore,restoreRollingCombinedPracticeBackup,exportRollingSeparatedPracticeBackup,verifyRollingSeparatedPracticeBackup,previewRollingSeparatedPracticeRestore,restoreRollingSeparatedPracticeBackup,readFull,exportFullBackup,previewFullRestore,restoreFullBackup,close:()=>{restorePreview=null;previewRevision++;fullPreview=null;fullRevision++;periodPreview=null;periodRevision++;rollingPreview=null;rollingRevision++;documentRestorePlan=null;documentRestoreRevision++;documentPeriodReceiptPlan=null;documentPeriodReceiptRevision++;combinedPreview=null;combinedRevision++;rollingCombinedPreview=null;rollingCombinedRevision++;separatedPreview=null;separatedRevision++;db.close()}})
 }
