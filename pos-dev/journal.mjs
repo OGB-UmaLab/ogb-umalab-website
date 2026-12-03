@@ -40,6 +40,20 @@ function returnHistory(ctx,registerId,originalId,fn){ctx.request(ctx.e.get(id(or
 function verifyPartial(ctx,registerId,v,fn,{sequence=null,historical=false}={}){if(!ctx.partial)throw error("Partial return journal is experimental");returnHistory(ctx,registerId,v.originalId,(sale,rows)=>{const history=rows.filter(r=>sequence===null||r.sequence<sequence).map(r=>r.event);if(!Number.isSafeInteger(v.priorReturns)||v.priorReturns<0||v.priorReturns>history.length||!historical&&v.priorReturns!==history.length)throw error("Partial return history changed");fn((sale.version===2?validateTaxCashPartialReversal:validateCashPartialReversal)(v,sale,history.slice(0,v.priorReturns)))})}
 function stored(ctx,registerId,v,fn){const x=envelope(v,registerId),ev=x.event;if(ev.kind==="sale"){fn({sequence:x.sequence,event:checkedSale(ctx,ev)});return}if(ev.kind==="partial-reversal"){verifyPartial(ctx,registerId,ev,clean=>fn({sequence:x.sequence,event:clean}),{sequence:x.sequence});return}if(ev.kind!=="reversal")throw error("Unsupported journal event");id(ev.originalId);ctx.request(ctx.e.get(ev.originalId),original=>{const orig=envelope(original,registerId);if(orig.sequence>=x.sequence)throw error("Original sequence mismatch");fn({sequence:x.sequence,event:validateReversal(ev,validateSale(orig.event))})})}
 function pending(ctx,registerId,v,fn,historical=false){if(v===null){fn(null);return}if(v.kind==="sale"){fn(checkedSale(ctx,v));return}if(v.kind==="partial-reversal"){verifyPartial(ctx,registerId,v,fn,{historical});return}if(v.kind!=="reversal")throw error("Unsupported pending event");id(v.originalId);ctx.request(ctx.e.get(v.originalId),orig=>{const e=envelope(orig,registerId);fn(validateReversal(v,validateSale(e.event)))})}
+function checkCombinedDocuments(full,archive,registerId){
+ const rows=full.journal.entries,byId=new Map(rows.map(r=>[r.event.id,r])),returns=new Map();
+ for(const r of rows)if(r.event.kind!=="sale"){const key=r.event.originalId;if(!returns.has(key))returns.set(key,[]);returns.get(key).push(r)}
+ const clean=practiceArchiveShape(archive,registerId);
+ for(const record of clean.records){const entry=byId.get(record.transactionId);if(!entry)throw error("Original committed transaction missing");const e=entry.event,context=e.kind==="sale"?{issuerHistory:full.catalog.issuerHistory??[]}:{original:byId.get(e.originalId)?.event,priorReturns:(returns.get(e.originalId)??[]).filter(r=>r.sequence<entry.sequence).map(r=>r.event)};validatePracticeDocumentRecord(record,entry,context)}
+ return clean;
+}
+async function decodeCombinedPracticeBackup(text,registerId,password){
+ const plain=await decryptBackupText(text,password);if(encoder.encode(plain).length>BACKUP_LIMITS.bytes)throw error("Combined backup too large");const v=JSON.parse(plain);exact(v,["format","version","journal","documents"]);if(v.format!=="ogb-pos-practice-combined"||v.version!==1)throw error("Unsupported combined backup");
+ const full=await decodeFull(JSON.stringify(v.journal)),archive=await decodePracticeArchive(JSON.stringify(v.documents),registerId);if(full.journal.registerId!==registerId)throw error("Register mismatch");checkCombinedDocuments(full,archive,registerId);return {full,archive};
+}
+export async function inspectCombinedPracticeBackup(text,registerId,{password}={}){
+ id(registerId);const {full,archive}=await decodeCombinedPracticeBackup(text,registerId,password);return {transactions:full.journal.entries.length,documents:archive.records.length,products:full.catalog.products.length,pendingId:full.journal.pending?.id??null,cashPendingId:full.cashbook.pending?.id??null};
+}
 export async function openJournal({registerId,name="ogb-pos-development-v1",factory=globalThis.indexedDB,allowCreate=true,byteBudget=BACKUP_LIMITS.bytes,entryBudget=BACKUP_LIMITS.events,experimentalRollover=false,experimentalPartialReturn=false,experimentalTax=false}={}){
 id(registerId);if(typeof name!=="string"||!/^ogb-pos-development-[a-z0-9-]{1,100}$/.test(name)||!factory)throw error("Development journal only");
 if(typeof experimentalTax!=="boolean"||experimentalTax!==(/^ogb-pos-development-(?:rollover-)?tax-/.test(name))||experimentalTax&&!experimentalPartialReturn)throw error("Expanded tax test journal isolation required");if(typeof experimentalPartialReturn!=="boolean"||experimentalPartialReturn!==(/^ogb-pos-development-(?:rollover-)?(?:partial|tax)-/.test(name)))throw error("Partial return test journal isolation required");if(typeof experimentalRollover!=="boolean"||experimentalRollover&&!name.startsWith("ogb-pos-development-rollover-")||!Number.isInteger(entryBudget)||entryBudget<1||entryBudget>BACKUP_LIMITS.events||entryBudget!==BACKUP_LIMITS.events&&!experimentalRollover)throw error("Invalid experimental rollover configuration");if(!Number.isSafeInteger(byteBudget)||byteBudget<4096||byteBudget>BACKUP_LIMITS.bytes)throw error("Invalid capacity budget");if(typeof allowCreate!=="boolean")throw error("Invalid creation flag");const db=await openDb(factory,name,registerId,allowCreate);
@@ -151,13 +165,7 @@ function applyFullRestore(c,current,next){const plan=planFull(current,next),jour
 function restoreFullBackup(token,confirmation){if(confirmation!=="restore-full-verified"||!fullPreview||fullPreview.token!==token)throw error("Full restore preview and explicit confirmation required");const {old,next}=fullPreview;fullPreview=null;return transact("readwrite",(c,s)=>fullSnapshot(c,s,current=>{if(!equal(old,current))throw error("Register changed after preview; preview again");c.done(applyFullRestore(c,current,next))}))}
 // Combined practice backup for an unrolled journal. Both datasets are captured in
 // one read transaction and restored in one strict write transaction.
-function combinedDocumentCheck(full,archive){
- const rows=full.journal.entries,byId=new Map(rows.map(r=>[r.event.id,r])),returns=new Map();
- for(const r of rows)if(r.event.kind!=="sale"){const key=r.event.originalId;if(!returns.has(key))returns.set(key,[]);returns.get(key).push(r)}
- const clean=practiceArchiveShape(archive,registerId);
- for(const record of clean.records){const entry=byId.get(record.transactionId);if(!entry)throw error("Original committed transaction missing");const e=entry.event,context=e.kind==="sale"?{issuerHistory:full.catalog.issuerHistory??[]}:{original:byId.get(e.originalId)?.event,priorReturns:(returns.get(e.originalId)??[]).filter(r=>r.sequence<entry.sequence).map(r=>r.event)};validatePracticeDocumentRecord(record,entry,context)}
- return clean;
-}
+function combinedDocumentCheck(full,archive){return checkCombinedDocuments(full,archive,registerId)}
 function combinedRead(c,s,fn){if(!experimentalTax||c.roll)throw error("Combined practice backup requires tax journal before period rollover");fullSnapshot(c,s,full=>archiveRead(c,archive=>{combinedDocumentCheck(full,archive);fn({full,archive})}))}
 async function exportCombinedPracticeBackup({password}={}){
  const {full,archive}=await transact("readonly",(c,s)=>combinedRead(c,s,c.done));
@@ -166,8 +174,7 @@ async function exportCombinedPracticeBackup({password}={}){
 }
 let combinedPreview=null,combinedRevision=0;
 async function previewCombinedPracticeRestore(text,{password}={}){
- combinedPreview=null;const revision=++combinedRevision,plain=await decryptBackupText(text,password);if(encoder.encode(plain).length>BACKUP_LIMITS.bytes)throw error("Combined backup too large");const v=JSON.parse(plain);exact(v,["format","version","journal","documents"]);if(v.format!=="ogb-pos-practice-combined"||v.version!==1)throw error("Unsupported combined backup");
- const next=await decodeFull(JSON.stringify(v.journal)),archive=await decodePracticeArchive(JSON.stringify(v.documents),registerId);checkPartialImport(next.journal);checkedCatalog(next.catalog);combinedDocumentCheck(next,archive);
+ combinedPreview=null;const revision=++combinedRevision,{full:next,archive}=await decodeCombinedPracticeBackup(text,registerId,password);checkPartialImport(next.journal);checkedCatalog(next.catalog);
  const preview=await transact("readonly",(c,s)=>combinedRead(c,s,old=>{const plan=planFull(old.full,next),merged=mergePracticeArchive(old.archive,archive,registerId);combinedDocumentCheck(next,merged.value);c.done({old,next,merged,plan})}));
  if(revision!==combinedRevision)throw error("Combined restore preview superseded");const token=crypto.randomUUID();combinedPreview={token,...preview};return {token,transactions:next.journal.entries.length,added:preview.merged.added,duplicates:preview.merged.duplicates,documents:preview.merged.value.records.length,pendingId:next.journal.pending?.id??null};
 }
