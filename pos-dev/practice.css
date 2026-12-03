@@ -7,3 +7,5 @@
 .partial-line{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:10px;border-bottom:1px solid #d1dce3}.partial-line p{flex:1;margin:0;min-width:180px}.partial-line label{flex:1;min-width:140px}.partial-line input{max-width:100%;width:120px}#partialQuote{font-weight:700;font-size:1.2rem;overflow-wrap:anywhere}#pendingReturnLines p{margin:4px 0}
 
 #taxSetupFields label{display:inline-flex;flex-direction:column;gap:4px;margin-right:8px}#taxBasisStatus{font-weight:700}#cartTaxRows p{margin:4px 0;font-size:.9rem}#taxCheckoutHelp{font-weight:600;color:#344e60}
+
+#issuerForm,#invoiceSaleFields{display:flex;flex-wrap:wrap;align-items:end;gap:10px}#issuerForm label,#invoiceSaleFields label{flex:1 1 180px}#issuerHistoryRows .issuer-history{padding:8px 0;border-bottom:1px solid #d1dce3}#issuerHistoryRows p{margin:4px 0}#invoiceControls{border-top:1px solid #d1dce3;margin-top:12px;padding-top:8px}#invoiceStatus{overflow-wrap:anywhere}
