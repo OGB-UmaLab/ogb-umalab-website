@@ -233,9 +233,29 @@ const archiveResult=await ipage.evaluate(async()=>{
  if((await chainTarget.listDocumentPeriodReceipts(periods,periodOpts))[0].status!=="verified-at-check")throw Error("Receipt refresh failed");
  console.log("PASS "+name+" document period receipt persistence, explicit confirmation, stale preview refusal and independent period invalidation");
  console.log("PASS "+name+" read-only document period grouping, sealed chain checks, encrypted scope verification, late historical copies and cross-period return documents");
- chainTarget.close();source.close();
+ const allBeforeMove=await chainTarget.readDocumentArchive(),moneyBeforeMove=await chainTarget.readReportingSnapshot();
+ const layoutBefore=await chainTarget.readDocumentStorageLayout();if(layoutBefore.historical!==0||layoutBefore.total!==5)throw Error("Initial document layout");
+ const move=await chainTarget.previewDocumentPeriodReceipt(periods,1,newer.text,periodOpts);
+ await reject(()=>chainTarget.relocateDocumentPeriod(move.token,"practice-document-period-receipt-verified"));
+ const moved=await chainTarget.relocateDocumentPeriod(move.token,"practice-document-period-relocation-verified");if(moved.moved!==3)throw Error("Historical move count");
+ await reject(()=>chainTarget.relocateDocumentPeriod(move.token,"practice-document-period-relocation-verified"));
+ const layoutAfter=await chainTarget.readDocumentStorageLayout();if(layoutAfter.version!==4||layoutAfter.historical!==3||layoutAfter.unfiled!==2||layoutAfter.bytes!==layoutBefore.bytes)throw Error("Split document layout");
+ if(JSON.stringify(await chainTarget.readDocumentArchive())!==JSON.stringify(allBeforeMove)||JSON.stringify(await chainTarget.readReportingSnapshot())!==JSON.stringify(moneyBeforeMove))throw Error("Relocation changed records");
+ const found=await chainTarget.getDocumentRecord(first.id);if(JSON.stringify(found)!==JSON.stringify(first))throw Error("Historical direct read");
+ const allSearch=await chainTarget.searchDocumentArchive({pageSize:50});if(allSearch.total!==5||allSearch.records.length!==5)throw Error("Split search");
+ const existing=await chainTarget.saveDocumentRecord(first,"practice-document-verified");if(existing.duplicates!==1)throw Error("Historical duplicate accepted");
+ const sameMove=await chainTarget.previewDocumentPeriodReceipt(periods,1,newer.text,periodOpts);if((await chainTarget.relocateDocumentPeriod(sameMove.token,"practice-document-period-relocation-verified")).moved!==0)throw Error("Repeat move not idempotent");
+ const lateAgain={...first,id:crypto.randomUUID(),createdAt:d3+"T07:00:00.000Z"};await chainTarget.saveDocumentRecord(lateAgain,"practice-document-verified");
+ if((await chainTarget.readDocumentStorageLayout()).unfiled!==3||(await chainTarget.listDocumentPeriodReceipts(periods,periodOpts))[0].status!=="stale")throw Error("Late copy storage or receipt");
+ const latestFile=await chainTarget.exportDocumentPeriod(periods,1,periodOpts),lateMove=await chainTarget.previewDocumentPeriodReceipt(periods,1,latestFile.text,periodOpts);
+ if((await chainTarget.relocateDocumentPeriod(lateMove.token,"practice-document-period-relocation-verified")).moved!==1)throw Error("Late copy relocation");
+ const beforeRestore=await chainTarget.readDocumentArchive(),backupSplit=await chainTarget.exportDocumentArchive({password}),addPlan=await chainTarget.previewDocumentArchive(backupSplit,{password});if(addPlan.duplicates!==6||addPlan.added!==0)throw Error("Split backup duplicate preview");await chainTarget.restoreDocumentArchive(addPlan.token,"practice-document-archive-verified");
+ const splitCombined=await chainTarget.exportRollingCombinedPracticeBackup(periods,periodOpts),splitRestored=await openJournal({...opts,name:"ogb-pos-development-document-split-restore"});
+ const splitPlan=await splitRestored.previewRollingCombinedPracticeRestore(periods,splitCombined,periodOpts);await splitRestored.restoreRollingCombinedPracticeBackup(splitPlan.token,"practice-rolling-combined-restore-verified");
+ if(JSON.stringify(await splitRestored.readDocumentArchive())!==JSON.stringify(beforeRestore))throw Error("Split combined restore lost documents");
+ splitRestored.close();chainTarget.close();source.close();
  const legacy=await openJournal({registerId:reg,name:"ogb-pos-development-ordinary-combined-refusal"});await reject(()=>legacy.previewCombinedPracticeRestore(combined,{password}));legacy.close();db.close();return records.records.length;
-});assert.equal(archiveResult,2);
+});assert.equal(archiveResult,2);console.log("PASS "+name+" document period grouping, persistent receipt verification, atomic historical row relocation, search, duplicate prevention and combined recovery");
 
  // Exercise the document partition UI, restoring the original transaction ledger first.
  await ipage.locator("#documentArchivePartsPassword").fill("document-parts-ui-password");await ipage.locator("#documentArchivePartsRepeat").fill("wrong-password-repeat");await ipage.locator("#documentArchivePartsCreate").click();await ipage.waitForFunction(()=>document.getElementById("documentArchivePartsSaveStatus").textContent.includes("一致しません"));assert.equal(await ipage.locator("#documentArchivePartsPassword").inputValue(),"");
