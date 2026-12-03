@@ -1,6 +1,6 @@
 // Development-only transactional journal. Do not deploy for actual sales.
 // One register, one pending cash operation, no remote or card/QR payment.
-import {makeCashSale,validateSale,makeCashReversal,makeCashPartialReversal,validateCashPartialReversal,readReturnBalance,makeTaxCashSale,validateTaxCashSale,makeTaxCashPartialReversal,validateTaxCashPartialReversal,readTaxReturnBalance,validatePracticeDocumentRecord,practiceArchiveShape,mergePracticeArchive,encodePracticeArchive,decodePracticeArchive,searchPracticeArchive} from "./core.mjs";
+import {makeCashSale,validateSale,makeCashReversal,makeCashPartialReversal,validateCashPartialReversal,readReturnBalance,makeTaxCashSale,validateTaxCashSale,makeTaxCashPartialReversal,validateTaxCashPartialReversal,readTaxReturnBalance,validatePracticeDocumentRecord,practiceArchiveShape,mergePracticeArchive,encodePracticeArchive,decodePracticeArchive,searchPracticeArchive,PRACTICE_ARCHIVE_LIMITS} from "./core.mjs";
 import {BACKUP_LIMITS,validateSnapshot,planRestore} from "./backup.mjs";
 import {encodePortableBackup,decodePortableBackup,encryptBackupText,decryptBackupText} from "./backup-crypto.mjs";
 import {emptyCatalog,validateCatalog,updateCatalog,promoteTaxCatalog,appendCatalogIssuer} from "./catalog.mjs";
@@ -119,8 +119,56 @@ function getTransactionDetail(idValue){id(idValue);return transact("readonly",(c
 function checkedCatalog(v){const cat=validateCatalog(v);if(cat.version!==1&&!experimentalTax)throw error("Expanded tax catalog requires isolated tax journal");return cat}
 function catalogRead(c,fn){c.request(c.cat.get("master"),v=>{const cat=checkedCatalog(v);if(cat.registerId!==registerId)throw error("Catalog register mismatch");fn(cat)})}
 function readCatalog(){return transact("readonly",(c,s)=>catalogRead(c,c.done))}
-const DOCUMENT_ARCHIVE="practice-document-archive-v1";
-function archiveRead(c,fn){if(!experimentalTax)throw error("Practice document archive requires isolated tax journal");c.request(c.s.get(DOCUMENT_ARCHIVE),v=>fn(practiceArchiveShape(v??{version:1,registerId,records:[]},registerId)))}
+// Keep the existing backup shape (version 1). On-device version 2 stores
+// independent immutable rows in the existing state store. The old key becomes
+// a header, so older code fails closed rather than treating documents as absent.
+const DOCUMENT_ARCHIVE="practice-document-archive-v1",DOCUMENT_ROW="practice-document-row-v2";
+const docEmpty=()=>({version:1,registerId,records:[]}),docKey=recordId=>[DOCUMENT_ROW,id(recordId)],docRange=()=>IDBKeyRange.bound([DOCUMENT_ROW,""],[DOCUMENT_ROW,"\uffff"]);
+function docHeader(count,recordBytes){
+ const totalBytes=bytes(docEmpty())+recordBytes+Math.max(0,count-1);
+ if(!Number.isSafeInteger(count)||count<0||count>PRACTICE_ARCHIVE_LIMITS.records||!Number.isSafeInteger(recordBytes)||recordBytes<0||count===0&&recordBytes!==0||count>0&&recordBytes===0||totalBytes>PRACTICE_ARCHIVE_LIMITS.bytes)throw error("Practice document archive capacity or header mismatch");
+ return {version:2,registerId,count,recordBytes};
+}
+function archiveHeader(c,fn){
+ if(!experimentalTax)throw error("Practice document archive requires isolated tax journal");
+ c.request(c.s.get(DOCUMENT_ARCHIVE),raw=>c.request(c.s.count(docRange()),n=>{
+  if(raw?.version===2){exact(raw,["version","registerId","count","recordBytes"]);if(raw.registerId!==registerId||n!==raw.count)throw error("Practice archive row count mismatch");fn(docHeader(raw.count,raw.recordBytes),null);return}
+  if(n!==0)throw error("Unexpected practice archive rows");
+  fn(null,practiceArchiveShape(raw??docEmpty(),registerId))
+ }));
+}
+function checkedDocRow(row,key,header){
+ exact(row,["position","record"]);if(!Array.isArray(key)||key.length!==2||key[0]!==DOCUMENT_ROW||key[1]!==row.record?.id||!Number.isSafeInteger(row.position)||row.position<1||row.position>header.count)throw error("Practice archive row mismatch");
+ practiceArchiveShape({version:1,registerId,records:[row.record]},registerId);return row;
+}
+function archiveRead(c,fn){archiveHeader(c,(header,legacy)=>{
+ if(!header){fn(legacy);return}
+ c.request(c.s.getAllKeys(docRange()),keys=>c.request(c.s.getAll(docRange()),raw=>{
+  if(raw.length!==header.count||keys.length!==raw.length)throw error("Practice archive row count mismatch");
+  const rows=raw.map((r,i)=>checkedDocRow(r,keys[i],header)).sort((a,b)=>a.position-b.position);
+  if(rows.some((r,i)=>r.position!==i+1)||rows.reduce((n,r)=>n+bytes(r.record),0)!==header.recordBytes)throw error("Practice archive sequence or byte mismatch");
+  fn(practiceArchiveShape({version:1,registerId,records:rows.map(r=>r.record)},registerId))
+ }))
+})}
+// Called within the same write transaction as all related restored records.
+// Old rows are never overwritten. Legacy arrays are converted atomically.
+function archiveWrite(c,old,next,fn){
+ const clean=practiceArchiveShape(next,registerId);if(old.records.length>clean.records.length||old.records.some((r,i)=>!equal(r,clean.records[i])))throw error("Practice archive must be append-only");
+ archiveHeader(c,(header,legacy)=>{
+  if(header&&header.count!==old.records.length||!header&&!equal(legacy,old))throw error("Practice archive changed");
+  const rows=header?clean.records.slice(old.records.length):clean.records,offset=header?old.records.length:0;
+  const size=(header?.recordBytes??0)+rows.reduce((n,r)=>n+bytes(r),0),nextHeader=docHeader(clean.records.length,size);
+  for(const [i,record] of rows.entries())c.s.add({position:offset+i+1,record},docKey(record.id));
+  c.s.put(nextHeader,DOCUMENT_ARCHIVE);fn()
+ })
+}
+function appendDocument(c,clean,fn){archiveHeader(c,(header,legacy)=>{
+ if(!header){const result=mergePracticeArchive(legacy,{version:1,registerId,records:[clean]},registerId);if(!result.added){fn(result);return}archiveWrite(c,legacy,result.value,()=>fn(result));return}
+ c.request(c.s.get(docKey(clean.id)),raw=>{
+  if(raw!==undefined){const row=checkedDocRow(raw,docKey(clean.id),header);if(!equal(row.record,clean))throw error("Practice document ID conflict");fn({added:0,duplicates:1});return}
+  const next=docHeader(header.count+1,header.recordBytes+bytes(clean));c.s.add({position:next.count,record:clean},docKey(clean.id));c.s.put(next,DOCUMENT_ARCHIVE);fn({added:1,duplicates:0})
+ })
+})}
 function checkDocument(c,record,fn){
  c.request(c.e.get(id(record.transactionId)),raw=>{
   if(!raw)throw error("Original committed transaction missing");
@@ -133,9 +181,12 @@ function checkDocument(c,record,fn){
 function verifyArchive(c,archive,fn){let i=0;const next=()=>{if(i===archive.records.length){fn(archive);return}checkDocument(c,archive.records[i++],next)};next()}
 function readDocumentArchive(){return transact("readonly",(c,s)=>archiveRead(c,v=>verifyArchive(c,v,c.done)))}
 function searchDocumentArchive(options={}){return transact("readonly",(c,s)=>archiveRead(c,v=>{const result=searchPracticeArchive(v,registerId,options);verifyArchive(c,{version:1,registerId,records:result.records},()=>c.done(result))}))}
-function getDocumentRecord(recordId){id(recordId);return transact("readonly",(c,s)=>archiveRead(c,v=>{const record=v.records.find(r=>r.id===recordId);if(!record)throw error("Document not found");checkDocument(c,record,c.done)}))}
+function getDocumentRecord(recordId){id(recordId);return transact("readonly",(c,s)=>archiveHeader(c,(header,legacy)=>{
+ if(!header){const record=legacy.records.find(r=>r.id===recordId);if(!record)throw error("Document not found");checkDocument(c,record,c.done);return}
+ c.request(c.s.get(docKey(recordId)),raw=>{if(raw===undefined)throw error("Document not found");checkDocument(c,checkedDocRow(raw,docKey(recordId),header).record,c.done)})
+}))}
 
-function saveDocumentRecord(record,confirmation){if(confirmation!=="practice-document-verified")throw error("Explicit document confirmation required");return transact("readwrite",(c,s)=>{if(s.pending)throw error("Pending cash operation");cashRead(c,book=>{if(book.pending)throw error("Pending cash movement");archiveRead(c,old=>checkDocument(c,record,clean=>{const result=mergePracticeArchive(old,{version:1,registerId,records:[clean]},registerId);if(result.added)c.s.put(result.value,DOCUMENT_ARCHIVE);c.done({record:clean,added:result.added,duplicates:result.duplicates})}))})})}
+function saveDocumentRecord(record,confirmation){if(confirmation!=="practice-document-verified")throw error("Explicit document confirmation required");return transact("readwrite",(c,s)=>{if(!experimentalTax||s.pending)throw error("Practice document archive unavailable or cash operation pending");cashRead(c,book=>{if(book.pending)throw error("Pending cash movement");checkDocument(c,record,clean=>appendDocument(c,clean,result=>c.done({record:clean,added:result.added,duplicates:result.duplicates})))})})}
 async function exportDocumentArchive({password}={}){return encryptBackupText(await encodePracticeArchive(await readDocumentArchive(),registerId),password)}
 let documentRestorePlan=null,documentRestoreRevision=0;
 async function previewDocumentArchive(text,{password}={}){
@@ -143,7 +194,7 @@ async function previewDocumentArchive(text,{password}={}){
  const plan=await transact("readonly",(c,s)=>archiveRead(c,old=>verifyArchive(c,incoming,()=>{const result=mergePracticeArchive(old,incoming,registerId);c.done({old,result})})));
  if(rev!==documentRestoreRevision)throw error("Document preview superseded");const token=crypto.randomUUID();documentRestorePlan={token,...plan};return {token,added:plan.result.added,duplicates:plan.result.duplicates,total:plan.result.value.records.length};
 }
-function restoreDocumentArchive(token,confirmation){if(confirmation!=="practice-document-archive-verified"||!documentRestorePlan||documentRestorePlan.token!==token)throw error("Document archive preview and confirmation required");const {old,result}=documentRestorePlan;documentRestorePlan=null;return transact("readwrite",(c,s)=>{if(s.pending)throw error("Pending cash operation");cashRead(c,book=>{if(book.pending)throw error("Pending cash movement");archiveRead(c,current=>{if(!equal(current,old))throw error("Archive changed after preview; preview again");verifyArchive(c,result.value,()=>{if(result.added)c.s.put(result.value,DOCUMENT_ARCHIVE);c.done({added:result.added,duplicates:result.duplicates,total:result.value.records.length})})})})})}
+function restoreDocumentArchive(token,confirmation){if(confirmation!=="practice-document-archive-verified"||!documentRestorePlan||documentRestorePlan.token!==token)throw error("Document archive preview and confirmation required");const {old,result}=documentRestorePlan;documentRestorePlan=null;return transact("readwrite",(c,s)=>{if(s.pending)throw error("Pending cash operation");cashRead(c,book=>{if(book.pending)throw error("Pending cash movement");archiveRead(c,current=>{if(!equal(current,old))throw error("Archive changed after preview; preview again");verifyArchive(c,result.value,()=>{const done=()=>c.done({added:result.added,duplicates:result.duplicates,total:result.value.records.length});if(result.added)archiveWrite(c,current,result.value,done);else done()})})})})}
 
 function migrateTaxCatalog(expectedRevision,priceBasis,confirmation){if(!experimentalTax)throw error("Expanded tax test journal only");return transact("readwrite",(c,s)=>{if(s.pending)throw error("Pending cash operation");cashRead(c,book=>{if(book.pending)throw error("Cash movement pending");catalogRead(c,v=>{if(v.revision!==expectedRevision)throw error("Catalog changed; reload before saving");const next=promoteTaxCatalog(v,priceBasis,confirmation);activeCapRead(c,s,cap=>{ensureBudget(s,cap,next,book,byteBudget);c.cat.put(next,"master");c.done(next)})})})})}
 function saveIssuerProfile(expectedRevision,profile,confirmation){
@@ -204,7 +255,7 @@ async function previewRollingCombinedPracticeRestore(texts,text,opts={}){
 function restoreRollingCombinedPracticeBackup(token,confirmation){
  if(!experimentalTax||!experimentalRollover||confirmation!=="practice-rolling-combined-restore-verified"||!rollingCombinedPreview||rollingCombinedPreview.token!==token)throw error("Combined rolling preview and confirmation required");
  const {next,archive}=rollingCombinedPreview;rollingCombinedPreview=null;
- return transact("readwrite",(c,s)=>requireEmptyCombinedRolling(c,s,()=>{const result=applyRollingRestore(c,next);if(archive.records.length)c.s.add(archive,DOCUMENT_ARCHIVE);c.done({...result,documents:archive.records.length})}));
+ return transact("readwrite",(c,s)=>requireEmptyCombinedRolling(c,s,()=>{const result=applyRollingRestore(c,next);const done=()=>c.done({...result,documents:archive.records.length});if(archive.records.length)archiveWrite(c,docEmpty(),archive,done);else done()}));
 }
 async function exportFullBackup({password}={}){return encodeFull(await readFull(),password)}
 let fullPreview=null,fullRevision=0;
@@ -229,7 +280,7 @@ async function previewCombinedPracticeRestore(text,{password}={}){
 function restoreCombinedPracticeBackup(token,confirmation){
  if(confirmation!=="practice-combined-restore-verified"||!combinedPreview||combinedPreview.token!==token)throw error("Combined preview and confirmation required");
  const {old,next,merged}=combinedPreview;combinedPreview=null;
- return transact("readwrite",(c,s)=>combinedRead(c,s,current=>{if(!equal(current,old))throw error("Register or documents changed after preview");combinedDocumentCheck(next,merged.value);const plan=applyFullRestore(c,current.full,next);if(merged.added)c.s.put(merged.value,DOCUMENT_ARCHIVE);c.done({plan,added:merged.added,duplicates:merged.duplicates,documents:merged.value.records.length})}));
+ return transact("readwrite",(c,s)=>combinedRead(c,s,current=>{if(!equal(current,old))throw error("Register or documents changed after preview");combinedDocumentCheck(next,merged.value);const plan=applyFullRestore(c,current.full,next);const done=()=>c.done({plan,added:merged.added,duplicates:merged.duplicates,documents:merged.value.records.length});if(merged.added)archiveWrite(c,current.archive,merged.value,done);else done()}));
 }
 function dayEntries(c,date,fn){const rows=[];const req=c.e.index("businessDate").openCursor(IDBKeyRange.only(date));c.request(req,cur=>{if(!cur){fn(rows);return}stored(c,registerId,cur.value,x=>{if(x.event.businessDate!==date)throw error("Business date mismatch");rows.push(x);cur.continue()})})}
 // Fast path for routine screen refresh. Full journal validation remains on backup/close.
