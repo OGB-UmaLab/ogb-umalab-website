@@ -1,4 +1,4 @@
-// Isolated synthetic issuance UI. No real issuance or print action.
+// Isolated synthetic issuance UI. Only explicitly marked practice printing.
 import {openJournal} from "./journal.mjs";
 import {issuerAtDate} from "./core.mjs";
 import {decodeIssuanceBackup,issuanceBackupSummary} from "./issuance-backup.mjs";
@@ -6,7 +6,7 @@ import {BACKUP_LIMITS} from "./backup.mjs";
 import {issuancePrintPaper,layoutVerifiedIssuanceHistory,renderIssuancePrintModel} from "./issuance-print.mjs";
 const $=id=>document.getElementById(id),registerId="eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",name="ogb-pos-development-tax-issuance-ui-v1",marker="ogb-pos-issuance-ui-v1",opts={registerId,name,experimentalTax:true,experimentalPartialReturn:true,experimentalIssuance:true},nf=new Intl.NumberFormat("ja-JP"),yen=n=>nf.format(n)+"円";
 const names={receipt:"通常領収書",standard:"適格請求書",simplified:"適格簡易請求書",return:"適格返還請求書",current:"現行",superseded:"訂正済み",cancelled:"取消済み","not-requested":"未出力",pending:"未確認",unknown:"結果不明",delivered:"確認済み",issue:"発行",correct:"訂正",output:"出力要求",cancel:"取消"};
-let db=null,busy=false,locked=true,restorePlan=null,selectedTx=null,selectedDoc=null,plan=null,page=1,pages=1,txAfter=0,txNext=false;
+let db=null,busy=false,locked=true,restorePlan=null,selectedTx=null,selectedDoc=null,plan=null,page=1,pages=1,txAfter=0,txNext=false,printModel=null;
 const el=(tag,content)=>{const x=document.createElement(tag);if(content!==undefined)x.textContent=content;return x};
 function button(label,fn){const b=el("button",label);b.type="button";b.onclick=task(fn);return b}
 function notice(s){$("issueStatus").textContent=s}
@@ -15,8 +15,10 @@ function sync(){ const blocked=busy||!db||locked;$("issueWorkspace").disabled=bl
  $("issueBackupControls").disabled=busy||!db||locked;$("issueRestoreControls").disabled=busy;
  $("issueBackupVerify").disabled=!db||locked;$("issueRestoreApply").disabled=!restorePlan;
  $("issuePrintPreview").disabled=blocked||!selectedDoc;$("issuePrintClear").disabled=blocked||$("issuePrintPreviewBody").hidden;
+ $("issuePrintExecute").disabled=blocked||!printModel||printModel.status!=="current"||!!selectedDoc?.chain.find(r=>r.document.documentId===printModel?.documentId)?.outputs.some(o=>o.resolution===null);
  $("issueRecoveryNotice").textContent=locked?"台帳は未作成、または復旧が必要です。保存ファイルを確認して復元してください。":"現在の台帳に対する完全一致確認が可能です。復元は空の初期台帳に限ります。";$("issueTxPrev").disabled=blocked||txAfter===0;$("issueTxNext").disabled=blocked||!txNext;$("issuePrev").disabled=blocked||page<=1;$("issueNext").disabled=blocked||page>=pages;$("issueCommit").disabled=blocked||!plan;$("issueActionPreview").disabled=blocked||!selectedDoc||selectedDoc.selected.status!=="current";$("issueRefund").disabled=blocked||selectedTx?.event.kind!=="sale"}
-function clearPrint(){const box=$("issuePrintPreviewBody");box.hidden=true;box.replaceChildren();$("issuePrintStatus").textContent=""}
+function clearPrintSheet(){document.body.classList.remove("issue-print-authorized");$("issuePrintSheet").replaceChildren()}
+function clearPrint(){printModel=null;clearPrintSheet();const box=$("issuePrintPreviewBody");box.hidden=true;box.replaceChildren();$("issuePrintStatus").textContent=""}
 function discard(){plan=null;$("issueReview").hidden=true;$("issueReviewBody").replaceChildren();clearPrint();sync()}
 function task(fn){return async()=>{if(busy)return;busy=true;sync();try{await fn()}catch(e){discard();notice("処理を中止しました："+e.message)}finally{busy=false;sync()}}}
 const day=()=>new Intl.DateTimeFormat("sv-SE",{timeZone:"Asia/Tokyo",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
@@ -104,8 +106,33 @@ $("issuePrintPreview").onclick=task(async()=>{
  if(!/^\d+$/.test(raw))throw Error("印字幅は整数で指定してください");
  const history=await db.getIssuanceDocumentHistory(id),model=layoutVerifiedIssuanceHistory(history,id,{paper,contentWidth:Number(raw)});
  if(locked||!db)throw Error("台帳の状態が変わりました");
- const box=$("issuePrintPreviewBody");renderIssuancePrintModel(box,model);box.hidden=false;
+ selectedDoc=history;const box=$("issuePrintPreviewBody");renderIssuancePrintModel(box,model);printModel=model;box.hidden=false;
  $("issuePrintStatus").textContent="練習用プレビュー："+model.layout.contentWidth+"mm ／ "+model.statusLabel+"。印刷・交付は行っていません。";
+});
+// Printing records an output request before opening the browser dialog.
+// Cancellation, afterprint and successful return from print never imply delivery.
+window.addEventListener("afterprint",clearPrintSheet);
+$("issuePrintExecute").onclick=task(async()=>{
+ if(!db||locked||!printModel||printModel.status!=="current")throw Error("現行帳票のプレビューを確認してください");
+ const model=structuredClone(printModel),active=db,id=model.documentId;
+ if(!confirm("練習用・発行不可の帳票を印刷しますか？ 出力要求を先に保存し、交付は別に確認します。"))return;
+ const history=await active.getIssuanceDocumentHistory(id),latest=layoutVerifiedIssuanceHistory(history,id,{paper:model.layout.paper,contentWidth:model.layout.contentWidth});
+ if(JSON.stringify(latest)!==JSON.stringify(model)||latest.status!=="current")throw Error("帳票の状態が変更されました。再プレビューしてください");
+ const command=req("output",{documentId:id,medium:"paper-simulation"}),p=await active.previewIssuanceCommand(command);
+ if(locked||db!==active)throw Error("台帳の状態が変わりました");
+ const result=await active.commitIssuanceCommand(p.token,"issuance-simulation-commit-verified");
+ if(result.event.command.requestId!==command.requestId||result.duplicate)throw Error("新規出力要求の保存を確認できません");
+ // If anything fails from this point, the pending request remains durable.
+ discard();await refresh();
+ if(locked||db!==active)throw Error("出力要求は保存済みです。印刷せず交付結果を確認してください");
+ const current=await active.getIssuanceDocumentHistory(id),row=current.chain.find(r=>r.document.documentId===id);
+ if(row?.status!=="current"||!row.outputs.some(o=>o.requestId===command.requestId&&o.resolution===null))throw Error("出力要求の状態が変わりました");
+ const verified=layoutVerifiedIssuanceHistory(current,id,{paper:model.layout.paper,contentWidth:model.layout.contentWidth});
+ if(JSON.stringify(verified)!==JSON.stringify(model)||locked||db!==active)throw Error("帳票の状態が変わりました");
+ renderIssuancePrintModel($("issuePrintSheet"),verified);document.body.classList.add("issue-print-authorized");
+ try{window.print()}finally{clearPrintSheet()}
+ $("issuePrintStatus").textContent="出力要求を保存しました。印刷結果は自動判定しません。交付確認または結果不明を記録してください。";
+ notice("練習印刷の操作を終了しました。交付結果は未確認です。");
 });
 // Restore plan is UI-local; input changes discard it. The backend also
 // revalidates the complete payload and pristine target in its write transaction.
