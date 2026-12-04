@@ -10,14 +10,29 @@ export function issuancePrintPaper(paper,width){
  return {paper,paperWidth:p.paperWidth,contentWidth}
 }
 export function makeIssuancePrintModel(ledger,resolve,documentId,{paper="80",contentWidth}={}){
- const layout=issuancePrintPaper(paper,contentWidth),history=readIssuanceDocumentHistory(ledger,resolve,documentId),row=history.chain.find(x=>x.document.documentId===documentId),d=row.document,draft=d.draft,refund=d.mode==="return";
+ return layoutVerifiedIssuanceHistory(readIssuanceDocumentHistory(ledger,resolve,documentId),documentId,{paper,contentWidth})
+}
+// The caller must obtain history directly from the verified journal read API.
+// This function is a presentation adapter, not a validator of arbitrary imports.
+export function layoutVerifiedIssuanceHistory(history,documentId,{paper="80",contentWidth}={}){
+ const layout=issuancePrintPaper(paper,contentWidth);
+ if(history?.environment!=="issuance-simulation"||history.notice!==NOTICE||history.selected?.documentId!==documentId)throw Error("Verified issuance history required");
+ const row=history.chain.find(x=>x.document.documentId===documentId),d=row?.document;
+ if(!d||d.environment!=="issuance-simulation"||d.notice!==NOTICE||!Object.hasOwn(labels,d.mode)||!Object.hasOwn(statusLabels,row.status))throw Error("Invalid practice document context");
+ const draft=d.draft,refund=d.mode==="return";
  // Preserve immutable historical amounts. The renderer does not recompute tax.
  const groups=(refund?draft.groups:[...draft.taxable,...draft.nonTaxable]).map(g=>({category:g.taxCategory,label:taxLabels[g.taxCategory],rate:g.rate,gross:g.gross,tax:refund?g.documentTax:g.tax,...(refund?{internalTax:g.internalTax,difference:g.difference}:{})}));
  return {environment:"issuance-simulation",notice:NOTICE,layout,title:labels[d.mode],status:row.status,statusLabel:statusLabels[row.status],number:d.documentNumber,documentId:d.documentId,transactionId:d.transactionId,transactionSequence:d.sequence,transactionDate:d.businessDate,issueDate:d.issueDate,issuerName:draft.issuerName,registrationNumber:draft.registrationNumber,recipient:d.recipient||"無記名",revisionOf:d.revisionOf,originalId:refund?draft.originalId:null,originalDate:refund?draft.originalDate:null,lines:draft.lines.map(l=>({name:l.name,sku:l.sku,quantity:l.quantity,category:l.taxCategory,label:taxLabels[l.taxCategory],reduced:l.reduced,gross:l.gross})),groups,total:refund?draft.refund:draft.total,tax:refund?draft.documentTax:draft.tax,amountLabel:refund?"返還額":"税込合計",payment:refund?null:{...draft.payment},roundingReview:refund?{required:draft.requiresRoundingReview,internalTax:draft.internalTax,documentTax:draft.documentTax,confirmation:draft.roundingConfirmation}:null}
 }
 const yen=n=>new Intl.NumberFormat("ja-JP").format(n)+"円";
 export function renderIssuancePrint(container,ledger,resolve,documentId,options={}){
- const m=makeIssuancePrintModel(ledger,resolve,documentId,options),doc=container.ownerDocument;
+ return renderIssuancePrintModel(container,makeIssuancePrintModel(ledger,resolve,documentId,options))
+}
+export function renderIssuancePrintModel(container,m){
+ if(m?.environment!=="issuance-simulation"||m.notice!==NOTICE)throw Error("Practice print model required");
+ const layout=issuancePrintPaper(m.layout.paper,m.layout.contentWidth);
+ if(layout.paperWidth!==m.layout.paperWidth)throw Error("Invalid paper width");
+ const doc=container.ownerDocument;
  const el=(tag,text,cls)=>{const x=doc.createElement(tag);if(text!==undefined)x.textContent=text;if(cls)x.className=cls;return x};
  const article=el("article",undefined,"issuance-print-paper");article.dataset.paper=m.layout.paper;
  article.dataset.width=String(m.layout.contentWidth);
