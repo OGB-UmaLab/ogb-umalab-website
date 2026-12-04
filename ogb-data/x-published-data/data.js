@@ -1,4 +1,13 @@
 window.ogbXPublishedData = [
+  { date: "2026-11-29", races: "京阪杯", url: "https://note.com/gichu_omoto/n/n0cf9e3292658" },
+  { date: "2026-11-29", races: "ジャパンカップ", url: "https://note.com/gichu_omoto/n/n147ce3dfa20b" },
+  { date: "2026-11-28", races: "京都2歳ステークス", url: "https://note.com/gichu_omoto/n/nd7350bf1acf2" },
+  { date: "2026-11-23", races: "東京スポーツ杯2歳ステークス", url: "https://note.com/gichu_omoto/n/n7da6d345409a" },
+  { date: "2026-11-22", races: "マイルチャンピオンシップ", url: "https://note.com/gichu_omoto/n/n98691a749e15" },
+  { date: "2026-11-21", races: "福島記念", url: "https://note.com/gichu_omoto/n/n731db2facf44" },
+  { date: "2026-11-15", races: "エリザベス女王杯", url: "https://note.com/gichu_omoto/n/nd8bec38db1b9" },
+  { date: "2026-11-14", races: "デイリー杯2歳ステークス", url: "https://note.com/gichu_omoto/n/n9cc5b6eb934b" },
+  { date: "2026-11-14", races: "武蔵野ステークス", url: "https://note.com/gichu_omoto/n/nfd7b2f2d5a9f" },
   { date: "2026-11-08", races: "アルゼンチン共和国杯", url: "https://note.com/gichu_omoto/n/n243703e58b06" },
   { date: "2026-11-08", races: "みやこステークス", url: "https://note.com/gichu_omoto/n/n3a4213f6b41b" },
   { date: "2026-11-07", races: "京王杯2歳ステークス", url: "https://note.com/gichu_omoto/n/n20c33e640015" },
