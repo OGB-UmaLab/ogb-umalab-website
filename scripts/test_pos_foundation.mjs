@@ -159,3 +159,37 @@ await assert.rejects(()=>encodePracticeArchiveVolumes([copy,copy],copy.registerI
 const badVolume=JSON.parse(volumeTexts[2]);badVolume.payload.archive.records[0].document.total++;await assert.rejects(()=>decodePracticeArchiveVolumes([volumeTexts[0],volumeTexts[1],JSON.stringify(badVolume)],copy.registerId));
 const emptyVolume=await encodePracticeArchiveVolumes([],copy.registerId);assert.equal((await decodePracticeArchiveVolumes(emptyVolume.files.map(f=>f.text),copy.registerId)).count,0);
 console.log("PASS 10001 practice document multi-volume transport, order, global duplicate, missing, mixed, corrupted and empty sets");
+
+import {emptyIssuanceSimulation,validateIssuanceSimulation,previewIssuanceSimulation,applyIssuanceSimulation,readIssuanceSimulation} from '../pos-dev/issuance-simulation.mjs';
+{
+ const at="2026-12-03T01:00:00.000Z",evidence={environment:"issuance-simulation",status:"registered",registrationNumber:invoiceIssuer.registrationNumber,validFrom:"2026-01-01",validThrough:null,checkedAt:at,reference:"synthetic fixture only"};
+ const resolve=(transactionId)=>transactionId===taxSale.id?{entry:docEntry,issuerHistory:ih,registrationEvidence:evidence}:null;
+ const empty=emptyIssuanceSimulation(registerId),issue={requestId:crypto.randomUUID(),type:"issue",at,transactionId:taxSale.id,mode:"standard",recipient:"購入者A"},confirm="issuance-simulation-verified";
+ const preview=previewIssuanceSimulation(empty,issue,resolve);assert.equal(empty.events.length,0);assert.equal(preview.event.document.number,1);
+ assert.throws(()=>applyIssuanceSimulation(empty,issue,"wrong",resolve));
+ assert.throws(()=>previewIssuanceSimulation(empty,issue,()=>({...resolve(taxSale.id),registrationEvidence:null})));
+ assert.throws(()=>previewIssuanceSimulation(empty,issue,()=>({...resolve(taxSale.id),registrationEvidence:{...evidence,status:"unknown"}})));
+ assert.throws(()=>previewIssuanceSimulation(empty,issue,()=>({...resolve(taxSale.id),registrationEvidence:{...evidence,validThrough:"2026-12-02"}})));
+ assert.throws(()=>previewIssuanceSimulation(empty,{...issue,mode:"standard",recipient:""},resolve));
+ const receipt=previewIssuanceSimulation(empty,{...issue,mode:"receipt",recipient:""},()=>({...resolve(taxSale.id),registrationEvidence:null}));assert.equal(receipt.event.document.registrationEvidence,null);assert.equal(receipt.event.document.draft.registrationNumber,"");
+ const committed=applyIssuanceSimulation(empty,issue,confirm,resolve);let ledger=committed.ledger;
+ assert.deepEqual(committed.event,preview.event);assert.equal(ledger.nextNumber,2);assert.equal(committed.event.document.draft.total,taxSale.cart.total);
+ assert.equal(applyIssuanceSimulation(ledger,issue,confirm,resolve).duplicate,true);assert.throws(()=>applyIssuanceSimulation(ledger,{...issue,recipient:"B"},confirm,resolve));assert.throws(()=>applyIssuanceSimulation(ledger,{...issue,requestId:crypto.randomUUID()},confirm,resolve));
+ const output={requestId:crypto.randomUUID(),type:"output",at,documentId:issue.requestId,medium:"paper-simulation"};
+ const apply=c=>{ledger=applyIssuanceSimulation(ledger,c,confirm,resolve).ledger};
+ apply(output);assert.equal(readIssuanceSimulation(ledger,resolve).documents[0].outputs[0].resolution,null);
+ assert.throws(()=>apply({...output,requestId:crypto.randomUUID()}));
+ assert.throws(()=>apply({requestId:crypto.randomUUID(),type:"cancel",at,documentId:issue.requestId,reason:"test"}));
+ apply({requestId:crypto.randomUUID(),type:"unknown",at,documentId:issue.requestId,outputRequestId:output.requestId,confirmation:"simulated-delivery-unknown"});
+ const second={...output,requestId:crypto.randomUUID()};apply(second);
+ assert.throws(()=>apply({requestId:crypto.randomUUID(),type:"delivered",at,documentId:issue.requestId,outputRequestId:second.requestId,confirmation:"wrong"}));
+ apply({requestId:crypto.randomUUID(),type:"delivered",at,documentId:issue.requestId,outputRequestId:second.requestId,confirmation:"simulated-delivery-confirmed"});
+ const correction={requestId:crypto.randomUUID(),type:"correct",at,documentId:issue.requestId,recipient:"購入者B",reason:"宛名訂正"};apply(correction);
+ const current=readIssuanceSimulation(ledger,resolve);assert.deepEqual(current.documents.map(x=>[x.status,x.document.number,x.document.recipient]),[["superseded",1,"購入者A"],["current",2,"購入者B"]]);assert.equal(current.documents[1].document.revisionOf,issue.requestId);assert.equal(current.documents[0].document.draft.total,current.documents[1].document.draft.total);
+ assert.throws(()=>apply({...output,requestId:crypto.randomUUID()}));
+ apply({requestId:crypto.randomUUID(),type:"cancel",at,documentId:correction.requestId,reason:"試験取消"});assert.equal(readIssuanceSimulation(ledger,resolve).documents[1].status,"cancelled");assert.equal(ledger.nextNumber,3);
+ assert.throws(()=>apply({...issue,requestId:crypto.randomUUID()}));assert.deepEqual(validateIssuanceSimulation(JSON.parse(JSON.stringify(ledger)),resolve),ledger);
+ const forged=JSON.parse(JSON.stringify(ledger));forged.events[0].document.draft.total++;assert.throws(()=>validateIssuanceSimulation(forged,resolve));assert.throws(()=>validateIssuanceSimulation({...ledger,nextNumber:2},resolve));assert.throws(()=>validateIssuanceSimulation({...ledger,environment:"production"},resolve));
+ assert.throws(()=>previewIssuanceSimulation(empty,{...issue,mode:"return-review"},resolve));
+ console.log("PASS isolated issuance simulation: explicit commit, registration gate, immutable number and snapshot, idempotence, output resolution, correction and cancellation, replay and tamper rejection");
+}
