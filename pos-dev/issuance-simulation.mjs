@@ -1,6 +1,7 @@
 // Isolated lifecycle model. Used only by the dedicated issuance test journal.
 // All candidates, numbers and events in this module are invalid for real issuance.
 import {makeHistoricalInvoicePracticeDraft,issuerAtDate} from "./core.mjs";
+import {makeReturnIssuanceCandidate} from "./return-issuance-simulation.mjs";
 const NOTICE="練習用・発行不可",ENV="issuance-simulation",MAX_EVENTS=2000,MAX_BYTES=16*1024*1024,MAX_DOCUMENT_BYTES=512*1024;
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b),size=v=>new TextEncoder().encode(JSON.stringify(v)).length;
@@ -21,7 +22,11 @@ function registrationAt(proof,profile,businessDate,at){
 // Resolver must provide a fixed, independently validated committed sale and historical
 // issuer context. This model cannot itself prove that an event is committed in IndexedDB.
 function makeCandidate(command,registerId,resolve){
- const {entry,issuerHistory,registrationEvidence}=resolve(command.transactionId,command.at)??{};
+ const context=resolve(command.transactionId,command.at)??{}, {entry,issuerHistory,registrationEvidence}=context;
+ if(command.mode==="return"){
+  if(entry?.event?.registerId!==registerId||entry.event.id!==command.transactionId)throw Error("Committed return context required");
+  return makeReturnIssuanceCandidate({at:command.at,recipient:command.recipient,roundingConfirmation:command.roundingConfirmation},context)
+ }
  if(entry?.event?.kind!=="sale"||entry.event.id!==command.transactionId||entry.event.registerId!==registerId||!Number.isSafeInteger(entry.sequence)||entry.sequence<1||command.at<entry.event.createdAt)throw Error("Committed sale context required");
  const profile=issuerAtDate(issuerHistory,entry.event.businessDate);
  const draft=makeHistoricalInvoicePracticeDraft(entry.event,issuerHistory,{mode:command.mode,recipient:command.recipient});
@@ -32,7 +37,12 @@ function makeCandidate(command,registerId,resolve){
 }
 function cleanCommand(v){
  const type=v?.type,common=["requestId","type","at"];let out;
- if(type==="issue"){exact(v,[...common,"transactionId","mode","recipient"]);out={requestId:id(v.requestId),type,at:time(v.at),transactionId:id(v.transactionId),mode:v.mode,recipient:text(v.recipient,200)};if(!["receipt","standard","simplified"].includes(out.mode))throw Error("Unsupported issuance mode")}
+ if(type==="issue"){
+  exact(v,[...common,"transactionId","mode","recipient",...(v.mode==="return"?["roundingConfirmation"]:[])]);
+  out={requestId:id(v.requestId),type,at:time(v.at),transactionId:id(v.transactionId),mode:v.mode,recipient:text(v.recipient,200)};
+  if(!["receipt","standard","simplified","return"].includes(out.mode))throw Error("Unsupported issuance mode");
+  if(v.mode==="return"){if(![null,"simulated-return-rounding-reviewed"].includes(v.roundingConfirmation))throw Error("Invalid rounding confirmation");out.roundingConfirmation=v.roundingConfirmation}
+ }
  else if(type==="correct"){exact(v,[...common,"documentId","recipient","reason"]);out={requestId:id(v.requestId),type,at:time(v.at),documentId:id(v.documentId),recipient:text(v.recipient,200),reason:text(v.reason,200,true)}}
  else if(type==="output"){exact(v,[...common,"documentId","medium"]);if(v.medium!=="paper-simulation")throw Error("Only simulated paper output supported");out={requestId:id(v.requestId),type,at:time(v.at),documentId:id(v.documentId),medium:v.medium}}
  else if(type==="delivered"||type==="unknown"){exact(v,[...common,"documentId","outputRequestId","confirmation"]);if(v.confirmation!==(type==="delivered"?"simulated-delivery-confirmed":"simulated-delivery-unknown"))throw Error("Explicit simulated delivery confirmation required");out={requestId:id(v.requestId),type,at:time(v.at),documentId:id(v.documentId),outputRequestId:id(v.outputRequestId),confirmation:v.confirmation}}
@@ -65,7 +75,7 @@ function execute(state,command,resolve){
   const row=requireCurrent(state,c.documentId),old=row.document;
   if(c.recipient===old.recipient)throw Error("Correction must change recipient");
   if(Array.from(state.outputs.values()).some(o=>o.documentId===c.documentId&&!o.resolution))throw Error("Resolve pending output before correction");
-  const candidate=makeCandidate({...c,transactionId:old.transactionId,mode:old.mode},state.registerId,resolve);
+  const candidate=makeCandidate({...c,transactionId:old.transactionId,mode:old.mode,...(old.mode==="return"?{roundingConfirmation:old.draft.roundingConfirmation}:{})},state.registerId,resolve);
   // Corrections must retain the original financial and issuer snapshot. A change
   // of issuer or any original transaction amount requires a separate reviewed flow.
   const {recipient:oldRecipient,...oldDraft}=old.draft,{recipient:newRecipient,...newDraft}=candidate.draft;

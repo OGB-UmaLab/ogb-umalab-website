@@ -215,3 +215,23 @@ import {makeReturnIssuanceCandidate,validateReturnIssuanceCandidate} from '../po
  const legacy=makeReturnIssuanceCandidate({...cmd,roundingConfirmation:null},legacyCtx);assert.equal(legacy.draft.refund,516);assert.equal(legacy.draft.lines.length,2);assert.equal(legacy.draft.lines.filter(l=>l.reduced).length,1);
  console.log("PASS return issuance candidate: committed context, prior returns, legacy reversal, explicit rounding review, registration gate and immutable amounts");
 }
+
+{
+ const at="2026-12-03T01:00:00.000Z",registrationEvidence={environment:"issuance-simulation",status:"registered",registrationNumber:invoiceIssuer.registrationNumber,validFrom:"2026-01-01",validThrough:null,checkedAt:at,reference:"synthetic fixture only"};
+ const resolve=transactionId=>transactionId===roundingReturn.id?{entry:retEntry,originalEntry:{sequence:1,event:roundingSale},priorReturnEntries:[],issuerHistory:ih,registrationEvidence}:transactionId===lastReturn.id?{entry:{sequence:3,event:lastReturn},originalEntry:{sequence:1,event:roundingSale},priorReturnEntries:[retEntry],issuerHistory:ih,registrationEvidence}:null;
+ const confirm="issuance-simulation-verified",empty=emptyIssuanceSimulation(registerId),command={requestId:crypto.randomUUID(),type:"issue",at,transactionId:roundingReturn.id,mode:"return",recipient:"返品購入者",roundingConfirmation:"simulated-return-rounding-reviewed"};
+ assert.throws(()=>previewIssuanceSimulation(empty,{...command,roundingConfirmation:null},resolve));
+ let ledger=applyIssuanceSimulation(empty,command,confirm,resolve).ledger;
+ assert.equal(ledger.events[0].document.draft.refund,7);assert.equal(ledger.events[0].document.number,1);
+ assert.throws(()=>applyIssuanceSimulation(ledger,{...command,requestId:crypto.randomUUID()},confirm,resolve));
+ const second={...command,requestId:crypto.randomUUID(),transactionId:lastReturn.id,roundingConfirmation:null};
+ ledger=applyIssuanceSimulation(ledger,second,confirm,resolve).ledger;
+ const correction={requestId:crypto.randomUUID(),type:"correct",at,documentId:command.requestId,recipient:"訂正購入者",reason:"宛名訂正"};
+ ledger=applyIssuanceSimulation(ledger,correction,confirm,resolve).ledger;
+ const view=readIssuanceSimulation(ledger,resolve);
+ assert.deepEqual(view.documents.map(x=>[x.status,x.document.number]),[["superseded",1],["current",2],["current",3]]);
+ assert.equal(view.documents[2].document.draft.roundingConfirmation,command.roundingConfirmation);
+ assert.equal(view.documents[2].document.draft.refund,7);assert.equal(view.documents[2].document.draft.documentTax,0);
+ assert.deepEqual(validateIssuanceSimulation(JSON.parse(JSON.stringify(ledger)),resolve),ledger);
+ console.log("PASS return issuance lifecycle: separate return IDs, duplicate prevention, confirmed rounding, correction and replay");
+}

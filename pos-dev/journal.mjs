@@ -341,7 +341,7 @@ function issuanceRead(c,s,command,evidence,fn){
  c.request(c.s.get(ISSUANCE_STATE),raw=>{
   const ledger=raw??emptyIssuanceSimulation(registerId);
   if(ledger.registerId!==registerId||!Array.isArray(ledger.events)||ledger.events.length>2000||bytes(ledger)>16*1024*1024)throw error("Invalid issuance ledger storage");
-  const ids=new Set(),proofs=new Map(),entries=new Map(),key=(transactionId,at)=>transactionId+"|"+at;
+  const ids=new Set(),proofs=new Map(),contexts=new Map(),key=(transactionId,at)=>transactionId+"|"+at;
   for(const ev of ledger.events)if(ev?.document){
    const doc=ev.document,transactionId=id(doc.transactionId),k=key(transactionId,doc.createdAt);
    if(proofs.has(k)&&!equal(proofs.get(k),doc.registrationEvidence))throw error("Inconsistent historical simulated evidence");
@@ -358,15 +358,23 @@ function issuanceRead(c,s,command,evidence,fn){
   const queue=[...ids],next=()=>{
    if(!queue.length){
     catalogRead(c,cat=>{
-     const resolve=(transactionId,at)=>({entry:entries.get(transactionId),issuerHistory:cat.issuerHistory??[],registrationEvidence:proofs.get(key(transactionId,at))??null});
+     const resolve=(transactionId,at)=>({...contexts.get(transactionId),issuerHistory:cat.issuerHistory??[],registrationEvidence:proofs.get(key(transactionId,at))??null});
      fn(validateIssuanceSimulation(ledger,resolve),resolve)
     });return
    }
    const transactionId=queue.shift();c.request(c.e.get(transactionId),row=>{
-    if(!row)throw error("Original committed sale missing");
+    if(!row)throw error("Original committed transaction missing");
     stored(c,registerId,row,entry=>{
-     if(entry.event.id!==transactionId||entry.event.kind!=="sale"||entry.sequence>=s.nextSequence)throw error("Invalid committed sale for issuance");
-     entries.set(transactionId,entry);next()
+     if(entry.event.id!==transactionId||entry.sequence>=s.nextSequence)throw error("Invalid committed transaction for issuance");
+     if(entry.event.kind==="sale"){contexts.set(transactionId,{entry});next();return}
+     returnHistory(c,registerId,entry.event.originalId,(sale,rows)=>{
+      c.request(c.e.get(sale.id),originalRow=>{
+       const originalEntry=envelope(originalRow,registerId);
+       if(originalEntry.sequence>=entry.sequence||!rows.some(r=>r.sequence===entry.sequence&&equal(r.event,entry.event)))throw error("Return issuance history mismatch");
+       const priorReturnEntries=rows.filter(r=>r.sequence<entry.sequence);
+       contexts.set(transactionId,{entry,originalEntry:{sequence:originalEntry.sequence,event:sale},priorReturnEntries});next()
+      })
+     })
     })
    })
   };next()
@@ -910,6 +918,6 @@ function prepareCashMovement(input){return mutateCash((b,entries,head,roll)=>{if
 function confirmCashMovement(key,confirmation){return mutateCash(b=>finishMovement(b,key,confirmation))}
 function closeDay(date,actual,expected,confirmation){if(confirmation!=="closing-cash-verified")throw error("Explicit closing confirmation required");return mutateCash((b,entries)=>{const d=b.days.at(-1);if(!d||d.date!==date||!equal(dailyTotals(date,d.opening,d.movements,entries),expected))throw error("Cash totals changed; recount and refresh");return closeCashDay(b,date,actual,new Date().toISOString(),entries)})}
 // Exclude legacy backup/restore and rollover APIs until they include issuance records.
-if(experimentalIssuance)return Object.freeze({registerId,readCatalog,migrateTaxCatalog,saveIssuerProfile,prepareTaxSale,prepareSale,confirmCash,abandon,recover,getEntry,readCash,openDay,closeDay,readIssuanceLedger,previewIssuanceCommand,commitIssuanceCommand,close:()=>{issuancePreview=null;issuanceRevision++;db.close()}});
+if(experimentalIssuance)return Object.freeze({registerId,readCatalog,migrateTaxCatalog,saveIssuerProfile,prepareTaxSale,prepareSale,prepareReversal,preparePartialReversal,confirmCash,abandon,recover,getEntry,readCash,openDay,closeDay,readIssuanceLedger,previewIssuanceCommand,commitIssuanceCommand,close:()=>{issuancePreview=null;issuanceRevision++;db.close()}});
 return Object.freeze({readReportingSnapshot,sealCurrentPeriod,exportRollingBackup,previewRollingRestore,restoreRollingBackup,activateNextPeriod,readActiveSnapshot,readRolloverArchive,readPeriodHead,previewPeriodBoundary,recordPeriodBoundary,readCapacity,auditJournal,readCash,openDay,prepareCashMovement,confirmCashMovement,closeDay,registerId,prepareSale,prepareTaxSale,prepareReversal,preparePartialReversal,confirmCash,abandon,recover,getEntry,listEntries,searchEntries,getTransactionDetail,readSnapshot,exportBackup,previewRestore,restoreBackup,readCatalog,saveCatalog,migrateTaxCatalog,saveIssuerProfile,readDocumentArchive,searchDocumentArchive,getDocumentRecord,saveDocumentRecord,exportDocumentArchive,exportDocumentArchiveParts,exportDocumentArchiveVolumes,verifyDocumentArchiveVolumes,previewDocumentArchiveVolumes,listDocumentPeriods,listDocumentPeriodStorage,previewDocumentPeriodStorageMigration,migrateDocumentPeriodStorage,exportDocumentPeriod,verifyDocumentPeriod,exportDocumentPeriodVolumes,verifyDocumentPeriodVolumes,listDocumentPeriodReceipts,previewDocumentPeriodReceipt,previewDocumentPeriodVolumeReceipt,recordDocumentPeriodReceipt,relocateDocumentPeriod,readDocumentStorageLayout,readDocumentCapacitySummary,previewDocumentArchive,previewDocumentArchiveParts,restoreDocumentArchive,exportCombinedPracticeBackup,previewCombinedPracticeRestore,restoreCombinedPracticeBackup,exportRollingCombinedPracticeBackup,verifyRollingCombinedPracticeBackup,previewRollingCombinedPracticeRestore,restoreRollingCombinedPracticeBackup,exportRollingSeparatedPracticeBackup,verifyRollingSeparatedPracticeBackup,previewRollingSeparatedPracticeRestore,restoreRollingSeparatedPracticeBackup,readFull,exportFullBackup,previewFullRestore,restoreFullBackup,close:()=>{restorePreview=null;previewRevision++;fullPreview=null;fullRevision++;periodPreview=null;periodRevision++;rollingPreview=null;rollingRevision++;documentRestorePlan=null;documentRestoreRevision++;documentPeriodReceiptPlan=null;documentPeriodReceiptRevision++;combinedPreview=null;combinedRevision++;rollingCombinedPreview=null;rollingCombinedRevision++;separatedPreview=null;separatedRevision++;periodStoragePlan=null;periodStorageRevision++;db.close()}})
 }
