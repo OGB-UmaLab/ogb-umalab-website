@@ -31,6 +31,7 @@ jobs:
       - run: node --check pos-dev/core.mjs
       - run: node scripts/test_pos_foundation.mjs
       - run: node --check pos-dev/journal.mjs
+      - run: node --check pos-dev/issuance-simulation.mjs
       - run: node --check pos-dev/backup.mjs
       - run: node --check pos-dev/backup-crypto.mjs
       - run: node --check pos-dev/catalog.mjs

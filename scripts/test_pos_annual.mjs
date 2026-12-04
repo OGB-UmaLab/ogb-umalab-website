@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {chromium,webkit} from "playwright";
 import http from "node:http";
 import fs from "node:fs/promises";
-const assets=new Set(["core.mjs","journal.mjs","catalog.mjs","backup.mjs","backup-crypto.mjs","full-backup.mjs","cashbook.mjs","transfer.mjs"]);
+const assets=new Set(["core.mjs","journal.mjs","issuance-simulation.mjs","catalog.mjs","backup.mjs","backup-crypto.mjs","full-backup.mjs","cashbook.mjs","transfer.mjs"]);
 const server=http.createServer(async(req,res)=>{try{const u=new URL(req.url,"http://localhost");if(u.pathname==="/"){res.writeHead(200,{"Content-Type":"text/html"});res.end("<!doctype html><title>POS load test</title>");return}const file=u.pathname.split("/").at(-1);if(!assets.has(file)||u.pathname!=="/pos-dev/"+file){res.writeHead(404);res.end();return}res.writeHead(200,{"Content-Type":"text/javascript"});res.end(await fs.readFile("pos-dev/"+file))}catch{res.writeHead(500);res.end()}});
 await new Promise(r=>server.listen(0,"127.0.0.1",r));const origin="http://127.0.0.1:"+server.address().port;
 try{for(const [name,engine] of [["Chromium",chromium],["WebKit",webkit]]){const browser=await engine.launch();try{const c=await browser.newContext(),p=await c.newPage();await p.goto(origin);
