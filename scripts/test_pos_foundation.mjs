@@ -263,3 +263,33 @@ import {emptyCashBook} from '../pos-dev/cashbook.mjs';
  const removed={...full,journal:{...full.journal,entries:[originalEntry],nextSequence:2}};await assert.rejects(()=>encodeIssuanceBackup(removed,ledger,registerId));await assert.rejects(()=>encodeIssuanceBackup(full,{...ledger,nextNumber:1},registerId));
  console.log("PASS issuance backup codec: sale/return/correction/output round-trip, password, foreign register, legacy format, checksum and semantic tamper rejection");
 }
+
+import {searchIssuanceSimulation,readIssuanceDocumentHistory} from '../pos-dev/issuance-search.mjs';
+{
+ const at="2026-12-03T01:00:00.000Z",later="2026-12-04T01:00:00.000Z",registrationEvidence={environment:"issuance-simulation",status:"registered",registrationNumber:invoiceIssuer.registrationNumber,validFrom:"2026-01-01",validThrough:null,checkedAt:at,reference:"synthetic fixture only"};
+ const originalEntry={sequence:1,event:roundingSale},resolve=transactionId=>transactionId===roundingSale.id?{entry:originalEntry,issuerHistory:ih,registrationEvidence}:transactionId===roundingReturn.id?{entry:retEntry,originalEntry,priorReturnEntries:[],issuerHistory:ih,registrationEvidence}:transactionId===lastReturn.id?{entry:{sequence:3,event:lastReturn},originalEntry,priorReturnEntries:[retEntry],issuerHistory:ih,registrationEvidence}:null;
+ const confirm="issuance-simulation-verified",saleCommand={requestId:crypto.randomUUID(),type:"issue",at,transactionId:roundingSale.id,mode:"standard",recipient:"購入者Ａ"},returnCommand={requestId:crypto.randomUUID(),type:"issue",at,transactionId:roundingReturn.id,mode:"return",recipient:"購入者Ａ",roundingConfirmation:"simulated-return-rounding-reviewed"};
+ let ledger=applyIssuanceSimulation(emptyIssuanceSimulation(registerId),saleCommand,confirm,resolve).ledger;
+ const apply=command=>{ledger=applyIssuanceSimulation(ledger,command,confirm,resolve).ledger};
+ apply(returnCommand);
+ const output={requestId:crypto.randomUUID(),type:"output",at,documentId:saleCommand.requestId,medium:"paper-simulation"};apply(output);
+ apply({requestId:crypto.randomUUID(),type:"delivered",at,documentId:saleCommand.requestId,outputRequestId:output.requestId,confirmation:"simulated-delivery-confirmed"});
+ const correction={requestId:crypto.randomUUID(),type:"correct",at:later,documentId:saleCommand.requestId,recipient:"購入者B",reason:"宛名訂正"};apply(correction);
+ const pending={requestId:crypto.randomUUID(),type:"output",at:later,documentId:correction.requestId,medium:"paper-simulation"};apply(pending);
+ const cancelled={...returnCommand,at:later,requestId:crypto.randomUUID(),transactionId:lastReturn.id,roundingConfirmation:null};apply(cancelled);
+ apply({requestId:crypto.randomUUID(),type:"cancel",at:later,documentId:cancelled.requestId,reason:"試験取消"});
+ const old=JSON.stringify(ledger),search=f=>searchIssuanceSimulation(ledger,resolve,f);
+ const all=search({});assert.equal(all.total,4);assert.deepEqual(all.rows.map(r=>r.number),[4,3,2,1]);
+ assert.deepEqual(search({recipient:"購入者a",status:"current",mode:"return",minAmount:7,maxAmount:7,issueFrom:"2026-12-03",issueTo:"2026-12-03"}).rows.map(r=>r.documentId),[returnCommand.requestId]);
+ assert.deepEqual(search({transactionFrom:roundingSale.businessDate,transactionTo:roundingSale.businessDate,issueFrom:"2026-12-04"}).rows.map(r=>r.documentId),[correction.requestId]);
+ assert.equal(search({delivery:"pending"}).rows[0].documentId,correction.requestId);assert.equal(search({delivery:"delivered"}).rows[0].status,"superseded");assert.equal(search({status:"cancelled"}).rows[0].documentId,cancelled.requestId);
+ assert.equal(search({transactionId:roundingSale.id}).matches,2);assert.equal(search({query:roundingSale.id}).matches,4);
+ assert.equal(search({documentNumber:all.rows[1].documentNumber.toLowerCase()}).rows[0].documentId,correction.requestId);
+ assert.equal(search({mode:"return"}).rows[1].amountKind,"refund");assert.equal(search({mode:"return"}).rows[1].originalTransactionId,roundingSale.id);
+ assert.deepEqual(search({page:2,pageSize:2}).rows.map(r=>r.number),[2,1]);assert.equal(search({page:99,pageSize:2}).page,2);assert.equal(search({query:"不存在"}).pages,1);
+ for(const f of [{minAmount:10,maxAmount:1},{issueFrom:"2026-02-30"},{transactionFrom:"2026-12-04",transactionTo:"2026-12-03"},{page:0},{pageSize:101},{mode:"other"},{unrecognized:true}])assert.throws(()=>search(f));
+ const history=readIssuanceDocumentHistory(ledger,resolve,correction.requestId);assert.deepEqual(history.chain.map(r=>r.document.number),[1,3]);assert.equal(history.events.length,5);assert.equal(history.chain[0].outputs[0].resolution,"delivered");assert.equal(history.chain[1].outputs[0].resolution,null);
+ history.chain[0].document.recipient="改変";assert.equal(JSON.stringify(ledger),old);
+ assert.throws(()=>readIssuanceDocumentHistory(ledger,resolve,crypto.randomUUID()));const forged=JSON.parse(old);forged.events[0].document.draft.total++;assert.throws(()=>searchIssuanceSimulation(forged,resolve,{}));
+ console.log("PASS issuance read-only search: date and amount ranges, recipient normalization, exact number, delivery and correction history, paging, tamper and invalid filter refusal");
+}
