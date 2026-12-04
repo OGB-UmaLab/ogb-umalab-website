@@ -1,4 +1,4 @@
-// Isolated lifecycle model. Not used by the POS screen or persistent journal.
+// Isolated lifecycle model. Used only by the dedicated issuance test journal.
 // All candidates, numbers and events in this module are invalid for real issuance.
 import {makeHistoricalInvoicePracticeDraft,issuerAtDate} from "./core.mjs";
 const NOTICE="練習用・発行不可",ENV="issuance-simulation",MAX_EVENTS=2000,MAX_BYTES=16*1024*1024,MAX_DOCUMENT_BYTES=512*1024;

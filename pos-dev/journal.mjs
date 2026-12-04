@@ -1,6 +1,7 @@
 // Development-only transactional journal. Do not deploy for actual sales.
 // One register, one pending cash operation, no remote or card/QR payment.
 import {makeCashSale,validateSale,makeCashReversal,makeCashPartialReversal,validateCashPartialReversal,readReturnBalance,makeTaxCashSale,validateTaxCashSale,makeTaxCashPartialReversal,validateTaxCashPartialReversal,readTaxReturnBalance,validatePracticeDocumentRecord,practiceArchiveShape,practiceStorageArchiveShape,PRACTICE_STORAGE_LIMITS,practiceLongStorageArchiveShape,PRACTICE_LONG_STORAGE_LIMITS,mergePracticeArchive,encodePracticeArchive,decodePracticeArchive,searchPracticeArchive,PRACTICE_ARCHIVE_LIMITS,PRACTICE_PART_LIMITS,encodePracticeArchiveParts,decodePracticeArchiveParts,PRACTICE_VOLUME_LIMITS,encodePracticeArchiveVolumes,decodePracticeArchiveVolumes} from "./core.mjs";
+import {emptyIssuanceSimulation,validateIssuanceSimulation,previewIssuanceSimulation,applyIssuanceSimulation,readIssuanceSimulation} from "./issuance-simulation.mjs";
 import {BACKUP_LIMITS,validateSnapshot,planRestore} from "./backup.mjs";
 import {encodePortableBackup,decodePortableBackup,encryptBackupText,decryptBackupText} from "./backup-crypto.mjs";
 import {emptyCatalog,validateCatalog,updateCatalog,promoteTaxCatalog,appendCatalogIssuer} from "./catalog.mjs";
@@ -175,8 +176,9 @@ export async function inspectRollingSeparatedPracticeBackup(periodTexts,controlT
  const codec=separatedBackupCodec(registerId);
  return codec.separatedCounts(await codec.decodeRollingSeparatedPracticeBackup(periodTexts,controlText,activeText,documentTexts,opts))
 }
-export async function openJournal({registerId,name="ogb-pos-development-v1",factory=globalThis.indexedDB,allowCreate=true,byteBudget=BACKUP_LIMITS.bytes,entryBudget=BACKUP_LIMITS.events,experimentalRollover=false,experimentalPartialReturn=false,experimentalTax=false}={}){
+export async function openJournal({registerId,name="ogb-pos-development-v1",factory=globalThis.indexedDB,allowCreate=true,byteBudget=BACKUP_LIMITS.bytes,entryBudget=BACKUP_LIMITS.events,experimentalRollover=false,experimentalPartialReturn=false,experimentalTax=false,experimentalIssuance=false}={}){
 id(registerId);if(typeof name!=="string"||!/^ogb-pos-development-[a-z0-9-]{1,100}$/.test(name)||!factory)throw error("Development journal only");
+if(typeof experimentalIssuance!=="boolean"||experimentalIssuance!==name.startsWith("ogb-pos-development-tax-issuance-")||experimentalIssuance&&(!experimentalTax||!experimentalPartialReturn||experimentalRollover))throw error("Issuance simulation journal isolation required");
 if(typeof experimentalTax!=="boolean"||experimentalTax!==(/^ogb-pos-development-(?:rollover-)?tax-/.test(name))||experimentalTax&&!experimentalPartialReturn)throw error("Expanded tax test journal isolation required");if(typeof experimentalPartialReturn!=="boolean"||experimentalPartialReturn!==(/^ogb-pos-development-(?:rollover-)?(?:partial|tax)-/.test(name)))throw error("Partial return test journal isolation required");if(typeof experimentalRollover!=="boolean"||experimentalRollover&&!name.startsWith("ogb-pos-development-rollover-")||!Number.isInteger(entryBudget)||entryBudget<1||entryBudget>BACKUP_LIMITS.events||entryBudget!==BACKUP_LIMITS.events&&!experimentalRollover)throw error("Invalid experimental rollover configuration");if(!Number.isSafeInteger(byteBudget)||byteBudget<4096||byteBudget>BACKUP_LIMITS.bytes)throw error("Invalid capacity budget");if(typeof allowCreate!=="boolean")throw error("Invalid creation flag");const db=await openDb(factory,name,registerId,allowCreate);
 const transact=(mode,fn)=>run(db,mode,c=>c.request(c.s.get(STATE),v=>{const s=state(v,registerId);c.request(c.s.get(ROLL),raw=>{const roll=checkedRoll(raw,s);if(roll&&!experimentalRollover)throw error("Experimental rolling journal; legacy access stopped");c.roll=roll;c.partial=experimentalPartialReturn;c.tax=experimentalTax;fn(c,s)})}));
 try{await transact("readwrite",(c,s)=>c.request(c.cat.get("master"),v=>{if(checkedCatalog(v).registerId!==registerId)throw error("Catalog register mismatch");c.request(c.e.count(),n=>{if(n!==s.nextSequence-1)throw error("Journal sequence/count mismatch");c.request(c.s.get(CAPACITY),raw=>{if(raw===undefined){c.request(c.e.index("sequence").getAll(),entries=>c.request(c.a.getAll(),abandoned=>{const ss=validateSnapshot({version:1,registerId,nextSequence:s.nextSequence,pending:s.pending,entries,abandoned});checkPartialImport(ss);c.s.add(measureCapacity(ss.entries,ss.abandoned),CAPACITY);c.done(s.registerId)}))}else{const cap=capacity(raw,s);c.request(c.a.count(),n=>{if(n!==cap.abandoned)throw error("Abandoned capacity/count mismatch");c.done(s.registerId)})}})})}))}catch(e){db.close();throw e}
@@ -331,6 +333,67 @@ function appendDocument(c,clean,fn){archiveHeader(c,(header,legacy)=>{
   const next=nextDocumentHeader(c,header,header.count+1,header.recordBytes+bytes(clean));c.s.add({position:next.count,record:clean},docKey(clean.id));c.s.add(docIndex(clean,next.count),indexKey(next.count));c.s.put(next,DOCUMENT_ARCHIVE);fn({added:1,duplicates:0})
  })
 })}
+// Dedicated non-rolling simulation only. Existing backup formats cannot carry issuance history.
+const ISSUANCE_STATE="issuance-simulation-ledger-v1";
+let issuancePreview=null,issuanceRevision=0;
+function issuanceRead(c,s,command,evidence,fn){
+ if(!experimentalIssuance)throw error("Issuance simulation journal only");
+ c.request(c.s.get(ISSUANCE_STATE),raw=>{
+  const ledger=raw??emptyIssuanceSimulation(registerId);
+  if(ledger.registerId!==registerId||!Array.isArray(ledger.events)||ledger.events.length>2000||bytes(ledger)>16*1024*1024)throw error("Invalid issuance ledger storage");
+  const ids=new Set(),proofs=new Map(),entries=new Map(),key=(transactionId,at)=>transactionId+"|"+at;
+  for(const ev of ledger.events)if(ev?.document){
+   const doc=ev.document,transactionId=id(doc.transactionId),k=key(transactionId,doc.createdAt);
+   if(proofs.has(k)&&!equal(proofs.get(k),doc.registrationEvidence))throw error("Inconsistent historical simulated evidence");
+   ids.add(transactionId);proofs.set(k,doc.registrationEvidence)
+  }
+  let target=null;
+  if(command?.type==="issue")target=id(command.transactionId);
+  if(command?.type==="correct")target=ledger.events.find(ev=>ev.document?.documentId===command.documentId)?.document.transactionId??null;
+  if(target){
+   ids.add(target);const k=key(target,command.at);
+   if(proofs.has(k)&&evidence!==undefined&&!equal(proofs.get(k),evidence))throw error("Simulated registration evidence conflict");
+   if(!proofs.has(k))proofs.set(k,evidence??null)
+  }
+  const queue=[...ids],next=()=>{
+   if(!queue.length){
+    catalogRead(c,cat=>{
+     const resolve=(transactionId,at)=>({entry:entries.get(transactionId),issuerHistory:cat.issuerHistory??[],registrationEvidence:proofs.get(key(transactionId,at))??null});
+     fn(validateIssuanceSimulation(ledger,resolve),resolve)
+    });return
+   }
+   const transactionId=queue.shift();c.request(c.e.get(transactionId),row=>{
+    if(!row)throw error("Original committed sale missing");
+    stored(c,registerId,row,entry=>{
+     if(entry.event.id!==transactionId||entry.event.kind!=="sale"||entry.sequence>=s.nextSequence)throw error("Invalid committed sale for issuance");
+     entries.set(transactionId,entry);next()
+    })
+   })
+  };next()
+ })
+}
+function issuanceGate(c,s,fn){
+ if(!experimentalIssuance||s.pending)throw error("Issuance simulation unavailable or cash operation pending");
+ cashRead(c,book=>{if(book.pending)throw error("Pending cash movement");fn()})
+}
+function readIssuanceLedger(){return transact("readonly",(c,s)=>issuanceRead(c,s,null,undefined,(ledger,resolve)=>c.done({ledger,view:readIssuanceSimulation(ledger,resolve)})))}
+async function previewIssuanceCommand(command,{registrationEvidence}={}){
+ issuancePreview=null;const revision=++issuanceRevision,input=structuredClone(command),proof=registrationEvidence===undefined?undefined:structuredClone(registrationEvidence);
+ const plan=await transact("readonly",(c,s)=>issuanceGate(c,s,()=>issuanceRead(c,s,input,proof,(ledger,resolve)=>c.done({ledger,preview:previewIssuanceSimulation(ledger,input,resolve)}))));
+ if(revision!==issuanceRevision)throw error("Issuance preview superseded");
+ const token=crypto.randomUUID();issuancePreview={token,input,proof,...plan};
+ return structuredClone({token,...plan.preview})
+}
+function commitIssuanceCommand(token,confirmation){
+ if(confirmation!=="issuance-simulation-commit-verified"||!issuancePreview||issuancePreview.token!==token)throw error("Issuance preview and explicit confirmation required");
+ const plan=issuancePreview;issuancePreview=null;
+ return transact("readwrite",(c,s)=>issuanceGate(c,s,()=>issuanceRead(c,s,plan.input,plan.proof,(ledger,resolve)=>{
+  const result=applyIssuanceSimulation(ledger,plan.input,"issuance-simulation-verified",resolve);
+  if((!equal(ledger,plan.ledger)&&!result.duplicate)||!equal(result.event,plan.preview.event))throw error("Issuance history changed after preview; preview again");
+  if(!result.duplicate)c.s.put(result.ledger,ISSUANCE_STATE);
+  c.done({event:result.event,duplicate:result.duplicate,nextNumber:result.ledger.nextNumber})
+ })))
+}
 function checkDocument(c,record,fn){
  c.request(c.e.get(id(record.transactionId)),raw=>{
   if(!raw)throw error("Original committed transaction missing");
@@ -846,5 +909,7 @@ function openDay(date,opening,confirmation){if(confirmation!=="opening-cash-veri
 function prepareCashMovement(input){return mutateCash((b,entries,head,roll)=>{if(roll&&(roll.archivedCashbook.abandoned.includes(input.id)||roll.archivedCashbook.days.some(d=>d.movements.some(m=>m.id===input.id))))throw error("Cash movement ID used in archived period");return prepareMovement(b,input)})}
 function confirmCashMovement(key,confirmation){return mutateCash(b=>finishMovement(b,key,confirmation))}
 function closeDay(date,actual,expected,confirmation){if(confirmation!=="closing-cash-verified")throw error("Explicit closing confirmation required");return mutateCash((b,entries)=>{const d=b.days.at(-1);if(!d||d.date!==date||!equal(dailyTotals(date,d.opening,d.movements,entries),expected))throw error("Cash totals changed; recount and refresh");return closeCashDay(b,date,actual,new Date().toISOString(),entries)})}
+// Exclude legacy backup/restore and rollover APIs until they include issuance records.
+if(experimentalIssuance)return Object.freeze({registerId,readCatalog,migrateTaxCatalog,saveIssuerProfile,prepareTaxSale,prepareSale,confirmCash,abandon,recover,getEntry,readCash,openDay,closeDay,readIssuanceLedger,previewIssuanceCommand,commitIssuanceCommand,close:()=>{issuancePreview=null;issuanceRevision++;db.close()}});
 return Object.freeze({readReportingSnapshot,sealCurrentPeriod,exportRollingBackup,previewRollingRestore,restoreRollingBackup,activateNextPeriod,readActiveSnapshot,readRolloverArchive,readPeriodHead,previewPeriodBoundary,recordPeriodBoundary,readCapacity,auditJournal,readCash,openDay,prepareCashMovement,confirmCashMovement,closeDay,registerId,prepareSale,prepareTaxSale,prepareReversal,preparePartialReversal,confirmCash,abandon,recover,getEntry,listEntries,searchEntries,getTransactionDetail,readSnapshot,exportBackup,previewRestore,restoreBackup,readCatalog,saveCatalog,migrateTaxCatalog,saveIssuerProfile,readDocumentArchive,searchDocumentArchive,getDocumentRecord,saveDocumentRecord,exportDocumentArchive,exportDocumentArchiveParts,exportDocumentArchiveVolumes,verifyDocumentArchiveVolumes,previewDocumentArchiveVolumes,listDocumentPeriods,listDocumentPeriodStorage,previewDocumentPeriodStorageMigration,migrateDocumentPeriodStorage,exportDocumentPeriod,verifyDocumentPeriod,exportDocumentPeriodVolumes,verifyDocumentPeriodVolumes,listDocumentPeriodReceipts,previewDocumentPeriodReceipt,previewDocumentPeriodVolumeReceipt,recordDocumentPeriodReceipt,relocateDocumentPeriod,readDocumentStorageLayout,readDocumentCapacitySummary,previewDocumentArchive,previewDocumentArchiveParts,restoreDocumentArchive,exportCombinedPracticeBackup,previewCombinedPracticeRestore,restoreCombinedPracticeBackup,exportRollingCombinedPracticeBackup,verifyRollingCombinedPracticeBackup,previewRollingCombinedPracticeRestore,restoreRollingCombinedPracticeBackup,exportRollingSeparatedPracticeBackup,verifyRollingSeparatedPracticeBackup,previewRollingSeparatedPracticeRestore,restoreRollingSeparatedPracticeBackup,readFull,exportFullBackup,previewFullRestore,restoreFullBackup,close:()=>{restorePreview=null;previewRevision++;fullPreview=null;fullRevision++;periodPreview=null;periodRevision++;rollingPreview=null;rollingRevision++;documentRestorePlan=null;documentRestoreRevision++;documentPeriodReceiptPlan=null;documentPeriodReceiptRevision++;combinedPreview=null;combinedRevision++;rollingCombinedPreview=null;rollingCombinedRevision++;separatedPreview=null;separatedRevision++;periodStoragePlan=null;periodStorageRevision++;db.close()}})
 }

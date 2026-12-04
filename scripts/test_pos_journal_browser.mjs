@@ -7,6 +7,37 @@ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const origin='h
 try{for(const [name,engine] of [['Chromium',chromium],['WebKit',webkit]]){const b=await engine.launch();try{const context=await b.newContext(),p=await context.newPage(),q=await context.newPage();await p.goto(origin);await q.goto(origin);
 const setup=async page=>page.evaluate(async()=>{const {openJournal}=await import('/pos-dev/journal.mjs');globalThis.reg='22222222-2222-4222-8222-222222222222';globalThis.j=await openJournal({registerId:reg,name:'ogb-pos-development-browser-test'});globalThis.sale=(id,received=1000)=>({id,registerId:reg,businessDate:'2026-12-02',createdAt:'2026-12-02T01:00:00.000Z',lines:[{sku:'A',name:'商品A',unitPrice:108,quantity:2,rate:8,discount:0}],received});globalThis.a='11111111-1111-4111-8111-111111111111';globalThis.b='33333333-3333-4333-8333-333333333333';globalThis.c='44444444-4444-4444-8444-444444444444';globalThis.d='55555555-5555-4555-8555-555555555555';globalThis.rev=id=>({id,registerId:reg,businessDate:'2026-12-02',createdAt:'2026-12-02T01:01:00.000Z',reason:'entry-error'})});
 await setup(p);await setup(q);
+const issuanceResult=await p.evaluate(async()=>{
+ const {openJournal}=await import("/pos-dev/journal.mjs"),registerId="eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",name="ogb-pos-development-tax-issuance-browser",opts={registerId,name,experimentalTax:true,experimentalPartialReturn:true,experimentalIssuance:true};
+ const reject=async f=>{try{await f()}catch{return}throw Error("Invalid issuance operation accepted")};
+ await reject(()=>openJournal({...opts,experimentalIssuance:false}));
+ await reject(()=>openJournal({...opts,name:"ogb-pos-development-tax-ordinary"}));
+ let db=await openJournal(opts),cat=await db.readCatalog();
+ if(db.exportFullBackup||db.restoreFullBackup||db.exportRollingSeparatedPracticeBackup)throw Error("Legacy backup exposed for issuance journal");
+ cat=await db.migrateTaxCatalog(cat.revision,"tax-inclusive","tax-catalog-migration-verified");
+ await db.saveIssuerProfile(cat.revision,{effectiveFrom:"2026-12-01",issuer:{name:"練習商店",registrationNumber:"T1234567890123",simplifiedEligible:true}},"issuer-profile-verified");
+ const date="2026-12-02",at=date+"T05:00:00.000Z",sale={id:crypto.randomUUID(),registerId,businessDate:date,createdAt:date+"T01:00:00.000Z",priceBasis:"tax-inclusive",lines:[{sku:"A",name:"商品A",unitPrice:110,quantity:1,taxCategory:"standard",discount:0}],received:110};
+ await db.openDay(date,1000,"opening-cash-verified");
+ const issue={requestId:crypto.randomUUID(),type:"issue",at,transactionId:sale.id,mode:"standard",recipient:"購入者A"},evidence={environment:"issuance-simulation",status:"registered",registrationNumber:"T1234567890123",validFrom:"2026-12-01",validThrough:null,checkedAt:at,reference:"synthetic fixture only"},eo={registrationEvidence:evidence},confirm="issuance-simulation-commit-verified";
+ await reject(()=>db.previewIssuanceCommand(issue,eo));await db.prepareTaxSale(sale);await reject(()=>db.previewIssuanceCommand(issue,eo));await db.confirmCash(sale.id,"cash-exchange-verified");
+ await reject(()=>db.previewIssuanceCommand(issue));const first=await db.previewIssuanceCommand(issue,eo);
+ if((await db.readIssuanceLedger()).ledger.events.length!==0)throw Error("Preview wrote issuance history");
+ const peer=await openJournal({...opts,allowCreate:false}),competitor={...issue,requestId:crypto.randomUUID(),recipient:"別購入者"},other=await peer.previewIssuanceCommand(competitor,eo);
+ await reject(()=>db.commitIssuanceCommand(first.token,"wrong"));const committed=await db.commitIssuanceCommand(first.token,confirm);await reject(()=>peer.commitIssuanceCommand(other.token,confirm));
+ if(committed.event.document.number!==1||committed.event.document.draft.total!==110)throw Error("Issuance snapshot");
+ const repeat=await peer.previewIssuanceCommand(issue,eo);if(!(await peer.commitIssuanceCommand(repeat.token,confirm)).duplicate)throw Error("Request retry not idempotent");
+ const output={requestId:crypto.randomUUID(),type:"output",at,documentId:issue.requestId,medium:"paper-simulation"},o=await db.previewIssuanceCommand(output);await db.commitIssuanceCommand(o.token,confirm);
+ peer.close();db.close();db=await openJournal({...opts,allowCreate:false});
+ const before=await db.readIssuanceLedger();if(before.view.documents[0].outputs[0].resolution!==null||before.ledger.nextNumber!==2)throw Error("Pending output lost on restart");
+ const unknown={requestId:crypto.randomUUID(),type:"unknown",at,documentId:issue.requestId,outputRequestId:output.requestId,confirmation:"simulated-delivery-unknown"},u=await db.previewIssuanceCommand(unknown);await db.commitIssuanceCommand(u.token,confirm);
+ const correction={requestId:crypto.randomUUID(),type:"correct",at,documentId:issue.requestId,recipient:"購入者B",reason:"宛名訂正"},cp=await db.previewIssuanceCommand(correction,eo);
+ const pendingSale={...sale,id:crypto.randomUUID()};await db.prepareTaxSale(pendingSale);await reject(()=>db.commitIssuanceCommand(cp.token,confirm));await db.abandon(pendingSale.id,"no-cash-moved");
+ const retry=await db.previewIssuanceCommand(correction,eo);await db.commitIssuanceCommand(retry.token,confirm);const after=await db.readIssuanceLedger();
+ if(after.ledger.nextNumber!==3||after.view.documents[0].status!=="superseded"||after.view.documents[1].document.revisionOf!==issue.requestId||(await db.getEntry(sale.id)).event.cart.total!==110)throw Error("Issuance correction history");
+ if((await db.recover()).nextSequence!==2)throw Error("Issuance altered transaction sequence");
+ db.close();return after.ledger.events.length
+});assert.equal(issuanceResult,4);console.log("PASS "+name+" isolated issuance journal committed-sale gate, atomic numbering, competing preview refusal, request retry, pending cash rejection and restart recovery");
+
 const same=await Promise.all([p.evaluate(()=>j.prepareSale(sale(a))),q.evaluate(()=>j.prepareSale(sale(a)))]);assert.deepEqual(same[0],same[1]);assert.equal(same[0].status,'pending');assert.equal(await p.evaluate(()=>j.getEntry(a)),null);
 await assert.rejects(()=>q.evaluate(()=>j.prepareSale(sale(b))),/pending/);await assert.rejects(()=>q.evaluate(()=>j.confirmCash(a,'yes')),/confirmation/);await assert.rejects(()=>q.evaluate(()=>j.prepareSale(sale(a,900))),/pending/);
 await p.reload();await setup(p);let recovery=await p.evaluate(()=>j.recover());assert.equal(recovery.pending.id,'11111111-1111-4111-8111-111111111111');assert.equal(recovery.requiresCashReconciliation,true);
