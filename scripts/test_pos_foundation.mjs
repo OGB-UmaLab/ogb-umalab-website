@@ -235,3 +235,31 @@ import {makeReturnIssuanceCandidate,validateReturnIssuanceCandidate} from '../po
  assert.deepEqual(validateIssuanceSimulation(JSON.parse(JSON.stringify(ledger)),resolve),ledger);
  console.log("PASS return issuance lifecycle: separate return IDs, duplicate prevention, confirmed rounding, correction and replay");
 }
+
+import {encodeIssuanceBackup,decodeIssuanceBackup,issuanceBackupSummary} from '../pos-dev/issuance-backup.mjs';
+import {emptyCatalog,promoteTaxCatalog,appendCatalogIssuer} from '../pos-dev/catalog.mjs';
+import {emptyCashBook} from '../pos-dev/cashbook.mjs';
+{
+ const at="2026-12-03T01:00:00.000Z",registrationEvidence={environment:"issuance-simulation",status:"registered",registrationNumber:invoiceIssuer.registrationNumber,validFrom:"2026-01-01",validThrough:null,checkedAt:at,reference:"synthetic fixture only"};
+ const originalEntry={sequence:1,event:roundingSale},entries=[originalEntry,retEntry,{sequence:3,event:lastReturn}];
+ const catalog=appendCatalogIssuer(promoteTaxCatalog(emptyCatalog(registerId),"tax-inclusive","tax-catalog-migration-verified"),issuerFirst,"issuer-profile-verified");
+ const full={version:2,journal:{version:1,registerId,nextSequence:4,pending:null,entries,abandoned:[]},catalog,cashbook:emptyCashBook(registerId)};
+ const resolve=transactionId=>transactionId===roundingSale.id?{entry:originalEntry,issuerHistory:[issuerFirst],registrationEvidence}:transactionId===roundingReturn.id?{entry:retEntry,originalEntry,priorReturnEntries:[],issuerHistory:[issuerFirst],registrationEvidence}:null;
+ const confirm="issuance-simulation-verified",saleCommand={requestId:crypto.randomUUID(),type:"issue",at,transactionId:roundingSale.id,mode:"standard",recipient:"購入者A"},returnCommand={requestId:crypto.randomUUID(),type:"issue",at,transactionId:roundingReturn.id,mode:"return",recipient:"購入者A",roundingConfirmation:"simulated-return-rounding-reviewed"};
+ let ledger=applyIssuanceSimulation(emptyIssuanceSimulation(registerId),saleCommand,confirm,resolve).ledger;
+ ledger=applyIssuanceSimulation(ledger,returnCommand,confirm,resolve).ledger;
+ const correction={requestId:crypto.randomUUID(),type:"correct",at,documentId:saleCommand.requestId,recipient:"購入者B",reason:"宛名訂正"};
+ ledger=applyIssuanceSimulation(ledger,correction,confirm,resolve).ledger;
+ const output={requestId:crypto.randomUUID(),type:"output",at,documentId:correction.requestId,medium:"paper-simulation"};
+ ledger=applyIssuanceSimulation(ledger,output,confirm,resolve).ledger;
+ const plain=await encodeIssuanceBackup(full,ledger,registerId),decoded=await decodeIssuanceBackup(plain,registerId);
+ assert.deepEqual(decoded.full,full);assert.deepEqual(decoded.ledger,ledger);
+ const summary=issuanceBackupSummary(decoded,registerId);assert.equal(summary.transactions,3);assert.equal(summary.documents,3);assert.equal(summary.issuanceEvents,4);assert.equal(summary.nextNumber,4);assert.equal(summary.unresolvedOutputs,1);
+ const password="issuance-backup-test-password",encrypted=await encodeIssuanceBackup(full,ledger,registerId,{password});assert.deepEqual(await decodeIssuanceBackup(encrypted,registerId,{password}),decoded);
+ await assert.rejects(()=>decodeIssuanceBackup(encrypted,registerId,{password:"incorrect-password"}));await assert.rejects(()=>decodeIssuanceBackup(encrypted,registerId));await assert.rejects(()=>decodeIssuanceBackup(plain,crypto.randomUUID()));
+ await assert.rejects(()=>decodeIssuanceBackup(JSON.stringify(full),registerId));
+ const forged=JSON.parse(plain);forged.payload.ledger.events[1].document.draft.refund++;await assert.rejects(()=>decodeIssuanceBackup(JSON.stringify(forged),registerId));
+ forged.checksum=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(forged.payload)))),b=>b.toString(16).padStart(2,"0")).join("");await assert.rejects(()=>decodeIssuanceBackup(JSON.stringify(forged),registerId));
+ const removed={...full,journal:{...full.journal,entries:[originalEntry],nextSequence:2}};await assert.rejects(()=>encodeIssuanceBackup(removed,ledger,registerId));await assert.rejects(()=>encodeIssuanceBackup(full,{...ledger,nextNumber:1},registerId));
+ console.log("PASS issuance backup codec: sale/return/correction/output round-trip, password, foreign register, legacy format, checksum and semantic tamper rejection");
+}

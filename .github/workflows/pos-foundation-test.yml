@@ -33,6 +33,7 @@ jobs:
       - run: node --check pos-dev/journal.mjs
       - run: node --check pos-dev/issuance-simulation.mjs
       - run: node --check pos-dev/return-issuance-simulation.mjs
+      - run: node --check pos-dev/issuance-backup.mjs
       - run: node --check pos-dev/backup.mjs
       - run: node --check pos-dev/backup-crypto.mjs
       - run: node --check pos-dev/catalog.mjs
