@@ -1,5 +1,5 @@
 // Practice only: no external payment, no live sales, no real cash, no production storage.
-import {openJournal,inspectCombinedPracticeBackup,inspectRollingCombinedPracticeBackup} from "./journal.mjs";
+import {openJournal,inspectCombinedPracticeBackup,inspectRollingCombinedPracticeBackup,inspectRollingSeparatedPracticeBackup} from "./journal.mjs";
 import {decodeFull,encodeFull,encodePartitioned,decodePartitioned,ARCHIVE_LIMITS,readSealedPeriods,sealFromFull,previewPeriodTransition,decodeActivePeriod,PERIOD_LIMITS} from "./full-backup.mjs";
 import {BACKUP_LIMITS} from "./backup.mjs";
 import {calculateCart,applyLinePercent,applyBasketDiscount,makeCashPartialReversal,calculateTaxCart,applyTaxLinePercent,applyTaxBasketDiscount,makeTaxCashPartialReversal,makeHistoricalInvoicePracticeDraft,reviewReturnInvoiceAmounts,makePracticeDocumentRecord,encodePracticeDocument,decodePracticeDocument,PRACTICE_DOCUMENT_MAX,PRACTICE_ARCHIVE_LIMITS,PRACTICE_PART_LIMITS,PRACTICE_VOLUME_LIMITS,LIMITS} from "./core.mjs";
@@ -420,9 +420,9 @@ $("periodVerify").onclick=backupAction(async()=>{try{const texts=await periodInp
 $("periodTransition").onclick=backupAction(async()=>{try{if(!verifiedFull)throw Error("通常バックアップの完全一致を確認してください");const snapshot=await j.readFull();if(JSON.stringify(snapshot)!==JSON.stringify(verifiedFull)){invalidateVerification();throw Error("台帳が更新されました。再度バックアップを確認してください")}periodToken=null;const p=await j.previewPeriodBoundary(await periodInputs(),{password:$("periodPassword").value||undefined});if(JSON.stringify(await j.readFull())!==JSON.stringify(snapshot))throw Error("照合中に台帳が更新されました。再確認してください");periodToken=p.token;$("periodStatus").textContent="切替条件の照合完了："+p.number+"期間／"+p.entries+"取引／次の取引番号 "+p.nextSequence+"／次期間開始可能日 "+p.firstAllowedDate+"。台帳切替は未実行です。"}catch(e){$("periodStatus").textContent="切替条件を満たしていません："+e.message;throw e}finally{$("periodPassword").value=""}});
 $("periodRecord").onclick=backupAction(async()=>{try{if(!periodToken||!confirm("確認済み期間の境界を記録しますか？ 取引は削除されず、書込台帳は切り替わりません。"))return;const token=periodToken;periodToken=null;const h=await j.recordPeriodBoundary(token,"period-boundary-verified");await refresh(false);$("periodStatus").textContent="期間境界を記録しました："+h.number+"期間。次の取引番号 "+h.nextSequence+"。台帳は変更していません。"}catch(e){$("periodStatus").textContent="記録できません："+e.message;throw e}});
 $("periodSave").onclick=backupAction(async()=>{try{if(!verifiedFull)throw Error("通常バックアップの完全一致を確認してください");const snapshot=await j.readFull();if(JSON.stringify(snapshot)!==JSON.stringify(verifiedFull)){invalidateVerification();throw Error("台帳が更新されました。再度バックアップを確認してください")}const texts=await periodInputs(),password=$("periodPassword").value||undefined,p=await sealFromFull(texts,snapshot,{password});downloadText("OGB-POS-PRACTICE-period-"+String(p.payload.number).padStart(3,"0")+"-"+p.payload.endDate+".json",p.text);$("periodStatus").textContent="期間ファイルを作成："+p.payload.startDate+" ～ "+p.payload.endDate+"／"+p.payload.entries.length+"取引。保存先を確認してください。台帳は変更していません。"}catch(e){$("periodStatus").textContent="期間保存できません："+e.message;throw e}finally{$("periodPassword").value=""}});periodControls();
-let rollingToken=null,rollingRestorePlan=null;
+let rollingToken=null,rollingRestorePlan=null,rollingSeparatedPlan=null;
 function rollingMessage(s){$("rollingStatus").textContent=s}
-function rollingInvalidate(){rollingToken=null;rollingRestorePlan=null;rollingControls()}
+function rollingInvalidate(){rollingToken=null;rollingRestorePlan=null;rollingSeparatedPlan=null;$("rollingSeparatedStatus").textContent="";rollingControls()}
 function rollingControls(){if(!rollingMode)return;const blocked=busy||backupBusy||!!cart.length,closed=!!cashState?.book.days.at(-1)?.close&&!pending&&!cashState?.book.pending;
  for(const id of ["rollingFiles","rollingPeriodPassword","rollingActiveFile","rollingActivePassword","rollingActiveRepeat"])$(id).disabled=blocked;
  $("rollingSeal").disabled=blocked||!ready||!closed;$("rollingCheck").disabled=blocked||!ready||!closed;$("rollingActivate").disabled=blocked||!rollingToken;
@@ -433,9 +433,13 @@ function rollingControls(){if(!rollingMode)return;const blocked=busy||backupBusy
  $("rollingCombinedVerify").disabled=blocked||!taxMode||!ready||!rollingHead;
  $("rollingCombinedCheck").disabled=blocked||!taxMode||(!ready&&!recoveryMode);
  $("rollingCombinedApply").disabled=blocked||!taxMode||!rollingRestorePlan?.combined;
+ for(const id of ["rollingSeparatedControl","rollingSeparatedActive","rollingSeparatedFiles"])$(id).disabled=blocked||!taxMode;
+ for(const id of ["rollingSeparatedSave","rollingSeparatedVerify"])$(id).disabled=blocked||!taxMode||!ready||!rollingHead;
+ $("rollingSeparatedCheck").disabled=blocked||!taxMode||(!ready&&!recoveryMode);
+ $("rollingSeparatedApply").disabled=blocked||!taxMode||!rollingSeparatedPlan;
 }
 window.ogbRollingControls=rollingControls;window.ogbRollingInvalidate=rollingInvalidate;
-for(const id of ["rollingFiles","rollingPeriodPassword","rollingActiveFile","rollingActivePassword","rollingActiveRepeat"])$(id).onchange=$(id).oninput=()=>{rollingInvalidate();rollingMessage("")};
+for(const id of ["rollingFiles","rollingPeriodPassword","rollingActiveFile","rollingActivePassword","rollingActiveRepeat","rollingSeparatedControl","rollingSeparatedActive","rollingSeparatedFiles"])$(id).onchange=$(id).oninput=()=>{rollingInvalidate();rollingMessage("")};
 async function rollingInputs(){const files=Array.from($("rollingFiles").files);if(files.length>PERIOD_LIMITS.files||files.reduce((n,f)=>n+f.size,0)>PERIOD_LIMITS.inputBytes)throw Error("期間ファイルの件数・容量を確認してください");const texts=[];for(const f of files)texts.push(new TextDecoder("utf-8",{fatal:true}).decode(await f.arrayBuffer()));return texts}
 function rollingPasswords(){return {periodPassword:$("rollingPeriodPassword").value||undefined,password:$("rollingActivePassword").value||undefined}}
 async function rollingActiveText(){const f=$("rollingActiveFile").files[0];if(!f||f.size>4*Math.ceil((BACKUP_LIMITS.bytes+16)/3)+1024)throw Error("現行期間ファイルを選択してください");return new TextDecoder("utf-8",{fatal:true}).decode(await f.arrayBuffer())}
@@ -478,6 +482,52 @@ $("rollingCombinedApply").onclick=rollingAction(async()=>{
  else await j.restoreRollingCombinedPracticeBackup(plan.token,"practice-rolling-combined-restore-verified");
  selectedEntry=null;selectedReversal=null;await refresh(false);markInitialized();recoveryMode=false;initialRecovery=false;ready=true;draw();
  rollingMessage("全期間の取引・帳票の復元が完了しました。未確定の現金操作を確認してください。");status("長期統合バックアップを復元しました。")
+});
+function separatedNotice(text){$("rollingSeparatedStatus").textContent=text}
+function separatedAction(fn){return backupAction(async()=>{
+ if(!rollingMode||!taxMode)return;
+ try{await fn()}catch(e){rollingInvalidate();separatedNotice("処理を中止しました："+e.message)}
+ finally{$("rollingPeriodPassword").value="";$("rollingActivePassword").value="";$("rollingActiveRepeat").value=""}
+})}
+async function readSeparatedInputs(){
+ const control=$("rollingSeparatedControl").files[0],active=$("rollingSeparatedActive").files[0],files=Array.from($("rollingSeparatedFiles").files),limit=PRACTICE_VOLUME_LIMITS.volumes+1,max=4*Math.ceil((PRACTICE_ARCHIVE_LIMITS.bytes+2064)/3)+1024;
+ if(!control||control.size>4*Math.ceil((2*1024*1024+16)/3)+1024||!active||active.size>4*Math.ceil((BACKUP_LIMITS.bytes+16)/3)+1024||!files.length||files.length>limit||files.some(f=>f.size>max)||files.reduce((n,f)=>n+f.size,0)>4*Math.ceil(PRACTICE_VOLUME_LIMITS.inputBytes/3)+limit*2048)throw Error("管理ファイル・現行取引ファイル・索引と全帳票ファイルを確認してください");
+ const read=async f=>new TextDecoder("utf-8",{fatal:true}).decode(await f.arrayBuffer()),texts=[];
+ for(const f of files)texts.push(await read(f));
+ return {periods:await rollingInputs(),control:await read(control),active:await read(active),texts,opts:rollingPasswords()}
+}
+function separatedDescription(v){return "確定 "+nf.format(v.archivedEntries)+"取引／現行 "+nf.format(v.activeEntries)+"取引／帳票 "+nf.format(v.documents)+"件（過去 "+nf.format(v.historical)+"件、通常 "+nf.format(v.unfiled)+"件）"+(v.periodPartitioned?"／期間別配置あり":"")+(v.pendingId||v.cashPendingId?"／未確定操作あり":"")}
+$("rollingSeparatedSave").onclick=separatedAction(async()=>{
+ rollingInvalidate();const list=$("rollingSeparatedDownloads"),notice=$("rollingSeparatedSaveStatus");list.replaceChildren();notice.textContent="";
+ try{
+  if(!ready||!rollingHead)throw Error("期間切替後の税区分試験台帳のみ対応");
+  const opts=rollingPasswords();if((opts.password??"")!==$("rollingActiveRepeat").value)throw Error("パスワードが一致しません");
+  if(!opts.password&&!confirm("暗号化なしで全期間分離バックアップを作成しますか？"))return;
+  const data=await j.exportRollingSeparatedPracticeBackup(await rollingInputs(),opts),prefix="OGB-POS-ROLLING-SET-"+crypto.randomUUID()+"-",files=[{name:prefix+"CONTROL.json",text:data.controlText},{name:prefix+"ACTIVE.json",text:data.activeText},...data.files.map(f=>({name:prefix+f.name,text:f.text}))];
+  let requested=0;
+  for(const [i,f] of files.entries()){
+   const label=i===0?"管理ファイル":i===1?"現行取引ファイル":i===2?"帳票索引":"帳票ファイル "+(i-2);
+   const b=button(label+"を保存",()=>{downloadText(f.name,f.text);if(!b.dataset.requested){b.dataset.requested="true";requested++}b.textContent=label+"：保存操作済み（再保存可能）";notice.textContent="保存操作 "+requested+" / "+files.length+"。実際の保存先を確認してください。"});list.append(b)
+  }
+  notice.textContent="帳票 "+nf.format(data.documents)+"件 ／ "+files.length+"ファイル作成。全確定期間ファイルと合わせて端末外に保管してください。"
+ }catch(e){notice.textContent="作成できません："+e.message;list.replaceChildren()}
+});
+$("rollingSeparatedVerify").onclick=separatedAction(async()=>{
+ rollingInvalidate();const x=await readSeparatedInputs(),v=await j.verifyRollingSeparatedPracticeBackup(x.periods,x.control,x.active,x.texts,x.opts);
+ separatedNotice("完全一致を確認（確認時点）："+separatedDescription(v));$("closeBackupState").textContent="全期間の取引・帳票・保存配置が一致（確認時点）"
+});
+$("rollingSeparatedCheck").onclick=separatedAction(async()=>{
+ rollingInvalidate();const x=await readSeparatedInputs(),v=recoveryMode?await inspectRollingSeparatedPracticeBackup(x.periods,x.control,x.active,x.texts,reg,x.opts):await j.previewRollingSeparatedPracticeRestore(x.periods,x.control,x.active,x.texts,x.opts);
+ rollingSeparatedPlan=recoveryMode?{recovery:true,...x}:{token:v.token};
+ separatedNotice((recoveryMode?"消失復旧用：":"分離復元確認：")+separatedDescription(v)+"／次の取引番号 "+v.nextSequence+"。まだ台帳を変更していません。")
+});
+$("rollingSeparatedApply").onclick=separatedAction(async()=>{
+ const plan=rollingSeparatedPlan;if(!plan||!confirm("確認した取引・帳票・期間別保存配置を復元しますか？ 既存記録は上書きしません。"))return;
+ rollingSeparatedPlan=null;initialRecovery=false;markRecovery();recoveryMode=true;ready=false;draw();
+ if(plan.recovery){j?.close();j=await openJournal({...journalOptions,allowCreate:true});const v=await j.previewRollingSeparatedPracticeRestore(plan.periods,plan.control,plan.active,plan.texts,plan.opts);await j.restoreRollingSeparatedPracticeBackup(v.token,"practice-rolling-separated-restore-verified")}
+ else await j.restoreRollingSeparatedPracticeBackup(plan.token,"practice-rolling-separated-restore-verified");
+ selectedEntry=null;selectedReversal=null;await refresh(false);markInitialized();recoveryMode=false;initialRecovery=false;ready=true;draw();
+ separatedNotice("全期間の取引・帳票・保存配置の復元が完了しました。未確定の現金操作を確認してください。");status("分離バックアップを復元しました。")
 });
 rollingControls();
 let fiscalPlan=null,fiscalBusy=false;function fiscalControls(){const blocked=busy||fiscalBusy||!!cart.length;$("fiscalCurrent").disabled=blocked||!ready;$("fiscalArchive").disabled=blocked;$("fiscalExport").disabled=blocked||!fiscalPlan;$("fiscalTaxExport").disabled=blocked||!fiscalPlan;for(const id of ["fiscalYear","fiscalMonth","fiscalFile","fiscalPassword"])$(id).disabled=blocked}

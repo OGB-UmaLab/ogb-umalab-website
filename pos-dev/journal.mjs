@@ -68,6 +68,113 @@ export async function inspectRollingCombinedPracticeBackup(texts,text,registerId
  id(registerId);const {next,archive}=await decodeRollingCombinedPracticeBackup(texts,text,registerId,opts);
  return {archivedEntries:next.archived.journal.entries.length,activeEntries:next.active.journal.entries.length,nextSequence:next.active.journal.nextSequence,documents:archive.records.length,pendingId:next.active.journal.pending?.id??null,cashPendingId:next.active.cashbook.pending?.id??null};
 }
+// Pure backup validation shared by live journal and pre-recovery inspection.
+function separatedBackupCodec(registerId){
+ id(registerId);
+const docEmpty=()=>({version:1,registerId,records:[]});
+
+function periodLocator(group){return {number:group.number,firstSequence:group.firstSequence,nextSequence:group.nextSequence,periodChecksum:group.periodChecksum}}
+function checkedPeriodLocator(v,record){
+ exact(v,["number","firstSequence","nextSequence","periodChecksum"]);
+ if(!Number.isSafeInteger(v.number)||v.number<1||v.number>120||!Number.isSafeInteger(v.firstSequence)||v.firstSequence<1||!Number.isSafeInteger(v.nextSequence)||v.nextSequence<v.firstSequence||typeof v.periodChecksum!=="string"||!digestPattern.test(v.periodChecksum)||record&&(record.sequence<v.firstSequence||record.sequence>=v.nextSequence))throw error("Invalid historical document period locator");
+ return v
+}
+
+function checkedDocumentArea(count,recordBytes){
+ const total=bytes(docEmpty())+recordBytes+Math.max(0,count-1);
+ if(!Number.isSafeInteger(count)||count<0||count>PRACTICE_ARCHIVE_LIMITS.records||!Number.isSafeInteger(recordBytes)||recordBytes<0||(count===0)!==(recordBytes===0)||total>PRACTICE_ARCHIVE_LIMITS.bytes)throw error("Practice document storage area capacity or header mismatch");
+}
+function documentStorageLimits(version){return version>=8?PRACTICE_LONG_STORAGE_LIMITS:version>=6?PRACTICE_STORAGE_LIMITS:PRACTICE_ARCHIVE_LIMITS}
+function docHeader(count,recordBytes,version=3,archivedCount=0,archivedRecordBytes=0){
+ const totalBytes=bytes(docEmpty())+recordBytes+Math.max(0,count-1),limits=documentStorageLimits(version);
+ if(!Number.isSafeInteger(count)||count<0||count>limits.records||!Number.isSafeInteger(recordBytes)||recordBytes<0||count===0&&recordBytes!==0||count>0&&recordBytes===0||totalBytes>limits.bytes)throw error("Practice document archive capacity or header mismatch");
+ if(![2,3,4,5,6,7,8].includes(version)||!Number.isSafeInteger(archivedCount)||archivedCount<0||archivedCount>count||version<4&&archivedCount!==0)throw error("Practice document historical count mismatch");
+ if(version>=5){
+  if(version<8)checkedDocumentArea(archivedCount,archivedRecordBytes);
+  else if(!Number.isSafeInteger(archivedRecordBytes)||archivedRecordBytes<0||archivedRecordBytes>recordBytes||(archivedCount===0)!==(archivedRecordBytes===0))throw error("Invalid partitioned historical capacity");
+  checkedDocumentArea(count-archivedCount,recordBytes-archivedRecordBytes);
+  return {version,registerId,count,recordBytes,archivedCount,archivedRecordBytes}
+ }
+ return version===4?{version,registerId,count,recordBytes,archivedCount}:{version,registerId,count,recordBytes};
+}
+
+const digestPattern=/^[0-9a-f]{64}$/;
+
+const documentFileDigest=async text=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",encoder.encode(text))),b=>b.toString(16).padStart(2,"0")).join("");
+
+const DOCUMENT_VOLUME_WIRE_MAX=4*Math.ceil((PRACTICE_ARCHIVE_LIMITS.bytes+2048+16)/3)+1024;
+const DOCUMENT_VOLUME_TOTAL_WIRE_MAX=4*Math.ceil(PRACTICE_VOLUME_LIMITS.inputBytes/3)+(PRACTICE_VOLUME_LIMITS.volumes+1)*2048;
+async function readDocumentVolumeFiles(texts,password){
+ if(!Array.isArray(texts)||!texts.length||texts.length>PRACTICE_VOLUME_LIMITS.volumes+1||texts.some(x=>typeof x!=="string"||x.length>DOCUMENT_VOLUME_WIRE_MAX)||texts.reduce((n,x)=>n+x.length,0)>DOCUMENT_VOLUME_TOTAL_WIRE_MAX)throw error("Document volume wire limit");
+ const plain=[];let total=0;
+ for(const text of texts){
+  const value=await decryptBackupText(text,password);total+=encoder.encode(value).length;
+  if(total>PRACTICE_VOLUME_LIMITS.inputBytes)throw error("Document volume decoded size limit");
+  plain.push(value)
+ }
+ return decodePracticeArchiveVolumes(plain,registerId)
+}
+
+const SEPARATED_CONTROL_MAX=2*1024*1024,SEPARATED_CONTROL_WIRE_MAX=4*Math.ceil((SEPARATED_CONTROL_MAX+16)/3)+1024;
+function separatedLayout(archive,historicalIds,firstSequence,periodPartitioned=false){
+ if(!Array.isArray(historicalIds)||historicalIds.length>archive.records.length||historicalIds.some((x,i)=>!UUID.test(x)||i>0&&x<=historicalIds[i-1]))throw error("Invalid historical document layout");
+ const historic=new Set(historicalIds);let matched=0,totalBytes=0,historicalBytes=0;
+ for(const record of archive.records){
+  const n=bytes(record);totalBytes+=n;
+  if(historic.has(record.id)){if(record.sequence>=firstSequence)throw error("Active transaction cannot be in historical document area");matched++;historicalBytes+=n}
+ }
+ if(matched!==historic.size)throw error("Historical document missing");
+ const historyOverflow=matched>PRACTICE_ARCHIVE_LIMITS.records||bytes(docEmpty())+historicalBytes+Math.max(0,matched-1)>PRACTICE_ARCHIVE_LIMITS.bytes;
+ const version=periodPartitioned?(historyOverflow?8:7):archive.records.length>PRACTICE_ARCHIVE_LIMITS.records||bytes(docEmpty())+totalBytes+Math.max(0,archive.records.length-1)>PRACTICE_ARCHIVE_LIMITS.bytes?6:5;
+ return {historic,header:docHeader(archive.records.length,totalBytes,version,matched,historicalBytes)}
+}
+// Reconstruct the exact v7 layout from the independently validated sealed
+// transaction chain. Compact control files need only the historical IDs
+// and the digest of the canonical period placements, not duplicate locators.
+async function sealedDocumentPlacements(periodTexts,periodPassword,active,archive,historicalIds){
+ const head=active.head,chain=await readSealedPeriods(periodTexts,periodPassword,{registerId,number:head.number,nextSequence:head.firstSequence,lastHash:head.lastHash}),historic=new Set(historicalIds),placements=[],areaUsage=new Map();
+ for(const record of archive.records)if(historic.has(record.id)){
+  const group=chain.periods.find(p=>record.sequence>=p.firstSequence&&record.sequence<p.nextSequence);
+  if(!group||record.businessDate<group.startDate||record.businessDate>group.endDate)throw error("Historical document outside sealed period");
+  placements.push({id:record.id,...checkedPeriodLocator(periodLocator({...group,periodChecksum:group.checksum}),record)});
+  const usage=areaUsage.get(group.number)??{count:0,recordBytes:0};usage.count++;usage.recordBytes+=bytes(record);areaUsage.set(group.number,usage)
+ }
+ if(placements.length!==historicalIds.length)throw error("Missing historical period placement");
+ for(const usage of areaUsage.values())checkedDocumentArea(usage.count,usage.recordBytes);
+ return placements.sort((a,b)=>a.id.localeCompare(b.id))
+}
+
+async function decodeRollingSeparatedPracticeBackup(periodTexts,controlText,activeText,documentTexts,{periodPassword,password}={}){
+ if(typeof controlText!=="string"||controlText.length>SEPARATED_CONTROL_WIRE_MAX)throw error("Separated backup control size limit");
+ const plain=await decryptBackupText(controlText,password);if(encoder.encode(plain).length>SEPARATED_CONTROL_MAX)throw error("Separated backup control size limit");
+ const v=JSON.parse(plain);exact(v,["format","version","payload","checksum"]);const p=v.payload;
+ if(v.format!=="ogb-pos-practice-rolling-separated"||![1,2].includes(v.version)||typeof v.checksum!=="string"||await documentFileDigest(JSON.stringify(p))!==v.checksum)throw error("Separated backup control checksum mismatch");
+ const periodPartitioned=v.version===2;
+ exact(p,["registerId","activeChecksum","documentSetId","documentCount","documentChecksum","historicalIds",...(periodPartitioned?["periodPlacementChecksum"]:[])]);
+ if(periodPartitioned&&(typeof p.periodPlacementChecksum!=="string"||!digestPattern.test(p.periodPlacementChecksum)))throw error("Invalid period placement checksum");
+ if(p.registerId!==registerId||typeof activeText!=="string"||activeText.length>4*Math.ceil((BACKUP_LIMITS.bytes+16)/3)+1024||!digestPattern.test(p.activeChecksum)||!digestPattern.test(p.documentChecksum)||!Number.isSafeInteger(p.documentCount)||p.documentCount<0||p.documentCount>(periodPartitioned?PRACTICE_LONG_STORAGE_LIMITS:PRACTICE_STORAGE_LIMITS).records)throw error("Invalid separated backup control");
+ id(p.documentSetId);
+ if(await documentFileDigest(activeText)!==p.activeChecksum)throw error("Separated active file mismatch");
+ const next=await decodeActivePeriod(periodTexts,activeText,{periodPassword,password}),packed=await readDocumentVolumeFiles(documentTexts,password);
+ const archive=(periodPartitioned?practiceLongStorageArchiveShape:practiceStorageArchiveShape)({version:1,registerId,records:packed.volumes.flatMap(x=>x.records)},registerId);
+ if(packed.setId!==p.documentSetId||packed.count!==p.documentCount||await documentFileDigest(JSON.stringify(archive))!==p.documentChecksum)throw error("Separated document set mismatch");
+ if(next.active.journal.registerId!==registerId)throw error("Register mismatch");
+ checkCombinedDocuments({journal:{entries:[...next.archived.journal.entries,...next.active.journal.entries]},catalog:next.active.catalog},archive,registerId,{expanded:true});
+ separatedLayout(archive,p.historicalIds,next.active.journal.firstSequence,periodPartitioned);
+ const periodPlacements=periodPartitioned?await sealedDocumentPlacements(periodTexts,periodPassword,next.active,archive,p.historicalIds):[];
+ if(periodPartitioned&&await documentFileDigest(JSON.stringify(periodPlacements))!==p.periodPlacementChecksum)throw error("Historical period placement checksum mismatch");
+ return {next,archive,historicalIds:p.historicalIds,periodPartitioned,periodPlacements}
+}
+function separatedCounts(v){
+ return {archivedEntries:v.next.archived.journal.entries.length,activeEntries:v.next.active.journal.entries.length,nextSequence:v.next.active.journal.nextSequence,documents:v.archive.records.length,historical:v.historicalIds.length,unfiled:v.archive.records.length-v.historicalIds.length,periodPartitioned:v.periodPartitioned,pendingId:v.next.active.journal.pending?.id??null,cashPendingId:v.next.active.cashbook.pending?.id??null}
+}
+
+ return {docEmpty,periodLocator,checkedPeriodLocator,checkedDocumentArea,documentStorageLimits,docHeader,digestPattern,documentFileDigest,readDocumentVolumeFiles,SEPARATED_CONTROL_MAX,separatedLayout,sealedDocumentPlacements,decodeRollingSeparatedPracticeBackup,separatedCounts}
+}
+export async function inspectRollingSeparatedPracticeBackup(periodTexts,controlText,activeText,documentTexts,registerId,opts={}){
+ const codec=separatedBackupCodec(registerId);
+ return codec.separatedCounts(await codec.decodeRollingSeparatedPracticeBackup(periodTexts,controlText,activeText,documentTexts,opts))
+}
 export async function openJournal({registerId,name="ogb-pos-development-v1",factory=globalThis.indexedDB,allowCreate=true,byteBudget=BACKUP_LIMITS.bytes,entryBudget=BACKUP_LIMITS.events,experimentalRollover=false,experimentalPartialReturn=false,experimentalTax=false}={}){
 id(registerId);if(typeof name!=="string"||!/^ogb-pos-development-[a-z0-9-]{1,100}$/.test(name)||!factory)throw error("Development journal only");
 if(typeof experimentalTax!=="boolean"||experimentalTax!==(/^ogb-pos-development-(?:rollover-)?tax-/.test(name))||experimentalTax&&!experimentalPartialReturn)throw error("Expanded tax test journal isolation required");if(typeof experimentalPartialReturn!=="boolean"||experimentalPartialReturn!==(/^ogb-pos-development-(?:rollover-)?(?:partial|tax)-/.test(name)))throw error("Partial return test journal isolation required");if(typeof experimentalRollover!=="boolean"||experimentalRollover&&!name.startsWith("ogb-pos-development-rollover-")||!Number.isInteger(entryBudget)||entryBudget<1||entryBudget>BACKUP_LIMITS.events||entryBudget!==BACKUP_LIMITS.events&&!experimentalRollover)throw error("Invalid experimental rollover configuration");if(!Number.isSafeInteger(byteBudget)||byteBudget<4096||byteBudget>BACKUP_LIMITS.bytes)throw error("Invalid capacity budget");if(typeof allowCreate!=="boolean")throw error("Invalid creation flag");const db=await openDb(factory,name,registerId,allowCreate);
@@ -122,38 +229,16 @@ function readCatalog(){return transact("readonly",(c,s)=>catalogRead(c,c.done))}
 // Keep the existing backup shape (version 1). On-device version 2 stores
 // independent immutable rows in the existing state store. The old key becomes
 // a header, so older code fails closed rather than treating documents as absent.
+const {docEmpty,periodLocator,checkedPeriodLocator,checkedDocumentArea,documentStorageLimits,docHeader,digestPattern,documentFileDigest,readDocumentVolumeFiles,SEPARATED_CONTROL_MAX,separatedLayout,sealedDocumentPlacements,decodeRollingSeparatedPracticeBackup,separatedCounts}=separatedBackupCodec(registerId);
 const DOCUMENT_ARCHIVE="practice-document-archive-v1",DOCUMENT_ROW="practice-document-row-v2",DOCUMENT_INDEX="practice-document-index-v3",DOCUMENT_HISTORICAL="practice-document-historical-v4",DOCUMENT_PERIOD_ROW="practice-document-period-row-v7";
-const docEmpty=()=>({version:1,registerId,records:[]}),docKey=recordId=>[DOCUMENT_ROW,id(recordId)],docRange=()=>IDBKeyRange.bound([DOCUMENT_ROW,""],[DOCUMENT_ROW,"\uffff"]);
+const docKey=recordId=>[DOCUMENT_ROW,id(recordId)],docRange=()=>IDBKeyRange.bound([DOCUMENT_ROW,""],[DOCUMENT_ROW,"\uffff"]);
 const historicalKey=recordId=>[DOCUMENT_HISTORICAL,id(recordId)],historicalRange=()=>IDBKeyRange.bound([DOCUMENT_HISTORICAL,""],[DOCUMENT_HISTORICAL,"\uffff"]);
 const periodRowKey=(number,recordId)=>[DOCUMENT_PERIOD_ROW,number,id(recordId)],periodRowRange=()=>IDBKeyRange.bound([DOCUMENT_PERIOD_ROW,0],[DOCUMENT_PERIOD_ROW,Number.MAX_SAFE_INTEGER,"\uffff"]);
-function periodLocator(group){return {number:group.number,firstSequence:group.firstSequence,nextSequence:group.nextSequence,periodChecksum:group.periodChecksum}}
-function checkedPeriodLocator(v,record){
- exact(v,["number","firstSequence","nextSequence","periodChecksum"]);
- if(!Number.isSafeInteger(v.number)||v.number<1||v.number>120||!Number.isSafeInteger(v.firstSequence)||v.firstSequence<1||!Number.isSafeInteger(v.nextSequence)||v.nextSequence<v.firstSequence||typeof v.periodChecksum!=="string"||!digestPattern.test(v.periodChecksum)||record&&(record.sequence<v.firstSequence||record.sequence>=v.nextSequence))throw error("Invalid historical document period locator");
- return v
-}
 const indexKey=position=>[DOCUMENT_INDEX,position],indexRange=()=>IDBKeyRange.bound([DOCUMENT_INDEX,1],[DOCUMENT_INDEX,PRACTICE_LONG_STORAGE_LIMITS.records]);
 function docIndex(record,position){return {position,id:record.id,sequence:record.sequence,businessDate:record.businessDate,recipient:record.recipient,issuerName:record.document?.issuerName??"",mode:record.mode}}
 function checkedDocIndex(row,position){
  exact(row,["position","id","sequence","businessDate","recipient","issuerName","mode"]);
  if(row.position!==position||!Number.isSafeInteger(row.sequence)||row.sequence<1||typeof row.businessDate!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(row.businessDate)||typeof row.recipient!=="string"||row.recipient.length>200||typeof row.issuerName!=="string"||row.issuerName.length>200||!["receipt","standard","simplified","return-review"].includes(row.mode))throw error("Practice archive index mismatch");id(row.id);return row;
-}
-function checkedDocumentArea(count,recordBytes){
- const total=bytes(docEmpty())+recordBytes+Math.max(0,count-1);
- if(!Number.isSafeInteger(count)||count<0||count>PRACTICE_ARCHIVE_LIMITS.records||!Number.isSafeInteger(recordBytes)||recordBytes<0||(count===0)!==(recordBytes===0)||total>PRACTICE_ARCHIVE_LIMITS.bytes)throw error("Practice document storage area capacity or header mismatch");
-}
-function documentStorageLimits(version){return version>=8?PRACTICE_LONG_STORAGE_LIMITS:version>=6?PRACTICE_STORAGE_LIMITS:PRACTICE_ARCHIVE_LIMITS}
-function docHeader(count,recordBytes,version=3,archivedCount=0,archivedRecordBytes=0){
- const totalBytes=bytes(docEmpty())+recordBytes+Math.max(0,count-1),limits=documentStorageLimits(version);
- if(!Number.isSafeInteger(count)||count<0||count>limits.records||!Number.isSafeInteger(recordBytes)||recordBytes<0||count===0&&recordBytes!==0||count>0&&recordBytes===0||totalBytes>limits.bytes)throw error("Practice document archive capacity or header mismatch");
- if(![2,3,4,5,6,7,8].includes(version)||!Number.isSafeInteger(archivedCount)||archivedCount<0||archivedCount>count||version<4&&archivedCount!==0)throw error("Practice document historical count mismatch");
- if(version>=5){
-  if(version<8)checkedDocumentArea(archivedCount,archivedRecordBytes);
-  else if(!Number.isSafeInteger(archivedRecordBytes)||archivedRecordBytes<0||archivedRecordBytes>recordBytes||(archivedCount===0)!==(archivedRecordBytes===0))throw error("Invalid partitioned historical capacity");
-  checkedDocumentArea(count-archivedCount,recordBytes-archivedRecordBytes);
-  return {version,registerId,count,recordBytes,archivedCount,archivedRecordBytes}
- }
- return version===4?{version,registerId,count,recordBytes,archivedCount}:{version,registerId,count,recordBytes};
 }
 function archiveHeader(c,fn){
  if(!experimentalTax)throw error("Practice document archive requires isolated tax journal");
@@ -288,7 +373,6 @@ async function exportDocumentArchiveParts({password,maxRows}={}){
 // its committed transaction, not the date the copy was created. A later copy
 // of an old sale therefore changes that period's document snapshot.
 const DOCUMENT_PERIOD_RECEIPTS="practice-document-period-receipts-v1";
-const digestPattern=/^[0-9a-f]{64}$/;
 function checkedDocumentPeriodReceipts(raw,head){
  if(raw===undefined)return [];
  exact(raw,["version","registerId","receipts"]);
@@ -404,7 +488,6 @@ async function verifyDocumentPeriodVolumes(periodTexts,number,controlText,texts,
 // proves the external file still exists, and does not authorize deletion.
 let documentPeriodReceiptPlan=null,documentPeriodReceiptRevision=0;
 const documentPeriodDigest=async group=>documentFileDigest(JSON.stringify(practiceStorageArchiveShape({version:1,registerId,records:group.records},registerId)));
-const documentFileDigest=async text=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",encoder.encode(text))),b=>b.toString(16).padStart(2,"0")).join("");
 function receiptScopeMatches(receipt,group){return receipt.periodChecksum===group.periodChecksum&&receipt.firstSequence===group.firstSequence&&receipt.nextSequence===group.nextSequence}
 async function listDocumentPeriodReceipts(periodTexts,{periodPassword}={}){
  const {groups,receipts}=await documentPeriodSnapshot(periodTexts,{periodPassword,includeState:true});
@@ -582,18 +665,6 @@ async function previewDocumentArchiveParts(texts,{password}={}){
 }
 // All volume files must be present and authenticated before any write plan.
 // The existing aggregate capacity remains enforced for journal restoration.
-const DOCUMENT_VOLUME_WIRE_MAX=4*Math.ceil((PRACTICE_ARCHIVE_LIMITS.bytes+2048+16)/3)+1024;
-const DOCUMENT_VOLUME_TOTAL_WIRE_MAX=4*Math.ceil(PRACTICE_VOLUME_LIMITS.inputBytes/3)+(PRACTICE_VOLUME_LIMITS.volumes+1)*2048;
-async function readDocumentVolumeFiles(texts,password){
- if(!Array.isArray(texts)||!texts.length||texts.length>PRACTICE_VOLUME_LIMITS.volumes+1||texts.some(x=>typeof x!=="string"||x.length>DOCUMENT_VOLUME_WIRE_MAX)||texts.reduce((n,x)=>n+x.length,0)>DOCUMENT_VOLUME_TOTAL_WIRE_MAX)throw error("Document volume wire limit");
- const plain=[];let total=0;
- for(const text of texts){
-  const value=await decryptBackupText(text,password);total+=encoder.encode(value).length;
-  if(total>PRACTICE_VOLUME_LIMITS.inputBytes)throw error("Document volume decoded size limit");
-  plain.push(value)
- }
- return decodePracticeArchiveVolumes(plain,registerId)
-}
 async function exportDocumentArchiveVolumes({password,maxRows}={}){
  const archive=await readDocumentArchive(),packed=await encodePracticeArchiveVolumes(archive.records,registerId,{maxRows}),files=[];
  for(const f of packed.files)files.push({name:f.name,text:await encryptBackupText(f.text,password)});
@@ -685,34 +756,6 @@ function restoreRollingCombinedPracticeBackup(token,confirmation){
 // Full separated backup: all components originate from one verified database
 // snapshot. The manifest binds the exact active file and document set, plus
 // the historical row placement. Receipt evidence is deliberately not restored.
-const SEPARATED_CONTROL_MAX=2*1024*1024,SEPARATED_CONTROL_WIRE_MAX=4*Math.ceil((SEPARATED_CONTROL_MAX+16)/3)+1024;
-function separatedLayout(archive,historicalIds,firstSequence,periodPartitioned=false){
- if(!Array.isArray(historicalIds)||historicalIds.length>archive.records.length||historicalIds.some((x,i)=>!UUID.test(x)||i>0&&x<=historicalIds[i-1]))throw error("Invalid historical document layout");
- const historic=new Set(historicalIds);let matched=0,totalBytes=0,historicalBytes=0;
- for(const record of archive.records){
-  const n=bytes(record);totalBytes+=n;
-  if(historic.has(record.id)){if(record.sequence>=firstSequence)throw error("Active transaction cannot be in historical document area");matched++;historicalBytes+=n}
- }
- if(matched!==historic.size)throw error("Historical document missing");
- const historyOverflow=matched>PRACTICE_ARCHIVE_LIMITS.records||bytes(docEmpty())+historicalBytes+Math.max(0,matched-1)>PRACTICE_ARCHIVE_LIMITS.bytes;
- const version=periodPartitioned?(historyOverflow?8:7):archive.records.length>PRACTICE_ARCHIVE_LIMITS.records||bytes(docEmpty())+totalBytes+Math.max(0,archive.records.length-1)>PRACTICE_ARCHIVE_LIMITS.bytes?6:5;
- return {historic,header:docHeader(archive.records.length,totalBytes,version,matched,historicalBytes)}
-}
-// Reconstruct the exact v7 layout from the independently validated sealed
-// transaction chain. Compact control files need only the historical IDs
-// and the digest of the canonical period placements, not duplicate locators.
-async function sealedDocumentPlacements(periodTexts,periodPassword,active,archive,historicalIds){
- const head=active.head,chain=await readSealedPeriods(periodTexts,periodPassword,{registerId,number:head.number,nextSequence:head.firstSequence,lastHash:head.lastHash}),historic=new Set(historicalIds),placements=[],areaUsage=new Map();
- for(const record of archive.records)if(historic.has(record.id)){
-  const group=chain.periods.find(p=>record.sequence>=p.firstSequence&&record.sequence<p.nextSequence);
-  if(!group||record.businessDate<group.startDate||record.businessDate>group.endDate)throw error("Historical document outside sealed period");
-  placements.push({id:record.id,...checkedPeriodLocator(periodLocator({...group,periodChecksum:group.checksum}),record)});
-  const usage=areaUsage.get(group.number)??{count:0,recordBytes:0};usage.count++;usage.recordBytes+=bytes(record);areaUsage.set(group.number,usage)
- }
- if(placements.length!==historicalIds.length)throw error("Missing historical period placement");
- for(const usage of areaUsage.values())checkedDocumentArea(usage.count,usage.recordBytes);
- return placements.sort((a,b)=>a.id.localeCompare(b.id))
-}
 function separatedRead(c,s,fn){
  if(!experimentalTax||!experimentalRollover||!c.roll)throw error("Separated practice backup requires activated rolling tax journal");
  activatedDocumentHead(c,s,head=>archivedFull(c,s,archived=>activeFull(c,s,active=>archiveRead(c,(archive,layout)=>{
@@ -735,30 +778,6 @@ async function exportRollingSeparatedPracticeBackup(periodTexts,{periodPassword,
  const plain=JSON.stringify({format:"ogb-pos-practice-rolling-separated",version:current.periodPartitioned?2:1,payload,checksum:await documentFileDigest(JSON.stringify(payload))});
  if(encoder.encode(plain).length>SEPARATED_CONTROL_MAX)throw error("Separated backup control size limit");
  return {controlText:await encryptBackupText(plain,password),activeText,files,documents:packed.count,historical:payload.historicalIds.length,unfiled:packed.count-payload.historicalIds.length,periodPartitioned:current.periodPartitioned}
-}
-async function decodeRollingSeparatedPracticeBackup(periodTexts,controlText,activeText,documentTexts,{periodPassword,password}={}){
- if(typeof controlText!=="string"||controlText.length>SEPARATED_CONTROL_WIRE_MAX)throw error("Separated backup control size limit");
- const plain=await decryptBackupText(controlText,password);if(encoder.encode(plain).length>SEPARATED_CONTROL_MAX)throw error("Separated backup control size limit");
- const v=JSON.parse(plain);exact(v,["format","version","payload","checksum"]);const p=v.payload;
- if(v.format!=="ogb-pos-practice-rolling-separated"||![1,2].includes(v.version)||typeof v.checksum!=="string"||await documentFileDigest(JSON.stringify(p))!==v.checksum)throw error("Separated backup control checksum mismatch");
- const periodPartitioned=v.version===2;
- exact(p,["registerId","activeChecksum","documentSetId","documentCount","documentChecksum","historicalIds",...(periodPartitioned?["periodPlacementChecksum"]:[])]);
- if(periodPartitioned&&(typeof p.periodPlacementChecksum!=="string"||!digestPattern.test(p.periodPlacementChecksum)))throw error("Invalid period placement checksum");
- if(p.registerId!==registerId||typeof activeText!=="string"||activeText.length>4*Math.ceil((BACKUP_LIMITS.bytes+16)/3)+1024||!digestPattern.test(p.activeChecksum)||!digestPattern.test(p.documentChecksum)||!Number.isSafeInteger(p.documentCount)||p.documentCount<0||p.documentCount>(periodPartitioned?PRACTICE_LONG_STORAGE_LIMITS:PRACTICE_STORAGE_LIMITS).records)throw error("Invalid separated backup control");
- id(p.documentSetId);
- if(await documentFileDigest(activeText)!==p.activeChecksum)throw error("Separated active file mismatch");
- const next=await decodeActivePeriod(periodTexts,activeText,{periodPassword,password}),packed=await readDocumentVolumeFiles(documentTexts,password);
- const archive=(periodPartitioned?practiceLongStorageArchiveShape:practiceStorageArchiveShape)({version:1,registerId,records:packed.volumes.flatMap(x=>x.records)},registerId);
- if(packed.setId!==p.documentSetId||packed.count!==p.documentCount||await documentFileDigest(JSON.stringify(archive))!==p.documentChecksum)throw error("Separated document set mismatch");
- if(next.active.journal.registerId!==registerId)throw error("Register mismatch");
- checkCombinedDocuments({journal:{entries:[...next.archived.journal.entries,...next.active.journal.entries]},catalog:next.active.catalog},archive,registerId,{expanded:true});
- separatedLayout(archive,p.historicalIds,next.active.journal.firstSequence,periodPartitioned);
- const periodPlacements=periodPartitioned?await sealedDocumentPlacements(periodTexts,periodPassword,next.active,archive,p.historicalIds):[];
- if(periodPartitioned&&await documentFileDigest(JSON.stringify(periodPlacements))!==p.periodPlacementChecksum)throw error("Historical period placement checksum mismatch");
- return {next,archive,historicalIds:p.historicalIds,periodPartitioned,periodPlacements}
-}
-function separatedCounts(v){
- return {archivedEntries:v.next.archived.journal.entries.length,activeEntries:v.next.active.journal.entries.length,nextSequence:v.next.active.journal.nextSequence,documents:v.archive.records.length,historical:v.historicalIds.length,unfiled:v.archive.records.length-v.historicalIds.length,periodPartitioned:v.periodPartitioned,pendingId:v.next.active.journal.pending?.id??null,cashPendingId:v.next.active.cashbook.pending?.id??null}
 }
 async function verifyRollingSeparatedPracticeBackup(periodTexts,controlText,activeText,documentTexts,opts={}){
  const v=await decodeRollingSeparatedPracticeBackup(periodTexts,controlText,activeText,documentTexts,opts);
