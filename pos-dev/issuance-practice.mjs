@@ -1,13 +1,18 @@
 // Isolated synthetic issuance UI. No real issuance or print action.
 import {openJournal} from "./journal.mjs";
 import {issuerAtDate} from "./core.mjs";
+import {decodeIssuanceBackup,issuanceBackupSummary} from "./issuance-backup.mjs";
+import {BACKUP_LIMITS} from "./backup.mjs";
 const $=id=>document.getElementById(id),registerId="eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",name="ogb-pos-development-tax-issuance-ui-v1",marker="ogb-pos-issuance-ui-v1",opts={registerId,name,experimentalTax:true,experimentalPartialReturn:true,experimentalIssuance:true},nf=new Intl.NumberFormat("ja-JP"),yen=n=>nf.format(n)+"円";
 const names={receipt:"通常領収書",standard:"適格請求書",simplified:"適格簡易請求書",return:"適格返還請求書",current:"現行",superseded:"訂正済み",cancelled:"取消済み","not-requested":"未出力",pending:"未確認",unknown:"結果不明",delivered:"確認済み",issue:"発行",correct:"訂正",output:"出力要求",cancel:"取消"};
-let db=null,busy=false,selectedTx=null,selectedDoc=null,plan=null,page=1,pages=1,txAfter=0,txNext=false;
+let db=null,busy=false,locked=true,restorePlan=null,selectedTx=null,selectedDoc=null,plan=null,page=1,pages=1,txAfter=0,txNext=false;
 const el=(tag,content)=>{const x=document.createElement(tag);if(content!==undefined)x.textContent=content;return x};
 function button(label,fn){const b=el("button",label);b.type="button";b.onclick=task(fn);return b}
 function notice(s){$("issueStatus").textContent=s}
-function sync(){ $("issueWorkspace").disabled=busy||!db;$("issueInitialize").disabled=busy;$("issueTxPrev").disabled=txAfter===0;$("issueTxNext").disabled=!txNext;$("issuePrev").disabled=page<=1;$("issueNext").disabled=page>=pages;$("issueCommit").disabled=!plan;$("issueActionPreview").disabled=!selectedDoc||selectedDoc.selected.status!=="current";$("issueRefund").disabled=selectedTx?.event.kind!=="sale"}
+function sync(){ $("issueWorkspace").disabled=busy||!db||locked;$("issueInitialize").disabled=busy||!!restorePlan;
+ $("issueBackupControls").disabled=busy||!db||locked;$("issueRestoreControls").disabled=busy;
+ $("issueBackupVerify").disabled=!db||locked;$("issueRestoreApply").disabled=!restorePlan;
+ $("issueRecoveryNotice").textContent=locked?"台帳は未作成、または復旧が必要です。保存ファイルを確認して復元してください。":"現在の台帳に対する完全一致確認が可能です。復元は空の初期台帳に限ります。";$("issueTxPrev").disabled=txAfter===0;$("issueTxNext").disabled=!txNext;$("issuePrev").disabled=page<=1;$("issueNext").disabled=page>=pages;$("issueCommit").disabled=!plan;$("issueActionPreview").disabled=!selectedDoc||selectedDoc.selected.status!=="current";$("issueRefund").disabled=selectedTx?.event.kind!=="sale"}
 function discard(){plan=null;$("issueReview").hidden=true;$("issueReviewBody").replaceChildren();sync()}
 function task(fn){return async()=>{if(busy)return;busy=true;sync();try{await fn()}catch(e){discard();notice("処理を中止しました："+e.message)}finally{busy=false;sync()}}}
 const day=()=>new Intl.DateTimeFormat("sv-SE",{timeZone:"Asia/Tokyo",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
@@ -17,10 +22,18 @@ async function configure(){
  if(!c.issuerHistory?.length)await db.saveIssuerProfile(c.revision,{effectiveFrom:"2020-01-01",issuer:{name:"架空のOGB練習商店",registrationNumber:"T0000000000000",simplifiedEligible:true}},"issuer-profile-verified")
 }
 async function start(){
- try{db=await openJournal({...opts,allowCreate:false});localStorage.setItem(marker,"initialized");await refresh();notice("試験専用台帳を確認しました。")}
- catch(e){db?.close();db=null;if(e.message==="Existing register database missing"&&localStorage.getItem(marker)===null){$("issueSetup").hidden=false;notice("新規の試験専用台帳を作成できます。")}else{notice("試験台帳を確認できません。新規作成は停止しました。 "+e.message)}}
+ const saved=localStorage.getItem(marker);
+ try{
+  db=await openJournal({...opts,allowCreate:false});
+  if(saved!=="initialized"){locked=true;notice("初期設定・復元の中断を検出しました。保存ファイルで復旧してください。");return}
+  await refresh();locked=false;notice("試験専用台帳を確認しました。")
+ }catch(e){
+  db?.close();db=null;locked=true;
+  if(e.message==="Existing register database missing"&&saved===null){$("issueSetup").hidden=false;notice("新規の試験専用台帳を作成、または保存ファイルから復元できます。")}
+  else{if(e.message==="Existing register database missing")localStorage.setItem(marker,"restore-required");notice("試験台帳を確認できません。新規作成は停止しました。 "+e.message)}
+ }
 }
-$("issueInitialize").onclick=task(async()=>{if(db||localStorage.getItem(marker)!==null)throw Error("初期化済み、または復旧が必要です");if(!confirm("架空取引専用の新規台帳を作成しますか？"))return;localStorage.setItem(marker,"initializing");db=await openJournal(opts);await configure();localStorage.setItem(marker,"initialized");$("issueSetup").hidden=true;await refresh();notice("試験台帳を作成しました。")});
+$("issueInitialize").onclick=task(async()=>{if(db||restorePlan||localStorage.getItem(marker)!==null)throw Error("初期化済み、または復旧が必要です");if(!confirm("架空取引専用の新規台帳を作成しますか？"))return;localStorage.setItem(marker,"initializing");$("issueSetup").hidden=true;db=await openJournal(opts);await configure();await refresh();localStorage.setItem(marker,"initialized");locked=false;notice("試験台帳を作成しました。")});
 async function refresh(){
  const state=await db.recover(),cash=await db.readCash(),last=cash.book.days.at(-1);
  $("issueCashStatus").textContent=last?last.date+" ／ "+(last.close?"締め済み":"営業中")+" ／ 試験現金 "+yen(cash.totals.expected):"試験営業日未開始";
@@ -74,4 +87,57 @@ $("issueActionPreview").onclick=task(async()=>{if(!selectedDoc||selectedDoc.sele
 $("issueCommit").onclick=task(async()=>{if(!plan||!confirm("練習用の発行記録を確定しますか？"))return;const p=plan;discard();const result=await db.commitIssuanceCommand(p.token,"issuance-simulation-commit-verified");await refresh();if(result.event.document)await detail(result.event.document.documentId);notice("試験確定完了。実際の発行・印刷は行っていません。")});
 $("issueDiscard").onclick=()=>{discard();notice("確定前確認を取り消しました。")};
 for(const id of ["issueMode","issueRecipient","issueEvidence","issueRounding","issueAction","issueCorrectRecipient","issueReason","issueQuery","issueTxFrom","issueTxTo","issueFrom","issueTo","issueMin","issueMax","issueFilterMode","issueFilterStatus","issueFilterDelivery"])$(id).addEventListener("input",discard);
+// Restore plan is UI-local; input changes discard it. The backend also
+// revalidates the complete payload and pristine target in its write transaction.
+function backupNotice(v){$("issueBackupStatus").textContent=v}
+function discardRestore(){restorePlan=null;sync()}
+function backupTask(fn){return task(async()=>{try{await fn()}catch(e){discardRestore();backupNotice("処理を中止しました："+e.message)}finally{$("issueBackupPassword").value="";$("issueBackupRepeat").value="";$("issueBackupReadPassword").value=""}})}
+const passwordOf=id=>$(id).value||undefined;
+async function readBackup(){
+ const f=$("issueBackupFile").files[0],max=4*Math.ceil((BACKUP_LIMITS.bytes+16)/3)+1024;
+ if(!f||!f.size||f.size>max)throw Error("保存ファイルの種類・容量を確認してください");
+ return {text:new TextDecoder("utf-8",{fatal:true}).decode(await f.arrayBuffer()),password:passwordOf("issueBackupReadPassword")}
+}
+function describe(s){return "取引 "+s.transactions+"件 ／ 帳票 "+s.documents+"件 ／ 発行履歴 "+s.issuanceEvents+"件 ／ 次回発行番号 "+s.nextNumber+" ／ 未確認出力 "+s.unresolvedOutputs+"件"+(s.pendingId||s.cashPendingId?" ／ 未確定現金処理あり":"")}
+function downloadBackup(text){
+ const url=URL.createObjectURL(new Blob([text],{type:"application/json"})),a=el("a");
+ a.href=url;a.download="OGB-POS-ISSUANCE-PRACTICE-"+day()+"-"+crypto.randomUUID()+".json";document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)
+}
+$("issueBackupSave").onclick=backupTask(async()=>{
+ discard();discardRestore();if(!db||locked)throw Error("台帳が利用できません");
+ const password=passwordOf("issueBackupPassword");if((password??"")!==$("issueBackupRepeat").value)throw Error("保存パスワードが一致しません");
+ if(!password&&!confirm("暗号化なしで試験バックアップを保存しますか？"))return;
+ const text=await db.exportIssuanceSimulationBackup({password});downloadBackup(text);backupNotice("保存操作を実行しました。実際の保存先を確認し、保存したファイルで照合してください。")
+});
+$("issueBackupVerify").onclick=backupTask(async()=>{
+ discardRestore();if(!db||locked)throw Error("台帳が利用できません");const f=await readBackup(),s=await db.verifyIssuanceSimulationBackup(f.text,{password:f.password});backupNotice("完全一致を確認（確認時点）："+describe(s))
+});
+$("issueRestoreCheck").onclick=backupTask(async()=>{
+ discard();discardRestore();const f=await readBackup(),options={password:f.password},payload=await decodeIssuanceBackup(f.text,registerId,options),summary=issuanceBackupSummary(payload,registerId);
+ if(payload.full.catalog.issuerHistory?.some(v=>v.issuer.registrationNumber!=="T0000000000000"||v.issuer.name!=="架空のOGB練習商店"))throw Error("この画面の固定架空発行者の保存ファイルではありません");
+ if(db){
+  try{const p=await db.previewIssuanceSimulationRestore(f.text,options);restorePlan={...f,token:p.token}}
+  catch(e){if(!locked||localStorage.getItem(marker)!=="restoring")throw e;await db.verifyIssuanceSimulationBackup(f.text,options);restorePlan={...f,verifyOnly:true}}
+ }else{
+  // Do not create a database at preview time, even after loss.
+  restorePlan={...f,create:true}
+ }
+ backupNotice("復元前確認："+describe(summary)+"。まだ台帳を書き換えていません。")
+});
+$("issueRestoreApply").onclick=backupTask(async()=>{
+ const p=restorePlan;if(!p||!confirm("確認した試験台帳を復元しますか？ 既存の記録は上書きしません。"))return;
+ discardRestore();discard();locked=true;localStorage.setItem(marker,"restoring");$("issueSetup").hidden=true;sync();
+ if(p.create)db=await openJournal(opts);
+ if(!db)throw Error("試験台帳を開けません");
+ if(p.verifyOnly){await db.verifyIssuanceSimulationBackup(p.text,{password:p.password})}
+ else{
+  const token=p.create?(await db.previewIssuanceSimulationRestore(p.text,{password:p.password})).token:p.token;
+  await db.restoreIssuanceSimulationBackup(token,"issuance-simulation-restore-verified");
+  await db.verifyIssuanceSimulationBackup(p.text,{password:p.password})
+ }
+ selectedTx=null;selectedDoc=null;txAfter=0;page=1;$("issueDetail").hidden=true;$("issueSelectedTx").textContent="取引未選択";
+ for(const id of ["issueQuery","issueTxFrom","issueTxTo","issueFrom","issueTo","issueMin","issueMax","issueFilterMode","issueFilterStatus","issueFilterDelivery"])$(id).value="";
+ await refresh();localStorage.setItem(marker,"initialized");locked=false;backupNotice("復元完了：全取引・発行履歴の完全一致を確認しました。未確定の試験現金処理があれば確認してください。");notice("試験台帳の復元が完了しました。")
+});
+for(const id of ["issueBackupFile","issueBackupReadPassword"])$(id).addEventListener("input",()=>{discardRestore();backupNotice("")});
 await task(start)();
