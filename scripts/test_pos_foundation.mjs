@@ -193,3 +193,25 @@ import {emptyIssuanceSimulation,validateIssuanceSimulation,previewIssuanceSimula
  assert.throws(()=>previewIssuanceSimulation(empty,{...issue,mode:"return-review"},resolve));
  console.log("PASS isolated issuance simulation: explicit commit, registration gate, immutable number and snapshot, idempotence, output resolution, correction and cancellation, replay and tamper rejection");
 }
+
+import {makeReturnIssuanceCandidate,validateReturnIssuanceCandidate} from '../pos-dev/return-issuance-simulation.mjs';
+{
+ const at="2026-12-03T01:00:00.000Z",registrationEvidence={environment:"issuance-simulation",status:"registered",registrationNumber:invoiceIssuer.registrationNumber,validFrom:"2026-01-01",validThrough:null,checkedAt:at,reference:"synthetic fixture only"};
+ const originalEntry={sequence:1,event:roundingSale},context={entry:retEntry,originalEntry,priorReturnEntries:[],issuerHistory:ih,registrationEvidence},cmd={at,recipient:"返品購入者",roundingConfirmation:"simulated-return-rounding-reviewed"};
+ const first=makeReturnIssuanceCandidate(cmd,context);
+ assert.equal(first.draft.refund,7);assert.equal(first.draft.internalTax,1);assert.equal(first.draft.documentTax,0);assert.equal(first.draft.deliveryObligation,"not-determined");assert.equal(first.draft.registrationVerified,false);assert.equal(first.draft.originalId,roundingSale.id);assert.equal(first.draft.returnId,roundingReturn.id);assert.equal(first.draft.lines[0].name,roundingReturn.lines[0].name);
+ assert.deepEqual(validateReturnIssuanceCandidate(JSON.parse(JSON.stringify(first)),cmd,context),first);
+ assert.throws(()=>makeReturnIssuanceCandidate({...cmd,roundingConfirmation:null},context));
+ assert.throws(()=>makeReturnIssuanceCandidate(cmd,{...context,registrationEvidence:null}));
+ assert.throws(()=>makeReturnIssuanceCandidate(cmd,{...context,registrationEvidence:{...registrationEvidence,validThrough:"2026-12-02"}}));
+ assert.throws(()=>makeReturnIssuanceCandidate(cmd,{...context,entry:{...retEntry,event:{...roundingReturn,refund:8}}}));
+ assert.throws(()=>makeReturnIssuanceCandidate(cmd,{...context,originalEntry:{sequence:2,event:roundingSale}}));
+ assert.throws(()=>validateReturnIssuanceCandidate({...first,draft:{...first.draft,documentTax:1}},cmd,context));
+ const lastCtx={...context,entry:{sequence:3,event:lastReturn},priorReturnEntries:[retEntry]},lastCmd={...cmd,roundingConfirmation:null};
+ const last=makeReturnIssuanceCandidate(lastCmd,lastCtx);assert.equal(last.draft.refund,7);assert.equal(last.draft.requiresRoundingReview,false);
+ assert.throws(()=>makeReturnIssuanceCandidate(lastCmd,{...lastCtx,priorReturnEntries:[]}));
+ assert.throws(()=>makeReturnIssuanceCandidate(lastCmd,{...lastCtx,priorReturnEntries:[{...retEntry,sequence:3}]}));
+ const legacyCtx={...context,entry:{sequence:2,event:reverse},originalEntry:{sequence:1,event:s}};
+ const legacy=makeReturnIssuanceCandidate({...cmd,roundingConfirmation:null},legacyCtx);assert.equal(legacy.draft.refund,516);assert.equal(legacy.draft.lines.length,2);assert.equal(legacy.draft.lines.filter(l=>l.reduced).length,1);
+ console.log("PASS return issuance candidate: committed context, prior returns, legacy reversal, explicit rounding review, registration gate and immutable amounts");
+}
