@@ -209,7 +209,20 @@ const archiveResult=await ipage.evaluate(async()=>{
  if(JSON.stringify(await chainTarget.readDocumentArchive())!==JSON.stringify(baselineDocs)||JSON.stringify(await chainTarget.readReportingSnapshot())!==JSON.stringify(baselineJournal))throw Error("Document period export changed ledger");
  const unverified=await chainTarget.listDocumentPeriodReceipts(periods,periodOpts);
  if(JSON.stringify(unverified.map(x=>x.status))!==JSON.stringify(["unverified","unverified","active"]))throw Error("Initial document receipt status");
- const receiptOne=await chainTarget.previewDocumentPeriodReceipt(periods,1,periodOne.text,periodOpts);
+ const {encodePracticeArchive:legacyPeriodEncode}=await import("/pos-dev/core.mjs");
+ const legacyPeriod=await legacyPeriodEncode({version:1,registerId:reg,records:baselineDocs.records.filter(x=>x.sequence<periodList[0].nextSequence)},reg);
+ if((await chainTarget.verifyDocumentPeriod(periods,1,legacyPeriod,{periodPassword:password})).scopeBound!==false)throw Error("Legacy period verification classification");
+ await reject(()=>chainTarget.previewDocumentPeriodReceipt(periods,1,legacyPeriod,{periodPassword:password}));
+ const scopedPlain=await chainTarget.exportDocumentPeriod(periods,1,{periodPassword:password});
+ const scopedValue=JSON.parse(scopedPlain.text);if(scopedValue.payload.scope.number!==1||scopedValue.payload.scope.periodChecksum!==periodList[0].periodChecksum)throw Error("Period scope not embedded");
+ scopedValue.payload.scope.number=2;
+ await reject(()=>chainTarget.verifyDocumentPeriod(periods,1,JSON.stringify(scopedValue),{periodPassword:password}));
+ const periodVolumes=await chainTarget.exportDocumentPeriodVolumes(periods,1,{...periodOpts,maxRows:1}),periodVolumeTexts=periodVolumes.files.map(f=>f.text);
+ if(periodVolumes.volumes!==2||!(await chainTarget.verifyDocumentPeriodVolumes(periods,1,periodVolumes.controlText,periodVolumeTexts.slice().reverse(),periodOpts)).scopeBound)throw Error("Period volume exact scope verification");
+ await reject(()=>chainTarget.verifyDocumentPeriodVolumes(periods,2,periodVolumes.controlText,periodVolumeTexts,periodOpts));
+ await reject(()=>chainTarget.verifyDocumentPeriodVolumes(periods,1,periodVolumes.controlText,periodVolumeTexts.slice(1),periodOpts));
+ await reject(()=>chainTarget.verifyDocumentPeriodVolumes(periods,1,periodVolumes.controlText,periodVolumeTexts,{...periodOpts,password:"wrong-password"}));
+ const receiptOne=await chainTarget.previewDocumentPeriodVolumeReceipt(periods,1,periodVolumes.controlText,periodVolumeTexts.slice().reverse(),periodOpts);
  if((await chainTarget.listDocumentPeriodReceipts(periods,periodOpts))[0].receipt!==null)throw Error("Receipt preview wrote data");
  await reject(()=>chainTarget.recordDocumentPeriodReceipt(receiptOne.token,"wrong-confirmation"));
  await chainTarget.recordDocumentPeriodReceipt(receiptOne.token,"practice-document-period-receipt-verified");await reject(()=>chainTarget.recordDocumentPeriodReceipt(receiptOne.token,"practice-document-period-receipt-verified"));
@@ -241,6 +254,9 @@ const archiveResult=await ipage.evaluate(async()=>{
  await reject(()=>chainTarget.relocateDocumentPeriod(move.token,"practice-document-period-relocation-verified"));
  const layoutAfter=await chainTarget.readDocumentStorageLayout();if(layoutAfter.version!==5||layoutAfter.historical!==3||layoutAfter.unfiled!==2||layoutAfter.bytes!==layoutBefore.bytes)throw Error("Split document layout");
  const capBefore=layoutBefore.capacity,capAfter=layoutAfter.capacity;
+ const perPeriodStorage=await chainTarget.listDocumentPeriodStorage(periods,periodOpts);
+ if(JSON.stringify(perPeriodStorage.map(x=>[x.number,x.historical.count,x.unfiled.count,x.allRelocated]))!==JSON.stringify([[1,3,0,true],[2,0,1,false],[3,0,1,false]]))throw Error("Per-period storage layout");
+ if(perPeriodStorage[0].historical.recordBytes!==capAfter.historical.recordBytes)throw Error("Per-period storage bytes");
  if(capBefore.historical.count!==0||capAfter.historical.count!==3||capAfter.unfiled.count!==2||capAfter.aggregate.count!==5||capAfter.aggregate.archiveBytes!==layoutAfter.bytes||capAfter.historical.recordBytes+capAfter.unfiled.recordBytes!==capAfter.aggregate.recordBytes||capAfter.aggregate.recordBytes!==capBefore.aggregate.recordBytes||!capAfter.aggregateLimitEnforced||capAfter.unfiled.remainingRecords!==9998)throw Error("Independent document capacity accounting");
  if(capAfter.historical.recordBytes!==allBeforeMove.records.filter(x=>x.sequence<periodList[0].nextSequence).reduce((n,x)=>n+new TextEncoder().encode(JSON.stringify(x)).length,0))throw Error("Historical document bytes mismatch");
  if(JSON.stringify(await chainTarget.readDocumentArchive())!==JSON.stringify(allBeforeMove)||JSON.stringify(await chainTarget.readReportingSnapshot())!==JSON.stringify(moneyBeforeMove))throw Error("Relocation changed records");
@@ -265,7 +281,7 @@ const archiveResult=await ipage.evaluate(async()=>{
  const lateAgain={...first,id:crypto.randomUUID(),createdAt:d3+"T07:00:00.000Z"};await chainTarget.saveDocumentRecord(lateAgain,"practice-document-verified");
  if((await chainTarget.readDocumentStorageLayout()).unfiled!==3||(await chainTarget.listDocumentPeriodReceipts(periods,periodOpts))[0].status!=="stale")throw Error("Late copy storage or receipt");
  const afterLateCap=await chainTarget.readDocumentCapacitySummary();if(afterLateCap.historical.recordBytes!==fastCap.historical.recordBytes||afterLateCap.unfiled.recordBytes!==fastCap.unfiled.recordBytes+new TextEncoder().encode(JSON.stringify(lateAgain)).length)throw Error("Late copy area capacity update");
- const latestFile=await chainTarget.exportDocumentPeriod(periods,1,periodOpts),lateMove=await chainTarget.previewDocumentPeriodReceipt(periods,1,latestFile.text,periodOpts);
+ const latestFile=await chainTarget.exportDocumentPeriodVolumes(periods,1,{...periodOpts,maxRows:2}),lateMove=await chainTarget.previewDocumentPeriodVolumeReceipt(periods,1,latestFile.controlText,latestFile.files.map(x=>x.text),periodOpts);
  if((await chainTarget.relocateDocumentPeriod(lateMove.token,"practice-document-period-relocation-verified")).moved!==1)throw Error("Late copy relocation");
  const afterLateMoveCap=await chainTarget.readDocumentCapacitySummary();if(afterLateMoveCap.aggregate.recordBytes!==afterLateCap.aggregate.recordBytes||afterLateMoveCap.unfiled.recordBytes!==fastCap.unfiled.recordBytes||afterLateMoveCap.historical.recordBytes!==fastCap.historical.recordBytes+new TextEncoder().encode(JSON.stringify(lateAgain)).length)throw Error("Relocation capacity update");
  const beforeRestore=await chainTarget.readDocumentArchive(),backupSplit=await chainTarget.exportDocumentArchive({password}),addPlan=await chainTarget.previewDocumentArchive(backupSplit,{password});if(addPlan.duplicates!==6||addPlan.added!==0)throw Error("Split backup duplicate preview");await chainTarget.restoreDocumentArchive(addPlan.token,"practice-document-archive-verified");
@@ -337,7 +353,7 @@ const archiveResult=await ipage.evaluate(async()=>{
  if(JSON.stringify(await expandedTarget.readDocumentCapacitySummary())!==JSON.stringify(expandedCap)||JSON.stringify(await expandedTarget.readDocumentArchive())!==JSON.stringify(await separatedTarget.readDocumentArchive()))throw Error("Expanded restore differs");
  expandedTarget.close();separatedTarget.close();volumeTarget.close();splitRestored.close();chainTarget.close();source.close();
  const legacy=await openJournal({registerId:reg,name:"ogb-pos-development-ordinary-combined-refusal"});await reject(()=>legacy.previewCombinedPracticeRestore(combined,{password}));legacy.close();db.close();return records.records.length;
-});assert.equal(archiveResult,2);console.log("PASS "+name+" document period grouping, persistent receipt verification, atomic historical row relocation, search, duplicate prevention, combined recovery, encrypted multi-volume journal restore, persistent area capacity, v4 migration, atomic separated-layout recovery and 10001 actual stored documents with independent limits");
+});assert.equal(archiveResult,2);console.log("PASS "+name+" document period grouping, persistent receipt verification, atomic historical row relocation, search, duplicate prevention, combined recovery, encrypted multi-volume journal restore, persistent area capacity, v4 migration, atomic separated-layout recovery 10001 actual stored documents with independent limits, period-bound backup and multi-volume period verification");
 
  // Exercise the document partition UI, restoring the original transaction ledger first.
  await ipage.locator("#documentArchivePartsPassword").fill("document-parts-ui-password");await ipage.locator("#documentArchivePartsRepeat").fill("wrong-password-repeat");await ipage.locator("#documentArchivePartsCreate").click();await ipage.waitForFunction(()=>document.getElementById("documentArchivePartsSaveStatus").textContent.includes("一致しません"));assert.equal(await ipage.locator("#documentArchivePartsPassword").inputValue(),"");
