@@ -293,3 +293,20 @@ import {searchIssuanceSimulation,readIssuanceDocumentHistory} from '../pos-dev/i
  assert.throws(()=>readIssuanceDocumentHistory(ledger,resolve,crypto.randomUUID()));const forged=JSON.parse(old);forged.events[0].document.draft.total++;assert.throws(()=>searchIssuanceSimulation(forged,resolve,{}));
  console.log("PASS issuance read-only search: date and amount ranges, recipient normalization, exact number, delivery and correction history, paging, tamper and invalid filter refusal");
 }
+
+import {issuancePrintPaper,makeIssuancePrintModel} from '../pos-dev/issuance-print.mjs';
+{
+ const at="2026-12-03T01:00:00.000Z",registrationEvidence={environment:"issuance-simulation",status:"registered",registrationNumber:invoiceIssuer.registrationNumber,validFrom:"2026-01-01",validThrough:null,checkedAt:at,reference:"synthetic fixture only"};
+ const originalEntry={sequence:1,event:roundingSale},resolve=transactionId=>transactionId===roundingSale.id?{entry:originalEntry,issuerHistory:ih,registrationEvidence}:transactionId===roundingReturn.id?{entry:retEntry,originalEntry,priorReturnEntries:[],issuerHistory:ih,registrationEvidence}:null;
+ for(const mode of ["receipt","standard","simplified"]){
+  const command={requestId:crypto.randomUUID(),type:"issue",at,transactionId:roundingSale.id,mode,recipient:mode==="standard"?"架空購入者":""},ledger=applyIssuanceSimulation(emptyIssuanceSimulation(registerId),command,"issuance-simulation-verified",resolve).ledger,old=JSON.stringify(ledger);
+  const models=["58","80","a4"].map(paper=>makeIssuancePrintModel(ledger,resolve,command.requestId,{paper}));
+  assert.deepEqual(models.map(m=>m.layout.contentWidth),[48,72,190]);assert.ok(models.every(m=>m.notice==="練習用・発行不可"&&m.total===roundingSale.cart.total&&m.tax===roundingSale.cart.tax&&m.number===models[0].number));
+  assert.equal(models[0].registrationNumber,mode==="receipt"?"":invoiceIssuer.registrationNumber);assert.equal(models[0].lines.length,roundingSale.cart.lines.length);assert.equal(models[0].payment.received,roundingSale.payment.received);assert.equal(JSON.stringify(ledger),old);
+  const forged=JSON.parse(old);forged.events[0].document.draft.total++;assert.throws(()=>makeIssuancePrintModel(forged,resolve,command.requestId));
+ }
+ const command={requestId:crypto.randomUUID(),type:"issue",at,transactionId:roundingReturn.id,mode:"return",recipient:"架空",roundingConfirmation:"simulated-return-rounding-reviewed"},ledger=applyIssuanceSimulation(emptyIssuanceSimulation(registerId),command,"issuance-simulation-verified",resolve).ledger;
+ const model=makeIssuancePrintModel(ledger,resolve,command.requestId,{paper:"58",contentWidth:42});assert.equal(model.total,7);assert.equal(model.tax,0);assert.equal(model.roundingReview.internalTax,1);assert.equal(model.originalId,roundingSale.id);assert.equal(model.payment,null);
+ assert.throws(()=>issuancePrintPaper("58",55));assert.throws(()=>issuancePrintPaper("80",72.5));assert.throws(()=>issuancePrintPaper("a4",200));assert.throws(()=>issuancePrintPaper("unknown"));assert.throws(()=>makeIssuancePrintModel(ledger,resolve,crypto.randomUUID()));
+ console.log("PASS issuance print model: all document types, 58/80/A4 widths, immutable amounts, return rounding and tamper refusal");
+}

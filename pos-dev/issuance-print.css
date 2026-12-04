@@ -1,0 +1,94 @@
+/* Isolated practice layout only. Browser driver controls actual media size. */
+.issuance-print-paper{box-sizing:border-box;background:white;color:black;font-family:system-ui,sans-serif;font-size:10pt;line-height:1.45;max-width:100%;margin:0 auto;overflow-wrap:anywhere;word-break:normal}
+.issuance-print-paper *{box-sizing:border-box;max-width:100%}
+.issuance-print-paper h2,.issuance-print-paper h3,.issuance-print-paper p{margin:0 0 2mm}
+.issuance-print-paper h2{text-align:center;font-size:13pt}
+.issuance-print-paper h3{font-size:10pt;border-bottom:1px solid black}
+.issuance-print-warning{text-align:center;font-weight:700;border:1px solid black;padding:1mm}
+.issuance-print-block{margin:0 0 3mm;padding:0;border:0;border-radius:0;background:white}
+.issuance-print-pair{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:1mm;margin:0 0 1mm;break-inside:avoid}
+.issuance-print-pair span:last-child{text-align:right}
+.issuance-print-line{border-bottom:1px solid #999;margin:0 0 1.5mm;padding-bottom:1mm;break-inside:avoid}
+.issuance-print-line p{margin:0 0 .5mm}
+.issuance-print-amount{text-align:right;font-variant-numeric:tabular-nums;font-weight:700}
+.issuance-print-paper[data-paper="58"]{font-size:9pt}.issuance-print-paper[data-paper="58"] h2{font-size:11pt}
+.issuance-print-paper[data-paper="a4"]{font-size:11pt}.issuance-print-paper[data-paper="a4"] h2{font-size:16pt}
+.issuance-width-40{width:40mm}
+.issuance-width-41{width:41mm}
+.issuance-width-42{width:42mm}
+.issuance-width-43{width:43mm}
+.issuance-width-44{width:44mm}
+.issuance-width-45{width:45mm}
+.issuance-width-46{width:46mm}
+.issuance-width-47{width:47mm}
+.issuance-width-48{width:48mm}
+.issuance-width-49{width:49mm}
+.issuance-width-50{width:50mm}
+.issuance-width-51{width:51mm}
+.issuance-width-52{width:52mm}
+.issuance-width-53{width:53mm}
+.issuance-width-54{width:54mm}
+.issuance-width-55{width:55mm}
+.issuance-width-56{width:56mm}
+.issuance-width-57{width:57mm}
+.issuance-width-58{width:58mm}
+.issuance-width-59{width:59mm}
+.issuance-width-60{width:60mm}
+.issuance-width-61{width:61mm}
+.issuance-width-62{width:62mm}
+.issuance-width-63{width:63mm}
+.issuance-width-64{width:64mm}
+.issuance-width-65{width:65mm}
+.issuance-width-66{width:66mm}
+.issuance-width-67{width:67mm}
+.issuance-width-68{width:68mm}
+.issuance-width-69{width:69mm}
+.issuance-width-70{width:70mm}
+.issuance-width-71{width:71mm}
+.issuance-width-72{width:72mm}
+.issuance-width-73{width:73mm}
+.issuance-width-74{width:74mm}
+.issuance-width-75{width:75mm}
+.issuance-width-76{width:76mm}
+.issuance-width-150{width:150mm}
+.issuance-width-151{width:151mm}
+.issuance-width-152{width:152mm}
+.issuance-width-153{width:153mm}
+.issuance-width-154{width:154mm}
+.issuance-width-155{width:155mm}
+.issuance-width-156{width:156mm}
+.issuance-width-157{width:157mm}
+.issuance-width-158{width:158mm}
+.issuance-width-159{width:159mm}
+.issuance-width-160{width:160mm}
+.issuance-width-161{width:161mm}
+.issuance-width-162{width:162mm}
+.issuance-width-163{width:163mm}
+.issuance-width-164{width:164mm}
+.issuance-width-165{width:165mm}
+.issuance-width-166{width:166mm}
+.issuance-width-167{width:167mm}
+.issuance-width-168{width:168mm}
+.issuance-width-169{width:169mm}
+.issuance-width-170{width:170mm}
+.issuance-width-171{width:171mm}
+.issuance-width-172{width:172mm}
+.issuance-width-173{width:173mm}
+.issuance-width-174{width:174mm}
+.issuance-width-175{width:175mm}
+.issuance-width-176{width:176mm}
+.issuance-width-177{width:177mm}
+.issuance-width-178{width:178mm}
+.issuance-width-179{width:179mm}
+.issuance-width-180{width:180mm}
+.issuance-width-181{width:181mm}
+.issuance-width-182{width:182mm}
+.issuance-width-183{width:183mm}
+.issuance-width-184{width:184mm}
+.issuance-width-185{width:185mm}
+.issuance-width-186{width:186mm}
+.issuance-width-187{width:187mm}
+.issuance-width-188{width:188mm}
+.issuance-width-189{width:189mm}
+.issuance-width-190{width:190mm}
+@media print{.issuance-print-paper{margin:0 auto;max-width:100%;color:black;background:white}.issuance-print-block{break-inside:auto}.issuance-print-line,.issuance-print-pair{break-inside:avoid}.issuance-print-paper h3{break-after:avoid}}
