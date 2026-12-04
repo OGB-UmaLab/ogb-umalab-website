@@ -267,6 +267,8 @@ export const PRACTICE_ARCHIVE_LIMITS=Object.freeze({records:10000,bytes:32*1024*
 export const PRACTICE_STORAGE_LIMITS=Object.freeze({records:2*PRACTICE_ARCHIVE_LIMITS.records,bytes:2*PRACTICE_ARCHIVE_LIMITS.bytes});
 export function practiceArchiveShape(v,registerId){return boundedPracticeArchive(v,registerId,PRACTICE_ARCHIVE_LIMITS)}
 export function practiceStorageArchiveShape(v,registerId){return boundedPracticeArchive(v,registerId,PRACTICE_STORAGE_LIMITS)}
+export const PRACTICE_LONG_STORAGE_LIMITS=Object.freeze({records:3*PRACTICE_ARCHIVE_LIMITS.records,bytes:3*PRACTICE_ARCHIVE_LIMITS.bytes});
+export function practiceLongStorageArchiveShape(v,registerId){return boundedPracticeArchive(v,registerId,PRACTICE_LONG_STORAGE_LIMITS)}
 function boundedPracticeArchive(v,registerId,limits){
  exact(v,["version","registerId","records"]);if(v.version!==1||v.registerId!==uuid(registerId)||!Array.isArray(v.records)||v.records.length>limits.records)throw Error("Invalid practice archive");
  const ids=new Set(),records=Array.from(v.records,r=>{if(!r||r.kind!=="practice-document-copy"||r.registerId!==registerId||ids.has(uuid(r.id))||new TextEncoder().encode(JSON.stringify(r)).length>PRACTICE_DOCUMENT_MAX)throw Error("Invalid archive record");ids.add(r.id);return r});

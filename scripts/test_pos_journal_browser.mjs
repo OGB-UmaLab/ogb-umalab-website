@@ -389,10 +389,35 @@ const archiveResult=await ipage.evaluate(async()=>{
  const physicalRestoredStorage=await physicalRestore.listDocumentPeriodStorage(periods,periodOpts);
  if(JSON.stringify(physicalRestoredStorage)!==JSON.stringify(physicalStorage)||JSON.stringify(await physicalRestore.readDocumentArchive())!==JSON.stringify(await chainTarget.readDocumentArchive())||JSON.stringify(await physicalRestore.readDocumentCapacitySummary())!==JSON.stringify(await chainTarget.readDocumentCapacitySummary())||JSON.stringify(await physicalRestore.readReportingSnapshot())!==JSON.stringify(await chainTarget.readReportingSnapshot()))throw Error("Physical restore mismatch");
  if(!(await physicalRestore.verifyRollingSeparatedPracticeBackup(periods,physicalBackup.controlText,physicalBackup.activeText,physicalTexts,periodOpts)).periodPartitioned)throw Error("Restored physical backup verification");
- physicalRestore.close();
+ // Fill the first sealed area independently of the second, then fill normal storage.
+ const longHistoricalCopies=Array.from({length:9996},()=>({...first,id:crypto.randomUUID()}));
+ const longHistoryText=await encodePracticeArchive({version:1,registerId:reg,records:longHistoricalCopies},reg);
+ const longHistoryPlan=await physicalRestore.previewDocumentArchive(longHistoryText);if(longHistoryPlan.added!==9996)throw Error("Long history preview count");
+ await physicalRestore.restoreDocumentArchive(longHistoryPlan.token,"practice-document-archive-verified");
+ const historySet=await physicalRestore.exportDocumentPeriodVolumes(periods,1,{periodPassword:password});
+ const historyMove=await physicalRestore.previewDocumentPeriodVolumeReceipt(periods,1,historySet.controlText,historySet.files.map(x=>x.text),{periodPassword:password});
+ if((await physicalRestore.relocateDocumentPeriod(historyMove.token,"practice-document-period-relocation-verified")).moved!==9996)throw Error("Independent historical period relocation");
+ const longHistoryCap=await physicalRestore.readDocumentCapacitySummary();
+ if(longHistoryCap.version!==8||longHistoryCap.historical.count!==10001||longHistoryCap.unfiled.count!==1)throw Error("Independent historical period capacity");
+ const extraActiveCopies=Array.from({length:9999},()=>({...returnDoc,id:crypto.randomUUID()}));
+ const longActiveText=await encodePracticeArchive({version:1,registerId:reg,records:extraActiveCopies},reg),longActivePlan=await physicalRestore.previewDocumentArchive(longActiveText);
+ if(longActivePlan.total!==20001)throw Error("Long aggregate preview count");
+ await physicalRestore.restoreDocumentArchive(longActivePlan.token,"practice-document-archive-verified");
+ const longCap=await physicalRestore.readDocumentCapacitySummary(),longStorage=await physicalRestore.listDocumentPeriodStorage(periods,periodOpts);
+ if(longCap.version!==8||longCap.aggregate.count!==20001||longCap.unfiled.remainingRecords!==0||JSON.stringify(longStorage.map(x=>[x.number,x.historical.count,x.unfiled.count]))!==JSON.stringify([[1,10000,0],[2,1,0],[3,0,10000]]))throw Error("Long independent period capacity mismatch");
+ await reject(()=>physicalRestore.saveDocumentRecord({...returnDoc,id:crypto.randomUUID()},"practice-document-verified"));
+ const longSearch=await physicalRestore.searchDocumentArchive({page:999,pageSize:50});
+ if(longSearch.total!==20001||longSearch.records.length!==1||longSearch.records[0].id!==first.id)throw Error("Long archive search mismatch");
+ const longBackup=await physicalRestore.exportRollingSeparatedPracticeBackup(periods,{periodPassword:password});
+ if(longBackup.documents!==20001||!longBackup.periodPartitioned||longBackup.files.length!==4)throw Error("Long backup partition count");
+ const longTarget=await openJournal({...opts,name:"ogb-pos-development-rollover-tax-long-period-restore"});
+ const lp=await longTarget.previewRollingSeparatedPracticeRestore(periods,longBackup.controlText,longBackup.activeText,longBackup.files.map(x=>x.text).reverse(),{periodPassword:password});
+ await longTarget.restoreRollingSeparatedPracticeBackup(lp.token,"practice-rolling-separated-restore-verified");
+ if(JSON.stringify(await longTarget.readDocumentCapacitySummary())!==JSON.stringify(longCap)||JSON.stringify(await longTarget.listDocumentPeriodStorage(periods,periodOpts))!==JSON.stringify(longStorage)||JSON.stringify(await longTarget.readDocumentArchive())!==JSON.stringify(await physicalRestore.readDocumentArchive()))throw Error("Long period restore mismatch");
+ longTarget.close();physicalRestore.close();
  expandedTarget.close();separatedTarget.close();volumeTarget.close();splitRestored.close();chainTarget.close();source.close();
  const legacy=await openJournal({registerId:reg,name:"ogb-pos-development-ordinary-combined-refusal"});await reject(()=>legacy.previewCombinedPracticeRestore(combined,{password}));legacy.close();db.close();return records.records.length;
-});assert.equal(archiveResult,2);console.log("PASS "+name+" document period grouping, persistent receipt verification, atomic historical row relocation, search, duplicate prevention, combined recovery, encrypted multi-volume journal restore, persistent area capacity, v4 migration, atomic separated-layout recovery 10001 actual stored documents with independent limits, period-bound backup, multi-volume period verification and physical period key migration and physical period backup recovery");
+});assert.equal(archiveResult,2);console.log("PASS "+name+" document period grouping, persistent receipt verification, atomic historical row relocation, search, duplicate prevention, combined recovery, encrypted multi-volume journal restore, persistent area capacity, v4 migration, atomic separated-layout recovery 10001 actual stored documents with independent limits, period-bound backup, multi-volume period verification and physical period key migration and physical period backup recovery and 20001 actual documents across independent periods");
 
  // Exercise the document partition UI, restoring the original transaction ledger first.
  await ipage.locator("#documentArchivePartsPassword").fill("document-parts-ui-password");await ipage.locator("#documentArchivePartsRepeat").fill("wrong-password-repeat");await ipage.locator("#documentArchivePartsCreate").click();await ipage.waitForFunction(()=>document.getElementById("documentArchivePartsSaveStatus").textContent.includes("一致しません"));assert.equal(await ipage.locator("#documentArchivePartsPassword").inputValue(),"");
