@@ -149,13 +149,15 @@ $("documentLoad").onclick=guard(async()=>{
  const {entry,context,info}=await currentDocumentContext(),record=await decodePracticeDocument(new TextDecoder("utf-8",{fatal:true}).decode(await file.arrayBuffer()),entry,context);showDocumentCopy(record,info);$("invoiceStatus").textContent="保存した写しを元取引と照合しました。正式発行はできません。"
  }catch(e){$("invoiceStatus").textContent="読み込めません："+e.message}
 });
-let documentLegacyExportBlocked=false;
+let documentLegacyExportBlocked=false,periodUiPlan=null,periodMigrationUiPlan=null;
 function drawDocumentArchive(){
  const panel=$("documentArchivePanel");panel.hidden=!ready||!taxMode||!!pending;if(panel.hidden)return;
  const blocked=busy||!!pending||!!cashState?.book.pending;
  for(const x of panel.querySelectorAll("input,button"))x.disabled=blocked;
  $("documentArchiveExport").disabled=blocked||documentLegacyExportBlocked;$("documentArchivePartsCreate").disabled=blocked||documentLegacyExportBlocked;
  $("documentPeriodStoragePanel").hidden=!rollingMode||!rollingHead;
+ $("documentPeriodNumber").max=String(rollingHead?.number??1);
+ $("documentPeriodRecord").disabled=blocked||!periodUiPlan;$("documentPeriodRelocate").disabled=blocked||!periodUiPlan;$("documentPeriodMigrationApply").disabled=blocked||!periodMigrationUiPlan;
  $("documentArchiveApply").disabled=blocked||!documentArchivePlan;$("documentArchivePartsApply").disabled=blocked||!documentArchivePartsPlan;$("documentArchivePrev").disabled=blocked||documentPage<=1;$("documentArchiveNext").disabled=blocked||documentPage>=documentPages;
 }
 function invalidateDocumentArchivePlans(){documentArchivePlan=null;documentArchivePartsPlan=null;invalidateDocumentPeriodStorage();$("documentArchivePartsStatus").textContent=""}
@@ -169,10 +171,16 @@ function drawDocumentAreaCapacity(cap){
  }
  out.append(el("p",cap.historicalPerPeriodLimits?"確定期間ごと最大 "+nf.format(cap.historicalPerPeriodLimits.records)+"件・"+(cap.historicalPerPeriodLimits.bytes/1048576)+" MiB。全体上限も適用。":cap.aggregateLimitEnforced?"現在は旧全体上限を適用しています。":"通常領域と過去領域の上限を個別に管理しています。"));
 }
+function invalidatePeriodUiPlans(){
+ periodUiPlan=null;periodMigrationUiPlan=null;
+ $("documentPeriodActionStatus").textContent="";$("documentPeriodMigrationStatus").textContent="";
+}
 function invalidateDocumentPeriodStorage(){
  $("documentPeriodStorageRows").replaceChildren();$("documentPeriodStorageStatus").textContent="";
+ invalidatePeriodUiPlans()
 }
-for(const [field,event] of [["rollingFiles","change"],["rollingPeriodPassword","input"]])$(field).addEventListener(event,invalidateDocumentPeriodStorage);
+for(const [field,event] of [["rollingFiles","change"],["rollingPeriodPassword","input"]])$(field).addEventListener(event,()=>{invalidateDocumentPeriodStorage();drawDocumentArchive()});
+for(const [field,event] of [["documentPeriodNumber","input"],["documentPeriodControl","change"],["documentPeriodFiles","change"],["documentPeriodReadPassword","input"],["documentPeriodPassword","input"],["documentPeriodRepeat","input"]])$(field).addEventListener(event,()=>{invalidatePeriodUiPlans();drawDocumentArchive()});
 $("documentPeriodStorageCheck").onclick=guard(async()=>{
  invalidateDocumentPeriodStorage();
  const notice=$("documentPeriodStorageStatus");
@@ -181,6 +189,72 @@ $("documentPeriodStorageCheck").onclick=guard(async()=>{
   for(const row of rows)out.append(el("p",(row.sealed?"第"+row.number+"確定期間":"第"+row.number+"現行期間")+"　"+row.startDate+(row.endDate?" ～ "+row.endDate:"")+" ／ 合計 "+nf.format(row.count)+"件 ／ 過去領域 "+nf.format(row.historical.count)+"件 ／ 通常領域 "+nf.format(row.unfiled.count)+"件 ／ 期間別保管 "+nf.format(row.physicallyPartitioned)+"件 ／ "+(row.bytes/1048576).toFixed(2)+" MiB"));
   notice.textContent="照合完了：確認時点の "+rows.length+"期間。台帳は変更していません。"
  }catch(e){notice.textContent="照合できません。すべての確定期間ファイルとパスワードを確認してください："+e.message}
+});
+function selectedPeriodNumber(){
+ const n=Number($("documentPeriodNumber").value);
+ if(!rollingHead||!Number.isSafeInteger(n)||n<1||n>rollingHead.number)throw Error("確定済みの期間番号を指定してください");
+ return n
+}
+function periodUiOptions(password){return {periodPassword:$("rollingPeriodPassword").value||undefined,password}}
+function clearPeriodPasswords(){
+ $("documentPeriodPassword").value="";$("documentPeriodRepeat").value="";$("documentPeriodReadPassword").value="";
+}
+async function readPeriodDocumentFiles(){
+ const control=$("documentPeriodControl").files[0],files=Array.from($("documentPeriodFiles").files),max=4*Math.ceil((PRACTICE_ARCHIVE_LIMITS.bytes+2064)/3)+1024;
+ if(!control||control.size>16384||!files.length||files.length>PRACTICE_VOLUME_LIMITS.volumes+1||files.some(f=>f.size>max)||files.reduce((n,f)=>n+f.size,0)>4*Math.ceil(PRACTICE_VOLUME_LIMITS.inputBytes/3)+(PRACTICE_VOLUME_LIMITS.volumes+1)*2048)throw Error("管理ファイル・索引・全帳票ファイルを確認してください");
+ const read=async f=>new TextDecoder("utf-8",{fatal:true}).decode(await f.arrayBuffer()),texts=[];
+ for(const f of files)texts.push(await read(f));
+ return {control:await read(control),texts}
+}
+$("documentPeriodCreate").onclick=guard(async()=>{
+ invalidatePeriodUiPlans();const notice=$("documentPeriodSaveStatus"),list=$("documentPeriodDownloads");list.replaceChildren();notice.textContent="";
+ try{
+  const number=selectedPeriodNumber(),password=$("documentPeriodPassword").value||undefined;
+  if((password||"")!==$("documentPeriodRepeat").value)throw Error("パスワードが一致しません");
+  if(!password&&!confirm("暗号化なしで対象期間の帳票を保存しますか？"))return;
+  const output=await j.exportDocumentPeriodVolumes(await rollingInputs(),number,periodUiOptions(password)),prefix="OGB-POS-PRACTICE-PERIOD-"+String(number).padStart(3,"0")+"-",files=[{name:prefix+"CONTROL.json",text:output.controlText},...output.files.map(f=>({name:prefix+f.name,text:f.text}))];
+  let requested=0;
+  for(const [i,f] of files.entries()){
+   const label=i===0?"管理ファイル":i===1?"索引ファイル":"帳票ファイル "+(i-1);
+   const b=button(label+"を保存",()=>{downloadText(f.name,f.text);if(!b.dataset.requested){b.dataset.requested="true";requested++}notice.textContent="第"+number+"期間：保存操作 "+requested+" / "+files.length+"。実際の保存先を確認してください。";b.textContent=label+"：保存操作済み（再保存可能）"});
+   list.append(b)
+  }
+  notice.textContent="第"+number+"期間 "+output.count+"件 ／ "+files.length+"ファイル作成。すべて保存後、再選択して照合してください。"
+ }catch(e){notice.textContent="作成できません："+e.message}
+ finally{clearPeriodPasswords()}
+});
+$("documentPeriodVerify").onclick=guard(async()=>{
+ invalidatePeriodUiPlans();const notice=$("documentPeriodActionStatus");
+ try{
+  const number=selectedPeriodNumber(),files=await readPeriodDocumentFiles(),plan=await j.previewDocumentPeriodVolumeReceipt(await rollingInputs(),number,files.control,files.texts,periodUiOptions($("documentPeriodReadPassword").value||undefined));
+  periodUiPlan=plan;notice.textContent="照合完了：第"+number+"期間 "+plan.count+"件。台帳はまだ変更していません。"
+ }catch(e){notice.textContent="照合できません："+e.message}
+ finally{clearPeriodPasswords()}
+});
+function applyPeriodUi(relocate){return guard(async()=>{
+ const plan=periodUiPlan;if(!plan||!confirm("第"+plan.number+"期間の"+plan.count+"件について"+(relocate?"分離保管しますか？":"照合結果を記録しますか？")+"帳票は削除しません。"))return;
+ invalidatePeriodUiPlans();let result;
+ try{
+  result=await (relocate?j.relocateDocumentPeriod(plan.token,"practice-document-period-relocation-verified"):j.recordDocumentPeriodReceipt(plan.token,"practice-document-period-receipt-verified"))
+ }catch(e){$("documentPeriodActionStatus").textContent="処理を中止しました。再照合してください："+e.message;return}
+ await documentListArchive();
+ $("documentPeriodActionStatus").textContent=relocate?"分離保管完了：第"+plan.number+"期間 "+result.moved+"件を移動。帳票は削除していません。":"照合結果を記録しました：第"+plan.number+"期間 "+result.count+"件。";
+})}
+$("documentPeriodRecord").onclick=applyPeriodUi(false);
+$("documentPeriodRelocate").onclick=applyPeriodUi(true);
+$("documentPeriodMigrationCheck").onclick=guard(async()=>{
+ invalidatePeriodUiPlans();
+ try{
+  const plan=await j.previewDocumentPeriodStorageMigration(await rollingInputs(),periodUiOptions()),notice=$("documentPeriodMigrationStatus");
+  periodMigrationUiPlan=plan;notice.textContent="移行対象確認：過去帳票 "+plan.historical+"件 ／ "+plan.periods+"期間 ／ 移行済み "+plan.alreadyPartitioned+"件。台帳はまだ変更していません。"
+ }catch(e){$("documentPeriodMigrationStatus").textContent="確認できません："+e.message}
+});
+$("documentPeriodMigrationApply").onclick=guard(async()=>{
+ const plan=periodMigrationUiPlan;if(!plan||!confirm("過去帳票 "+plan.historical+"件の保存領域を期間別に整理しますか？ 帳票は削除しません。"))return;
+ invalidatePeriodUiPlans();
+ let result;try{result=await j.migrateDocumentPeriodStorage(plan.token,"practice-document-period-storage-migration-verified")}
+ catch(e){$("documentPeriodMigrationStatus").textContent="移行できません。再確認してください："+e.message;return}
+ await documentListArchive();$("documentPeriodMigrationStatus").textContent="移行完了："+result.moved+"件。帳票は削除していません。"
 });
 async function documentListArchive(){
  const result=await j.searchDocumentArchive({query:$("documentArchiveSearch").value,page:documentPage,pageSize:50}),rows=$("documentArchiveRows");rows.replaceChildren();documentPage=result.page;documentPages=result.pages;
