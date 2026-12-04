@@ -122,9 +122,16 @@ function readCatalog(){return transact("readonly",(c,s)=>catalogRead(c,c.done))}
 // Keep the existing backup shape (version 1). On-device version 2 stores
 // independent immutable rows in the existing state store. The old key becomes
 // a header, so older code fails closed rather than treating documents as absent.
-const DOCUMENT_ARCHIVE="practice-document-archive-v1",DOCUMENT_ROW="practice-document-row-v2",DOCUMENT_INDEX="practice-document-index-v3",DOCUMENT_HISTORICAL="practice-document-historical-v4";
+const DOCUMENT_ARCHIVE="practice-document-archive-v1",DOCUMENT_ROW="practice-document-row-v2",DOCUMENT_INDEX="practice-document-index-v3",DOCUMENT_HISTORICAL="practice-document-historical-v4",DOCUMENT_PERIOD_ROW="practice-document-period-row-v7";
 const docEmpty=()=>({version:1,registerId,records:[]}),docKey=recordId=>[DOCUMENT_ROW,id(recordId)],docRange=()=>IDBKeyRange.bound([DOCUMENT_ROW,""],[DOCUMENT_ROW,"\uffff"]);
 const historicalKey=recordId=>[DOCUMENT_HISTORICAL,id(recordId)],historicalRange=()=>IDBKeyRange.bound([DOCUMENT_HISTORICAL,""],[DOCUMENT_HISTORICAL,"\uffff"]);
+const periodRowKey=(number,recordId)=>[DOCUMENT_PERIOD_ROW,number,id(recordId)],periodRowRange=()=>IDBKeyRange.bound([DOCUMENT_PERIOD_ROW,0],[DOCUMENT_PERIOD_ROW,Number.MAX_SAFE_INTEGER,"\uffff"]);
+function periodLocator(group){return {number:group.number,firstSequence:group.firstSequence,nextSequence:group.nextSequence,periodChecksum:group.periodChecksum}}
+function checkedPeriodLocator(v,record){
+ exact(v,["number","firstSequence","nextSequence","periodChecksum"]);
+ if(!Number.isSafeInteger(v.number)||v.number<1||v.number>120||!Number.isSafeInteger(v.firstSequence)||v.firstSequence<1||!Number.isSafeInteger(v.nextSequence)||v.nextSequence<v.firstSequence||typeof v.periodChecksum!=="string"||!digestPattern.test(v.periodChecksum)||record&&(record.sequence<v.firstSequence||record.sequence>=v.nextSequence))throw error("Invalid historical document period locator");
+ return v
+}
 const indexKey=position=>[DOCUMENT_INDEX,position],indexRange=()=>IDBKeyRange.bound([DOCUMENT_INDEX,1],[DOCUMENT_INDEX,PRACTICE_STORAGE_LIMITS.records]);
 function docIndex(record,position){return {position,id:record.id,sequence:record.sequence,businessDate:record.businessDate,recipient:record.recipient,issuerName:record.document?.issuerName??"",mode:record.mode}}
 function checkedDocIndex(row,position){
@@ -136,9 +143,9 @@ function checkedDocumentArea(count,recordBytes){
  if(!Number.isSafeInteger(count)||count<0||count>PRACTICE_ARCHIVE_LIMITS.records||!Number.isSafeInteger(recordBytes)||recordBytes<0||(count===0)!==(recordBytes===0)||total>PRACTICE_ARCHIVE_LIMITS.bytes)throw error("Practice document storage area capacity or header mismatch");
 }
 function docHeader(count,recordBytes,version=3,archivedCount=0,archivedRecordBytes=0){
- const totalBytes=bytes(docEmpty())+recordBytes+Math.max(0,count-1),limits=version===6?PRACTICE_STORAGE_LIMITS:PRACTICE_ARCHIVE_LIMITS;
+ const totalBytes=bytes(docEmpty())+recordBytes+Math.max(0,count-1),limits=version>=6?PRACTICE_STORAGE_LIMITS:PRACTICE_ARCHIVE_LIMITS;
  if(!Number.isSafeInteger(count)||count<0||count>limits.records||!Number.isSafeInteger(recordBytes)||recordBytes<0||count===0&&recordBytes!==0||count>0&&recordBytes===0||totalBytes>limits.bytes)throw error("Practice document archive capacity or header mismatch");
- if(![2,3,4,5,6].includes(version)||!Number.isSafeInteger(archivedCount)||archivedCount<0||archivedCount>count||version<4&&archivedCount!==0)throw error("Practice document historical count mismatch");
+ if(![2,3,4,5,6,7].includes(version)||!Number.isSafeInteger(archivedCount)||archivedCount<0||archivedCount>count||version<4&&archivedCount!==0)throw error("Practice document historical count mismatch");
  if(version>=5){
   checkedDocumentArea(archivedCount,archivedRecordBytes);checkedDocumentArea(count-archivedCount,recordBytes-archivedRecordBytes);
   return {version,registerId,count,recordBytes,archivedCount,archivedRecordBytes}
@@ -147,32 +154,43 @@ function docHeader(count,recordBytes,version=3,archivedCount=0,archivedRecordByt
 }
 function archiveHeader(c,fn){
  if(!experimentalTax)throw error("Practice document archive requires isolated tax journal");
- c.request(c.s.get(DOCUMENT_ARCHIVE),raw=>c.request(c.s.count(docRange()),n=>c.request(c.s.count(indexRange()),i=>c.request(c.s.count(historicalRange()),h=>{
+ c.request(c.s.get(DOCUMENT_ARCHIVE),raw=>c.request(c.s.count(docRange()),n=>c.request(c.s.count(indexRange()),i=>c.request(c.s.count(historicalRange()),h=>c.request(c.s.count(periodRowRange()),p=>{
+  if(raw?.version===7){exact(raw,["version","registerId","count","recordBytes","archivedCount","archivedRecordBytes"]);if(raw.registerId!==registerId||!c.roll||p!==h||h!==raw.archivedCount||n+h!==raw.count||i!==raw.count)throw error("Practice archive period row count mismatch");fn(docHeader(raw.count,raw.recordBytes,7,h,raw.archivedRecordBytes),null);return}
+  if(p!==0)throw error("Unexpected historical period rows");
   if(raw?.version===5||raw?.version===6){exact(raw,["version","registerId","count","recordBytes","archivedCount","archivedRecordBytes"]);if(raw.registerId!==registerId||h!==raw.archivedCount||n+h!==raw.count||i!==raw.count||raw.version===6&&!c.roll)throw error("Practice archive area row or index count mismatch");fn(docHeader(raw.count,raw.recordBytes,raw.version,h,raw.archivedRecordBytes),null);return}
   if(raw?.version===4){exact(raw,["version","registerId","count","recordBytes","archivedCount"]);if(raw.registerId!==registerId||h!==raw.archivedCount||n+h!==raw.count||i!==raw.count)throw error("Practice archive split row or index count mismatch");fn(docHeader(raw.count,raw.recordBytes,4,h),null);return}
   if(raw?.version===2||raw?.version===3){exact(raw,["version","registerId","count","recordBytes"]);if(raw.registerId!==registerId||h!==0||n!==raw.count||i!==(raw.version===3?raw.count:0))throw error("Practice archive row or index count mismatch");fn(docHeader(raw.count,raw.recordBytes,raw.version),null);return}
   if(n!==0||i!==0||h!==0)throw error("Unexpected practice archive rows");
   fn(null,practiceArchiveShape(raw??docEmpty(),registerId))
- }))));
+ })))));
 }
 function checkedDocRow(row,key,header){
- exact(row,["position","record"]);if(!Array.isArray(key)||key.length!==2||!(key[0]===DOCUMENT_ROW||header.version>=4&&key[0]===DOCUMENT_HISTORICAL)||key[1]!==row.record?.id||!Number.isSafeInteger(row.position)||row.position<1||row.position>header.count)throw error("Practice archive row mismatch");
+ exact(row,["position","record"]);if(!Array.isArray(key)||!(key.length===2&&(key[0]===DOCUMENT_ROW||header.version>=4&&header.version<7&&key[0]===DOCUMENT_HISTORICAL)&&key[1]===row.record?.id||header.version===7&&key.length===3&&key[0]===DOCUMENT_PERIOD_ROW&&key[2]===row.record?.id)||!Number.isSafeInteger(row.position)||row.position<1||row.position>header.count)throw error("Practice archive row mismatch");
  practiceArchiveShape({version:1,registerId,records:[row.record]},registerId);return row;
 }
 function archiveRead(c,fn){archiveHeader(c,(header,legacy)=>{
- if(!header){fn(legacy,{historicalCount:0,historicalIds:[],historicalRecordBytes:0,unfiledRecordBytes:legacy.records.reduce((n,r)=>n+bytes(r),0)});return}
+ if(!header){fn(legacy,{historicalCount:0,historicalIds:[],periodPlacements:[],historicalRecordBytes:0,unfiledRecordBytes:legacy.records.reduce((n,r)=>n+bytes(r),0)});return}
  c.request(c.s.getAllKeys(docRange()),keys=>c.request(c.s.getAll(docRange()),raw=>{
-  const finishRows=(historicalKeys,historicalRows)=>{
+  const finishRows=(historicalKeys,historicalRows,periodPlacements=[])=>{
   if(raw.length+historicalRows.length!==header.count||keys.length!==raw.length||historicalKeys.length!==historicalRows.length)throw error("Practice archive row count mismatch");
   const rows=[...raw.map((r,i)=>checkedDocRow(r,keys[i],header)),...historicalRows.map((r,i)=>checkedDocRow(r,historicalKeys[i],header))].sort((a,b)=>a.position-b.position);
   if(rows.some((r,i)=>r.position!==i+1)||rows.reduce((n,r)=>n+bytes(r.record),0)!==header.recordBytes)throw error("Practice archive sequence or byte mismatch");
-  const historicalRecordBytes=historicalRows.reduce((n,r)=>n+bytes(r.record),0),layout={historicalCount:historicalRows.length,historicalIds:historicalRows.map(x=>x.record.id).sort(),historicalRecordBytes,unfiledRecordBytes:header.recordBytes-historicalRecordBytes};
+  const historicalRecordBytes=historicalRows.reduce((n,r)=>n+bytes(r.record),0),layout={historicalCount:historicalRows.length,historicalIds:historicalRows.map(x=>x.record.id).sort(),periodPlacements,historicalRecordBytes,unfiledRecordBytes:header.recordBytes-historicalRecordBytes};
   if(header.version>=5&&historicalRecordBytes!==header.archivedRecordBytes)throw error("Practice archive historical byte mismatch");
-  const finish=()=>fn((header.version===6?practiceStorageArchiveShape:practiceArchiveShape)({version:1,registerId,records:rows.map(r=>r.record)},registerId),layout);
+  const finish=()=>fn((header.version>=6?practiceStorageArchiveShape:practiceArchiveShape)({version:1,registerId,records:rows.map(r=>r.record)},registerId),layout);
   if(header.version===2){finish();return}
   c.request(c.s.getAll(indexRange()),indexes=>{if(indexes.length!==rows.length||indexes.some((x,i)=>!equal(checkedDocIndex(x,i+1),docIndex(rows[i].record,i+1))))throw error("Practice archive search index differs from records");finish()})
   };
-  if(header.version>=4)c.request(c.s.getAllKeys(historicalRange()),ks=>c.request(c.s.getAll(historicalRange()),rs=>finishRows(ks,rs)));else finishRows([],[])
+  if(header.version===7){
+   c.request(c.s.getAllKeys(historicalRange()),locatorKeys=>c.request(c.s.getAll(historicalRange()),locators=>c.request(c.s.getAllKeys(periodRowRange()),periodKeys=>c.request(c.s.getAll(periodRowRange()),periodRows=>{
+    if(locatorKeys.length!==locators.length||periodKeys.length!==periodRows.length||locators.length!==periodRows.length)throw error("Historical period locator count mismatch");
+    const byId=new Map(),placements=[];
+    for(let i=0;i<locators.length;i++){const k=locatorKeys[i],v=checkedPeriodLocator(locators[i]);if(!Array.isArray(k)||k.length!==2||k[0]!==DOCUMENT_HISTORICAL)throw error("Invalid historical locator key");byId.set(id(k[1]),v)}
+    for(let i=0;i<periodRows.length;i++){const row=checkedDocRow(periodRows[i],periodKeys[i],header),v=checkedPeriodLocator(byId.get(row.record.id),row.record);if(!equal(periodKeys[i],periodRowKey(v.number,row.record.id)))throw error("Historical period row key mismatch");placements.push({id:row.record.id,...v});byId.delete(row.record.id)}
+    if(byId.size)throw error("Missing historical period record");
+    finishRows(periodKeys,periodRows,placements.sort((a,b)=>a.id.localeCompare(b.id)))
+   }))))
+  }else if(header.version>=4)c.request(c.s.getAllKeys(historicalRange()),ks=>c.request(c.s.getAll(historicalRange()),rs=>finishRows(ks,rs)));else finishRows([],[])
  }))
 })}
 function readDocumentRow(c,header,recordId,fn){
@@ -182,6 +200,10 @@ function readDocumentRow(c,header,recordId,fn){
   const historic=historicalKey(recordId);
   c.request(c.s.get(historic),old=>{
    if(raw!==undefined&&old!==undefined)throw error("Duplicate document across storage areas");
+   if(header.version===7&&old!==undefined){
+    const locator=checkedPeriodLocator(old),periodKey=periodRowKey(locator.number,recordId);
+    c.request(c.s.get(periodKey),row=>{if(row===undefined)throw error("Historical period document missing");checkedPeriodLocator(locator,checkedDocRow(row,periodKey,header).record);fn(row,periodKey)});return
+   }
    fn(raw===undefined?old:raw,raw===undefined?historic:key)
   })
  })
@@ -190,7 +212,7 @@ function readDocumentRow(c,header,recordId,fn){
 // Old rows are never overwritten. Legacy arrays are converted atomically.
 function nextDocumentHeader(c,header,count,recordBytes){
  const oldVersion=header?.version>=4?header.version:3,aggregateBytes=bytes(docEmpty())+recordBytes+Math.max(0,count-1),overflow=count>PRACTICE_ARCHIVE_LIMITS.records||aggregateBytes>PRACTICE_ARCHIVE_LIMITS.bytes;
- const version=overflow&&oldVersion>=5&&c.roll?6:oldVersion;
+ const version=oldVersion===7?7:overflow&&oldVersion>=5&&c.roll?6:oldVersion;
  return docHeader(count,recordBytes,version,header?.archivedCount??0,header?.archivedRecordBytes??0)
 }
 function mergeDocumentStorage(c,header,old,incoming){
@@ -240,7 +262,7 @@ function searchDocumentArchive({query="",page=1,pageSize=50}={}){
    const seen=new Set(),norm=v=>String(v??"").normalize("NFKC").toLowerCase(),q=norm(query.trim()),matches=[];
    for(let i=0;i<raw.length;i++){const x=checkedDocIndex(raw[i],i+1);if(seen.has(x.id))throw error("Duplicate practice archive index ID");seen.add(x.id);if(!q||[x.sequence,x.businessDate,x.recipient,x.id,x.issuerName,x.mode].some(v=>norm(v).includes(q)))matches.push(x)}
    const pages=Math.max(1,Math.ceil(matches.length/pageSize)),current=Math.min(page,pages),chosen=matches.reverse().slice((current-1)*pageSize,current*pageSize),records=[];
-   let i=0;function next(){if(i===chosen.length){c.done({records,total:header.count,matches:matches.length,page:current,pages,bytes:bytes(docEmpty())+header.recordBytes+Math.max(0,header.count-1),limits:{...(header.version===6?PRACTICE_STORAGE_LIMITS:PRACTICE_ARCHIVE_LIMITS)}});return}
+   let i=0;function next(){if(i===chosen.length){c.done({records,total:header.count,matches:matches.length,page:current,pages,bytes:bytes(docEmpty())+header.recordBytes+Math.max(0,header.count-1),limits:{...(header.version>=6?PRACTICE_STORAGE_LIMITS:PRACTICE_ARCHIVE_LIMITS)}});return}
     const meta=chosen[i++];readDocumentRow(c,header,meta.id,(raw,key)=>{const row=checkedDocRow(raw,key,header);if(!equal(meta,docIndex(row.record,row.position)))throw error("Practice archive index differs from record");checkDocument(c,row.record,record=>{records.push(record);next()})})
    }next()
   })
@@ -301,7 +323,7 @@ async function documentPeriodSnapshot(periodTexts,{periodPassword,includeState=f
   if(!group||record.businessDate<group.startDate||group.endDate!==null&&record.businessDate>group.endDate)throw error("Document outside verified transaction period");
   group.records.push(record)
  }
- return includeState?{groups,head:snapshot.head,receipts:snapshot.receipts,historicalIds:snapshot.layout.historicalIds}:groups;
+ return includeState?{groups,head:snapshot.head,receipts:snapshot.receipts,historicalIds:snapshot.layout.historicalIds,periodPlacements:snapshot.layout.periodPlacements}:groups;
 }
 function scopedDocumentArchive(group){return practiceArchiveShape({version:1,registerId,records:group.records},registerId)}
 function documentPeriodInfo(group){const {records,...scope}=group;return {...scope,count:records.length,bytes:bytes(practiceStorageArchiveShape({version:1,registerId,records},registerId))}}
@@ -309,11 +331,11 @@ async function listDocumentPeriods(periodTexts,options={}){
  return (await documentPeriodSnapshot(periodTexts,options)).map(documentPeriodInfo)
 }
 async function listDocumentPeriodStorage(periodTexts,{periodPassword}={}){
- const {groups,historicalIds}=await documentPeriodSnapshot(periodTexts,{periodPassword,includeState:true}),historic=new Set(historicalIds),result=[];
+ const {groups,historicalIds,periodPlacements}=await documentPeriodSnapshot(periodTexts,{periodPassword,includeState:true}),historic=new Set(historicalIds),placements=new Map(periodPlacements.map(x=>[x.id,x])),result=[];
  for(const group of groups){
   let count=0,recordBytes=0,unfiledBytes=0;
-  for(const record of group.records){if(historic.has(record.id)){if(!group.sealed)throw error("Active period contains historical document");count++;recordBytes+=bytes(record)}else unfiledBytes+=bytes(record)}
-  result.push({...documentPeriodInfo(group),historical:documentAreaCapacity(count,recordBytes),unfiled:documentAreaCapacity(group.records.length-count,unfiledBytes),allRelocated:group.sealed&&count===group.records.length,periodLimitEnforced:false})
+  for(const record of group.records){if(historic.has(record.id)){if(!group.sealed)throw error("Active period contains historical document");const placement=placements.get(record.id);if(placement){const {id:recordId,...locator}=placement;if(!equal(locator,periodLocator(group)))throw error("Historical period scope differs from chain")}count++;recordBytes+=bytes(record)}else unfiledBytes+=bytes(record)}
+  result.push({...documentPeriodInfo(group),historical:documentAreaCapacity(count,recordBytes),unfiled:documentAreaCapacity(group.records.length-count,unfiledBytes),allRelocated:group.sealed&&count===group.records.length,physicallyPartitioned:group.records.filter(x=>placements.has(x.id)).length,periodLimitEnforced:false})
  }
  return result
 }
@@ -462,17 +484,62 @@ function relocateVerifiedDocumentRows(c,archive,group,fn){
   let i=0,moved=0,movedBytes=0;
   const next=()=>{
    if(i===group.records.length){
-    c.s.put(docHeader(header.count,header.recordBytes,header.version===6?6:5,(header.archivedCount??0)+moved,(header.archivedRecordBytes??0)+movedBytes),DOCUMENT_ARCHIVE);fn(moved);return
+    c.s.put(docHeader(header.count,header.recordBytes,header.version>=6?header.version:5,(header.archivedCount??0)+moved,(header.archivedRecordBytes??0)+movedBytes),DOCUMENT_ARCHIVE);fn(moved);return
    }
    const record=group.records[i++];
    readDocumentRow(c,header,record.id,(raw,key)=>{
     const row=checkedDocRow(raw,key,header);
     if(!equal(row.record,record))throw error("Document changed during relocation");
     if(key[0]===DOCUMENT_HISTORICAL){next();return}
-    c.s.add(row,historicalKey(record.id));c.s.delete(key);moved++;movedBytes+=bytes(record);next()
+    if(key[0]===DOCUMENT_PERIOD_ROW){
+     c.request(c.s.get(historicalKey(record.id)),locator=>{if(!equal(checkedPeriodLocator(locator,record),periodLocator(group)))throw error("Historical period scope mismatch");next()});return
+    }
+    if(header.version===7){c.s.add(checkedPeriodLocator(periodLocator(group),record),historicalKey(record.id));c.s.add(row,periodRowKey(group.number,record.id))}else c.s.add(row,historicalKey(record.id));
+    c.s.delete(key);moved++;movedBytes+=bytes(record);next()
    })
   };next()
  })
+}
+// Explicit one-time conversion of already retained historical payloads.
+let periodStoragePlan=null,periodStorageRevision=0;
+async function previewDocumentPeriodStorageMigration(periodTexts,{periodPassword}={}){
+ periodStoragePlan=null;const revision=++periodStorageRevision,{groups,head,historicalIds,periodPlacements}=await documentPeriodSnapshot(periodTexts,{periodPassword,includeState:true});
+ const historic=new Set(historicalIds),placements=[];
+ for(const group of groups)for(const record of group.records)if(historic.has(record.id)){
+  if(!group.sealed)throw error("Active document cannot be migrated as history");
+  placements.push({id:record.id,...checkedPeriodLocator(periodLocator(group),record)})
+ }
+ placements.sort((a,b)=>a.id.localeCompare(b.id));
+ if(placements.length!==historicalIds.length||periodPlacements.length&&!equal(placements,periodPlacements))throw error("Historical storage placement differs from verified chain");
+ if(revision!==periodStorageRevision)throw error("Period storage migration superseded");
+ const token=crypto.randomUUID();periodStoragePlan={token,head,groups,historicalIds,placements};
+ return {token,historical:historicalIds.length,periods:new Set(placements.map(x=>x.number)).size,alreadyPartitioned:periodPlacements.length}
+}
+function migrateDocumentPeriodStorage(token,confirmation){
+ if(confirmation!=="practice-document-period-storage-migration-verified"||!periodStoragePlan||periodStoragePlan.token!==token)throw error("Period storage migration preview and confirmation required");
+ const plan=periodStoragePlan;periodStoragePlan=null;
+ return transact("readwrite",(c,s)=>activatedDocumentHead(c,s,head=>{
+  if(!equal(head,plan.head)||s.pending)throw error("Period or pending cash operation changed");
+  cashRead(c,book=>{
+   if(book.pending)throw error("Pending cash movement");
+   archiveRead(c,(archive,layout)=>verifyArchive(c,archive,()=>archiveHeader(c,(header,legacy)=>{
+    if(!header||header.version<5)throw error("Verified historical storage required before migration");
+    if(!equal(layout.historicalIds,plan.historicalIds))throw error("Historical placement changed after preview");
+    const byId=new Map(archive.records.map(x=>[x.id,x]));
+    for(const group of plan.groups){const now=archive.records.filter(x=>x.sequence>=group.firstSequence&&x.sequence<group.nextSequence);if(!equal(now,group.records))throw error("Documents changed after preview")}
+    if(archive.records.length!==plan.groups.reduce((n,g)=>n+g.records.length,0))throw error("Documents changed after preview");
+    if(header.version===7){if(!equal(layout.periodPlacements,plan.placements))throw error("Historical placement mismatch");c.done({moved:0,version:7});return}
+    let i=0;const next=()=>{
+     if(i===plan.placements.length){c.s.put(docHeader(header.count,header.recordBytes,7,header.archivedCount,header.archivedRecordBytes),DOCUMENT_ARCHIVE);c.done({moved:i,version:7});return}
+     const {id:recordId,...locator}=plan.placements[i++],key=historicalKey(recordId);
+     c.request(c.s.get(key),row=>{
+      const record=byId.get(recordId);if(!equal(checkedDocRow(row,key,header).record,record))throw error("Historical document changed during migration");
+      c.s.add(row,periodRowKey(locator.number,recordId));c.s.put(locator,key);next()
+     })
+    };next()
+   })))
+  })
+ }))
 }
 function documentAreaCapacity(count,recordBytes,expanded=false){
  const archiveBytes=bytes(docEmpty())+recordBytes+Math.max(0,count-1),limits={...(expanded?PRACTICE_STORAGE_LIMITS:PRACTICE_ARCHIVE_LIMITS)};
@@ -487,13 +554,13 @@ function readDocumentCapacitySummary(){
    const count=header?.count??legacy.records.length,recordBytes=header?.recordBytes??legacy.records.reduce((n,r)=>n+bytes(r),0);
    c.done({available:true,version:header?.version??1,aggregateLimitEnforced:true,historical:documentAreaCapacity(0,0),unfiled:documentAreaCapacity(count,recordBytes),aggregate:documentAreaCapacity(count,recordBytes)});return
   }
-  c.done({available:true,version:header.version,aggregateLimitEnforced:header.version!==6,historical:documentAreaCapacity(header.archivedCount,header.archivedRecordBytes),unfiled:documentAreaCapacity(header.count-header.archivedCount,header.recordBytes-header.archivedRecordBytes),aggregate:documentAreaCapacity(header.count,header.recordBytes,header.version===6)})
+  c.done({available:true,version:header.version,aggregateLimitEnforced:header.version<6,historical:documentAreaCapacity(header.archivedCount,header.archivedRecordBytes),unfiled:documentAreaCapacity(header.count-header.archivedCount,header.recordBytes-header.archivedRecordBytes),aggregate:documentAreaCapacity(header.count,header.recordBytes,header.version>=6)})
  }))
 }
 function readDocumentStorageLayout(){
  return transact("readonly",(c,s)=>archiveRead(c,(archive,layout)=>verifyArchive(c,archive,()=>archiveHeader(c,(header,legacy)=>{
   const historical=layout.historicalCount,total=archive.records.length,unfiled=total-historical;
-  const expanded=header?.version===6,aggregate=documentAreaCapacity(total,layout.historicalRecordBytes+layout.unfiledRecordBytes,expanded);
+  const expanded=header?.version>=6,aggregate=documentAreaCapacity(total,layout.historicalRecordBytes+layout.unfiledRecordBytes,expanded);
   if(aggregate.archiveBytes!==bytes(archive)||historical!==(header?.archivedCount??0))throw error("Document storage capacity mismatch");
   c.done({version:header?.version??1,total,historical,unfiled,bytes:aggregate.archiveBytes,limits:{...(expanded?PRACTICE_STORAGE_LIMITS:PRACTICE_ARCHIVE_LIMITS)},capacity:{historical:documentAreaCapacity(historical,layout.historicalRecordBytes),unfiled:documentAreaCapacity(unfiled,layout.unfiledRecordBytes),aggregate,aggregateLimitEnforced:!expanded}})
  }))))
@@ -722,5 +789,5 @@ function openDay(date,opening,confirmation){if(confirmation!=="opening-cash-veri
 function prepareCashMovement(input){return mutateCash((b,entries,head,roll)=>{if(roll&&(roll.archivedCashbook.abandoned.includes(input.id)||roll.archivedCashbook.days.some(d=>d.movements.some(m=>m.id===input.id))))throw error("Cash movement ID used in archived period");return prepareMovement(b,input)})}
 function confirmCashMovement(key,confirmation){return mutateCash(b=>finishMovement(b,key,confirmation))}
 function closeDay(date,actual,expected,confirmation){if(confirmation!=="closing-cash-verified")throw error("Explicit closing confirmation required");return mutateCash((b,entries)=>{const d=b.days.at(-1);if(!d||d.date!==date||!equal(dailyTotals(date,d.opening,d.movements,entries),expected))throw error("Cash totals changed; recount and refresh");return closeCashDay(b,date,actual,new Date().toISOString(),entries)})}
-return Object.freeze({readReportingSnapshot,sealCurrentPeriod,exportRollingBackup,previewRollingRestore,restoreRollingBackup,activateNextPeriod,readActiveSnapshot,readRolloverArchive,readPeriodHead,previewPeriodBoundary,recordPeriodBoundary,readCapacity,auditJournal,readCash,openDay,prepareCashMovement,confirmCashMovement,closeDay,registerId,prepareSale,prepareTaxSale,prepareReversal,preparePartialReversal,confirmCash,abandon,recover,getEntry,listEntries,searchEntries,getTransactionDetail,readSnapshot,exportBackup,previewRestore,restoreBackup,readCatalog,saveCatalog,migrateTaxCatalog,saveIssuerProfile,readDocumentArchive,searchDocumentArchive,getDocumentRecord,saveDocumentRecord,exportDocumentArchive,exportDocumentArchiveParts,exportDocumentArchiveVolumes,verifyDocumentArchiveVolumes,previewDocumentArchiveVolumes,listDocumentPeriods,listDocumentPeriodStorage,exportDocumentPeriod,verifyDocumentPeriod,exportDocumentPeriodVolumes,verifyDocumentPeriodVolumes,listDocumentPeriodReceipts,previewDocumentPeriodReceipt,previewDocumentPeriodVolumeReceipt,recordDocumentPeriodReceipt,relocateDocumentPeriod,readDocumentStorageLayout,readDocumentCapacitySummary,previewDocumentArchive,previewDocumentArchiveParts,restoreDocumentArchive,exportCombinedPracticeBackup,previewCombinedPracticeRestore,restoreCombinedPracticeBackup,exportRollingCombinedPracticeBackup,verifyRollingCombinedPracticeBackup,previewRollingCombinedPracticeRestore,restoreRollingCombinedPracticeBackup,exportRollingSeparatedPracticeBackup,verifyRollingSeparatedPracticeBackup,previewRollingSeparatedPracticeRestore,restoreRollingSeparatedPracticeBackup,readFull,exportFullBackup,previewFullRestore,restoreFullBackup,close:()=>{restorePreview=null;previewRevision++;fullPreview=null;fullRevision++;periodPreview=null;periodRevision++;rollingPreview=null;rollingRevision++;documentRestorePlan=null;documentRestoreRevision++;documentPeriodReceiptPlan=null;documentPeriodReceiptRevision++;combinedPreview=null;combinedRevision++;rollingCombinedPreview=null;rollingCombinedRevision++;separatedPreview=null;separatedRevision++;db.close()}})
+return Object.freeze({readReportingSnapshot,sealCurrentPeriod,exportRollingBackup,previewRollingRestore,restoreRollingBackup,activateNextPeriod,readActiveSnapshot,readRolloverArchive,readPeriodHead,previewPeriodBoundary,recordPeriodBoundary,readCapacity,auditJournal,readCash,openDay,prepareCashMovement,confirmCashMovement,closeDay,registerId,prepareSale,prepareTaxSale,prepareReversal,preparePartialReversal,confirmCash,abandon,recover,getEntry,listEntries,searchEntries,getTransactionDetail,readSnapshot,exportBackup,previewRestore,restoreBackup,readCatalog,saveCatalog,migrateTaxCatalog,saveIssuerProfile,readDocumentArchive,searchDocumentArchive,getDocumentRecord,saveDocumentRecord,exportDocumentArchive,exportDocumentArchiveParts,exportDocumentArchiveVolumes,verifyDocumentArchiveVolumes,previewDocumentArchiveVolumes,listDocumentPeriods,listDocumentPeriodStorage,previewDocumentPeriodStorageMigration,migrateDocumentPeriodStorage,exportDocumentPeriod,verifyDocumentPeriod,exportDocumentPeriodVolumes,verifyDocumentPeriodVolumes,listDocumentPeriodReceipts,previewDocumentPeriodReceipt,previewDocumentPeriodVolumeReceipt,recordDocumentPeriodReceipt,relocateDocumentPeriod,readDocumentStorageLayout,readDocumentCapacitySummary,previewDocumentArchive,previewDocumentArchiveParts,restoreDocumentArchive,exportCombinedPracticeBackup,previewCombinedPracticeRestore,restoreCombinedPracticeBackup,exportRollingCombinedPracticeBackup,verifyRollingCombinedPracticeBackup,previewRollingCombinedPracticeRestore,restoreRollingCombinedPracticeBackup,exportRollingSeparatedPracticeBackup,verifyRollingSeparatedPracticeBackup,previewRollingSeparatedPracticeRestore,restoreRollingSeparatedPracticeBackup,readFull,exportFullBackup,previewFullRestore,restoreFullBackup,close:()=>{restorePreview=null;previewRevision++;fullPreview=null;fullRevision++;periodPreview=null;periodRevision++;rollingPreview=null;rollingRevision++;documentRestorePlan=null;documentRestoreRevision++;documentPeriodReceiptPlan=null;documentPeriodReceiptRevision++;combinedPreview=null;combinedRevision++;rollingCombinedPreview=null;rollingCombinedRevision++;separatedPreview=null;separatedRevision++;periodStoragePlan=null;periodStorageRevision++;db.close()}})
 }
