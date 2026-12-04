@@ -9,10 +9,11 @@ let db=null,busy=false,locked=true,restorePlan=null,selectedTx=null,selectedDoc=
 const el=(tag,content)=>{const x=document.createElement(tag);if(content!==undefined)x.textContent=content;return x};
 function button(label,fn){const b=el("button",label);b.type="button";b.onclick=task(fn);return b}
 function notice(s){$("issueStatus").textContent=s}
-function sync(){ $("issueWorkspace").disabled=busy||!db||locked;$("issueInitialize").disabled=busy||!!restorePlan;
+function sync(){ const blocked=busy||!db||locked;$("issueWorkspace").disabled=blocked;$("issueInitialize").disabled=busy||!!restorePlan;
+ for(const id of ["issueSample","issueCashConfirm","issueCashAbandon","issueCloseDay","issueRefresh","issuePreview","issueSearch","issueDiscard"])$(id).disabled=blocked;
  $("issueBackupControls").disabled=busy||!db||locked;$("issueRestoreControls").disabled=busy;
  $("issueBackupVerify").disabled=!db||locked;$("issueRestoreApply").disabled=!restorePlan;
- $("issueRecoveryNotice").textContent=locked?"台帳は未作成、または復旧が必要です。保存ファイルを確認して復元してください。":"現在の台帳に対する完全一致確認が可能です。復元は空の初期台帳に限ります。";$("issueTxPrev").disabled=txAfter===0;$("issueTxNext").disabled=!txNext;$("issuePrev").disabled=page<=1;$("issueNext").disabled=page>=pages;$("issueCommit").disabled=!plan;$("issueActionPreview").disabled=!selectedDoc||selectedDoc.selected.status!=="current";$("issueRefund").disabled=selectedTx?.event.kind!=="sale"}
+ $("issueRecoveryNotice").textContent=locked?"台帳は未作成、または復旧が必要です。保存ファイルを確認して復元してください。":"現在の台帳に対する完全一致確認が可能です。復元は空の初期台帳に限ります。";$("issueTxPrev").disabled=blocked||txAfter===0;$("issueTxNext").disabled=blocked||!txNext;$("issuePrev").disabled=blocked||page<=1;$("issueNext").disabled=blocked||page>=pages;$("issueCommit").disabled=blocked||!plan;$("issueActionPreview").disabled=blocked||!selectedDoc||selectedDoc.selected.status!=="current";$("issueRefund").disabled=blocked||selectedTx?.event.kind!=="sale"}
 function discard(){plan=null;$("issueReview").hidden=true;$("issueReviewBody").replaceChildren();sync()}
 function task(fn){return async()=>{if(busy)return;busy=true;sync();try{await fn()}catch(e){discard();notice("処理を中止しました："+e.message)}finally{busy=false;sync()}}}
 const day=()=>new Intl.DateTimeFormat("sv-SE",{timeZone:"Asia/Tokyo",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
@@ -28,9 +29,9 @@ async function start(){
   if(saved!=="initialized"){locked=true;notice("初期設定・復元の中断を検出しました。保存ファイルで復旧してください。");return}
   await refresh();locked=false;notice("試験専用台帳を確認しました。")
  }catch(e){
-  db?.close();db=null;locked=true;
+  db?.close();db=null;locked=true;$("issueSetup").hidden=true;discard();sync();
   if(e.message==="Existing register database missing"&&saved===null){$("issueSetup").hidden=false;notice("新規の試験専用台帳を作成、または保存ファイルから復元できます。")}
-  else{if(e.message==="Existing register database missing")localStorage.setItem(marker,"restore-required");notice("試験台帳を確認できません。新規作成は停止しました。 "+e.message)}
+  else{notice("試験台帳を確認できません。新規作成は停止しました。 "+e.message);sync();if(e.message==="Existing register database missing")localStorage.setItem(marker,"restore-required")}
  }
 }
 $("issueInitialize").onclick=task(async()=>{if(db||restorePlan||localStorage.getItem(marker)!==null)throw Error("初期化済み、または復旧が必要です");if(!confirm("架空取引専用の新規台帳を作成しますか？"))return;localStorage.setItem(marker,"initializing");$("issueSetup").hidden=true;db=await openJournal(opts);await configure();await refresh();localStorage.setItem(marker,"initialized");locked=false;notice("試験台帳を作成しました。")});
@@ -140,4 +141,8 @@ $("issueRestoreApply").onclick=backupTask(async()=>{
  await refresh();localStorage.setItem(marker,"initialized");locked=false;backupNotice("復元完了：全取引・発行履歴の完全一致を確認しました。未確定の試験現金処理があれば確認してください。");notice("試験台帳の復元が完了しました。")
 });
 for(const id of ["issueBackupFile","issueBackupReadPassword"])$(id).addEventListener("input",()=>{discardRestore();backupNotice("")});
+// Do not reuse an open journal or stale confirmation after page navigation.
+window.addEventListener("pagehide",()=>{locked=true;db?.close();db=null;plan=null;restorePlan=null;sync()});
+window.addEventListener("pageshow",e=>{if(e.persisted)location.reload()});
+window.addEventListener("storage",e=>{if(e.key===marker&&e.newValue!=="initialized"){locked=true;db?.close();db=null;discardRestore();discard();$("issueSetup").hidden=true;notice("別画面で台帳状態が変更されました。再読み込みしてください。");sync()}});
 await task(start)();
