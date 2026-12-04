@@ -3,8 +3,10 @@ import {openJournal} from "./journal.mjs";
 import {issuerAtDate} from "./core.mjs";
 import {decodeIssuanceBackup,issuanceBackupSummary} from "./issuance-backup.mjs";
 import {BACKUP_LIMITS} from "./backup.mjs";
-import {issuancePrintPaper,layoutVerifiedIssuanceHistory,renderIssuancePrintModel} from "./issuance-print.mjs";
+import {issuancePrintPaper,layoutVerifiedIssuanceHistory,renderIssuancePrintModel,defaultIssuancePrintPreferences,validateIssuancePrintPreferences,updateIssuancePrintPreferences} from "./issuance-print.mjs";
 const $=id=>document.getElementById(id),registerId="eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",name="ogb-pos-development-tax-issuance-ui-v1",marker="ogb-pos-issuance-ui-v1",opts={registerId,name,experimentalTax:true,experimentalPartialReturn:true,experimentalIssuance:true},nf=new Intl.NumberFormat("ja-JP"),yen=n=>nf.format(n)+"円";
+const printPreferenceKey="ogb-pos-issuance-print-settings-v1";
+let printPreferences=defaultIssuancePrintPreferences();
 const names={receipt:"通常領収書",standard:"適格請求書",simplified:"適格簡易請求書",return:"適格返還請求書",current:"現行",superseded:"訂正済み",cancelled:"取消済み","not-requested":"未出力",pending:"未確認",unknown:"結果不明",delivered:"確認済み",issue:"発行",correct:"訂正",output:"出力要求",cancel:"取消"};
 let db=null,busy=false,locked=true,restorePlan=null,selectedTx=null,selectedDoc=null,plan=null,page=1,pages=1,txAfter=0,txNext=false,printModel=null;
 const el=(tag,content)=>{const x=document.createElement(tag);if(content!==undefined)x.textContent=content;return x};
@@ -14,7 +16,7 @@ function sync(){ const blocked=busy||!db||locked;$("issueWorkspace").disabled=bl
  for(const id of ["issueSample","issueCashConfirm","issueCashAbandon","issueCloseDay","issueRefresh","issuePreview","issueSearch","issueDiscard"])$(id).disabled=blocked;
  $("issueBackupControls").disabled=busy||!db||locked;$("issueRestoreControls").disabled=busy;
  $("issueBackupVerify").disabled=!db||locked;$("issueRestoreApply").disabled=!restorePlan;
- $("issuePrintPreview").disabled=blocked||!selectedDoc;$("issuePrintClear").disabled=blocked||$("issuePrintPreviewBody").hidden;
+ $("issuePrintReset").disabled=blocked;$("issuePrintPreview").disabled=blocked||!selectedDoc;$("issuePrintClear").disabled=blocked||$("issuePrintPreviewBody").hidden;
  $("issuePrintExecute").disabled=blocked||!printModel||printModel.status!=="current"||!!selectedDoc?.chain.find(r=>r.document.documentId===printModel?.documentId)?.outputs.some(o=>o.resolution===null);
  $("issueRecoveryNotice").textContent=locked?"台帳は未作成、または復旧が必要です。保存ファイルを確認して復元してください。":"現在の台帳に対する完全一致確認が可能です。復元は空の初期台帳に限ります。";$("issueTxPrev").disabled=blocked||txAfter===0;$("issueTxNext").disabled=blocked||!txNext;$("issuePrev").disabled=blocked||page<=1;$("issueNext").disabled=blocked||page>=pages;$("issueCommit").disabled=blocked||!plan;$("issueActionPreview").disabled=blocked||!selectedDoc||selectedDoc.selected.status!=="current";$("issueRefund").disabled=blocked||selectedTx?.event.kind!=="sale"}
 function clearPrintSheet(){document.body.classList.remove("issue-print-authorized");$("issuePrintSheet").replaceChildren()}
@@ -94,11 +96,32 @@ $("issueCommit").onclick=task(async()=>{if(!plan||!confirm("練習用の発行�
 $("issueDiscard").onclick=()=>{discard();notice("確定前確認を取り消しました。")};
 for(const id of ["issueMode","issueRecipient","issueEvidence","issueRounding","issueAction","issueCorrectRecipient","issueReason","issueQuery","issueTxFrom","issueTxTo","issueFrom","issueTo","issueMin","issueMax","issueFilterMode","issueFilterStatus","issueFilterDelivery"])$(id).addEventListener("input",discard);
 // Preview is read-only and rebuilt from the current persisted, verified history.
+function preferenceNotice(s){$("issuePrintPreferenceStatus").textContent=s}
+function applyPrintPreferences(){
+ const p=printPreferences.paper,range=p==="58"?[40,54]:p==="80"?[48,76]:[150,190];
+ $("issuePaper").value=p;$("issuePrintWidth").min=String(range[0]);$("issuePrintWidth").max=String(range[1]);$("issuePrintWidth").value=String(printPreferences.widths[p])
+}
+function loadPrintPreferences(){
+ try{const raw=localStorage.getItem(printPreferenceKey);printPreferences=raw===null?defaultIssuancePrintPreferences():validateIssuancePrintPreferences(JSON.parse(raw));preferenceNotice(raw===null?"初期印字設定を使用しています。":"この端末の前回印字設定を読み込みました。")}
+ catch{printPreferences=defaultIssuancePrintPreferences();preferenceNotice("保存済み印字設定を読み込めないため、初期値を使用します。")}
+ applyPrintPreferences()
+}
+function savePrintPreferences(next){
+ printPreferences=validateIssuancePrintPreferences(next);
+ try{localStorage.setItem(printPreferenceKey,JSON.stringify(printPreferences));preferenceNotice("この端末に印字設定を保存しました。")}
+ catch{preferenceNotice("端末への設定保存に失敗しました。この画面でのみ有効です。")}
+}
+function rememberPrintWidth(){
+ const raw=$("issuePrintWidth").value;if(!/^\d+$/.test(raw))throw Error("印字幅は整数で指定してください");
+ savePrintPreferences(updateIssuancePrintPreferences(printPreferences,$("issuePaper").value,Number(raw)))
+}
 function paperChanged(){
- const p=$("issuePaper").value,range=p==="58"?[40,54]:p==="80"?[48,76]:[150,190];
- $("issuePrintWidth").min=String(range[0]);$("issuePrintWidth").max=String(range[1]);$("issuePrintWidth").value=String(issuancePrintPaper(p).contentWidth);discard()
+ if(busy||locked||!db)return;
+ discard();savePrintPreferences(updateIssuancePrintPreferences(printPreferences,$("issuePaper").value));applyPrintPreferences()
 }
 $("issuePaper").addEventListener("change",paperChanged);$("issuePrintWidth").addEventListener("input",discard);
+$("issuePrintWidth").addEventListener("change",()=>{if(busy||locked||!db)return;try{rememberPrintWidth()}catch{preferenceNotice("無効な印字幅は保存しません。有効な範囲を入力してください。")}});
+$("issuePrintReset").onclick=task(async()=>{if(!db||locked)return;if(!confirm("用紙とすべての印字幅を初期設定に戻しますか？"))return;discard();savePrintPreferences(defaultIssuancePrintPreferences());applyPrintPreferences()});
 $("issuePrintClear").onclick=()=>{clearPrint();sync()};
 $("issuePrintPreview").onclick=task(async()=>{
  if(!db||locked||!selectedDoc)throw Error("保存済み帳票を選択してください");
@@ -106,6 +129,7 @@ $("issuePrintPreview").onclick=task(async()=>{
  if(!/^\d+$/.test(raw))throw Error("印字幅は整数で指定してください");
  const history=await db.getIssuanceDocumentHistory(id),model=layoutVerifiedIssuanceHistory(history,id,{paper,contentWidth:Number(raw)});
  if(locked||!db)throw Error("台帳の状態が変わりました");
+ savePrintPreferences(updateIssuancePrintPreferences(printPreferences,paper,Number(raw)));
  selectedDoc=history;const box=$("issuePrintPreviewBody");renderIssuancePrintModel(box,model);printModel=model;box.hidden=false;
  $("issuePrintStatus").textContent="練習用プレビュー："+model.layout.contentWidth+"mm ／ "+model.statusLabel+"。印刷・交付は行っていません。";
 });
@@ -191,4 +215,6 @@ for(const id of ["issueBackupFile","issueBackupReadPassword"])$(id).addEventList
 window.addEventListener("pagehide",()=>{locked=true;db?.close();db=null;plan=null;restorePlan=null;clearPrint();sync()});
 window.addEventListener("pageshow",e=>{if(e.persisted)location.reload()});
 window.addEventListener("storage",e=>{if(e.key===marker&&e.newValue!=="initialized"){locked=true;db?.close();db=null;discardRestore();discard();$("issueSetup").hidden=true;notice("別画面で台帳状態が変更されました。再読み込みしてください。");sync()}});
+window.addEventListener("storage",e=>{if(e.key===printPreferenceKey&&!busy){discard();loadPrintPreferences()}});
+loadPrintPreferences();
 await task(start)();

@@ -310,3 +310,12 @@ import {issuancePrintPaper,makeIssuancePrintModel} from '../pos-dev/issuance-pri
  assert.throws(()=>issuancePrintPaper("58",55));assert.throws(()=>issuancePrintPaper("80",72.5));assert.throws(()=>issuancePrintPaper("a4",200));assert.throws(()=>issuancePrintPaper("unknown"));assert.throws(()=>makeIssuancePrintModel(ledger,resolve,crypto.randomUUID()));
  console.log("PASS issuance print model: all document types, 58/80/A4 widths, immutable amounts, return rounding and tamper refusal");
 }
+
+import {defaultIssuancePrintPreferences,validateIssuancePrintPreferences,updateIssuancePrintPreferences} from '../pos-dev/issuance-print.mjs';
+{
+ const defaults=defaultIssuancePrintPreferences(),a=updateIssuancePrintPreferences(defaults,"58",42),b=updateIssuancePrintPreferences(a,"80",70),c=updateIssuancePrintPreferences(b,"58");
+ assert.deepEqual(c,{version:1,paper:"58",widths:{"58":42,"80":70,a4:190}});assert.equal(defaults.widths["58"],48);assert.deepEqual(validateIssuancePrintPreferences(JSON.parse(JSON.stringify(c))),c);
+ for(const bad of [null,{...c,version:2},{...c,paper:"unsupported"},{...c,widths:{"58":55,"80":70,a4:190}},{...c,unknown:1},{...c,widths:{...c.widths,a4:"190"}},{...c,widths:{...c.widths,unknown:1}}])assert.throws(()=>validateIssuancePrintPreferences(bad));
+ assert.throws(()=>updateIssuancePrintPreferences(c,"80",77));assert.throws(()=>updateIssuancePrintPreferences(c,"58",42.5));
+ console.log("PASS issuance device print preferences: independent paper widths, defaults, strict validation and no mutation");
+}

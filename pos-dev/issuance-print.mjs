@@ -9,6 +9,18 @@ export function issuancePrintPaper(paper,width){
  if(!Number.isInteger(contentWidth)||contentWidth<p.minWidth||contentWidth>p.maxWidth)throw Error("Invalid printable width");
  return {paper,paperWidth:p.paperWidth,contentWidth}
 }
+// Device-local preferences, deliberately excluded from the issuance ledger and backup.
+export function defaultIssuancePrintPreferences(){return {version:1,paper:"80",widths:{"58":48,"80":72,a4:190}}}
+function exactKeys(v,keys){return !!v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k))}
+export function validateIssuancePrintPreferences(v){
+ if(!exactKeys(v,["version","paper","widths"])||v.version!==1||!exactKeys(v.widths,["58","80","a4"]))throw Error("Invalid print preferences");
+ issuancePrintPaper(v.paper);
+ return {version:1,paper:v.paper,widths:Object.fromEntries(["58","80","a4"].map(k=>[k,issuancePrintPaper(k,v.widths[k]).contentWidth]))}
+}
+export function updateIssuancePrintPreferences(v,paper,width){
+ const clean=validateIssuancePrintPreferences(v),layout=issuancePrintPaper(paper,width===undefined?clean.widths[paper]:width);
+ return {...clean,paper,widths:{...clean.widths,[paper]:layout.contentWidth}}
+}
 export function makeIssuancePrintModel(ledger,resolve,documentId,{paper="80",contentWidth}={}){
  return layoutVerifiedIssuanceHistory(readIssuanceDocumentHistory(ledger,resolve,documentId),documentId,{paper,contentWidth})
 }
