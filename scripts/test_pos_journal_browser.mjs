@@ -371,10 +371,28 @@ const archiveResult=await ipage.evaluate(async()=>{
  const physicalKeys=await new Promise((resolve,reject)=>{const tx=physicalRaw.transaction("state"),req=tx.objectStore("state").getAllKeys(IDBKeyRange.bound(["practice-document-period-row-v7",0],["practice-document-period-row-v7",Number.MAX_SAFE_INTEGER,"\uffff"]));tx.oncomplete=()=>resolve(req.result);tx.onabort=()=>reject(tx.error)});
  physicalRaw.close();if(physicalKeys.filter(x=>x[1]===1).length!==4||physicalKeys.filter(x=>x[1]===2).length!==1)throw Error("Physical period key separation");
  const physicalBackup=await chainTarget.exportRollingSeparatedPracticeBackup(periods,periodOpts);
- if(!(await chainTarget.verifyRollingSeparatedPracticeBackup(periods,physicalBackup.controlText,physicalBackup.activeText,physicalBackup.files.map(x=>x.text),periodOpts)).identical)throw Error("Physical partition backup content");
+ const physicalTexts=physicalBackup.files.map(x=>x.text);
+ if(!physicalBackup.periodPartitioned||!(await chainTarget.verifyRollingSeparatedPracticeBackup(periods,physicalBackup.controlText,physicalBackup.activeText,physicalTexts,periodOpts)).identical)throw Error("Physical partition backup content");
+ const physicalRestore=await openJournal({...opts,name:"ogb-pos-development-rollover-tax-physical-restore"});
+ await reject(()=>physicalRestore.previewRollingSeparatedPracticeRestore(periods,physicalBackup.controlText,physicalBackup.activeText,physicalTexts.slice(1),periodOpts));
+ await reject(()=>physicalRestore.previewRollingSeparatedPracticeRestore(periods,physicalBackup.controlText,physicalBackup.activeText,physicalTexts,{...periodOpts,password:"wrong-password"}));
+ const plainPhysical=await chainTarget.exportRollingSeparatedPracticeBackup(periods,{periodPassword:password,maxRows:2});
+ const control=JSON.parse(plainPhysical.controlText);
+ if(control.version!==2||typeof control.payload.periodPlacementChecksum!=="string")throw Error("Physical control version");
+ control.payload.periodPlacementChecksum="0".repeat(64);
+ control.checksum=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(control.payload)))),b=>b.toString(16).padStart(2,"0")).join("");
+ await reject(()=>physicalRestore.previewRollingSeparatedPracticeRestore(periods,JSON.stringify(control),plainPhysical.activeText,plainPhysical.files.map(x=>x.text),{periodPassword:password}));
+ const physicalPreview=await physicalRestore.previewRollingSeparatedPracticeRestore(periods.slice().reverse(),physicalBackup.controlText,physicalBackup.activeText,physicalTexts.slice().reverse(),periodOpts);
+ if(!physicalPreview.periodPartitioned||physicalPreview.historical!==5||physicalPreview.unfiled!==1||(await physicalRestore.readDocumentArchive()).records.length!==0)throw Error("Physical restore preview");
+ await reject(()=>physicalRestore.restoreRollingSeparatedPracticeBackup(physicalPreview.token,"wrong"));
+ await physicalRestore.restoreRollingSeparatedPracticeBackup(physicalPreview.token,"practice-rolling-separated-restore-verified");
+ const physicalRestoredStorage=await physicalRestore.listDocumentPeriodStorage(periods,periodOpts);
+ if(JSON.stringify(physicalRestoredStorage)!==JSON.stringify(physicalStorage)||JSON.stringify(await physicalRestore.readDocumentArchive())!==JSON.stringify(await chainTarget.readDocumentArchive())||JSON.stringify(await physicalRestore.readDocumentCapacitySummary())!==JSON.stringify(await chainTarget.readDocumentCapacitySummary())||JSON.stringify(await physicalRestore.readReportingSnapshot())!==JSON.stringify(await chainTarget.readReportingSnapshot()))throw Error("Physical restore mismatch");
+ if(!(await physicalRestore.verifyRollingSeparatedPracticeBackup(periods,physicalBackup.controlText,physicalBackup.activeText,physicalTexts,periodOpts)).periodPartitioned)throw Error("Restored physical backup verification");
+ physicalRestore.close();
  expandedTarget.close();separatedTarget.close();volumeTarget.close();splitRestored.close();chainTarget.close();source.close();
  const legacy=await openJournal({registerId:reg,name:"ogb-pos-development-ordinary-combined-refusal"});await reject(()=>legacy.previewCombinedPracticeRestore(combined,{password}));legacy.close();db.close();return records.records.length;
-});assert.equal(archiveResult,2);console.log("PASS "+name+" document period grouping, persistent receipt verification, atomic historical row relocation, search, duplicate prevention, combined recovery, encrypted multi-volume journal restore, persistent area capacity, v4 migration, atomic separated-layout recovery 10001 actual stored documents with independent limits, period-bound backup, multi-volume period verification and physical period key migration");
+});assert.equal(archiveResult,2);console.log("PASS "+name+" document period grouping, persistent receipt verification, atomic historical row relocation, search, duplicate prevention, combined recovery, encrypted multi-volume journal restore, persistent area capacity, v4 migration, atomic separated-layout recovery 10001 actual stored documents with independent limits, period-bound backup, multi-volume period verification and physical period key migration and physical period backup recovery");
 
  // Exercise the document partition UI, restoring the original transaction ledger first.
  await ipage.locator("#documentArchivePartsPassword").fill("document-parts-ui-password");await ipage.locator("#documentArchivePartsRepeat").fill("wrong-password-repeat");await ipage.locator("#documentArchivePartsCreate").click();await ipage.waitForFunction(()=>document.getElementById("documentArchivePartsSaveStatus").textContent.includes("一致しません"));assert.equal(await ipage.locator("#documentArchivePartsPassword").inputValue(),"");
