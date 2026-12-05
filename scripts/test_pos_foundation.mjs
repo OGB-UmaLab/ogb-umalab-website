@@ -413,3 +413,34 @@ import {readVerifiedIssuanceSnapshot} from '../pos-dev/issuance-simulation.mjs';
  assert.equal(JSON.stringify(ledger),old);
  console.log("PASS issuance replay 2000 events: one candidate resolution per read/history/retry, output ordering, pending, capacity and corruption; elapsed "+Math.round(performance.now()-start)+" ms");
 }
+
+{
+ const at="2026-12-03T01:00:00.000Z",registrationEvidence={environment:"issuance-simulation",status:"registered",registrationNumber:invoiceIssuer.registrationNumber,validFrom:"2026-01-01",validThrough:null,checkedAt:at,reference:"synthetic fixture only"};
+ const entry={sequence:1,event:roundingSale},resolve=()=>({entry,issuerHistory:ih,registrationEvidence}),confirm="issuance-simulation-verified";
+ const issue={requestId:crypto.randomUUID(),type:"issue",at,transactionId:roundingSale.id,mode:"standard",recipient:"架空購入者"};
+ const ledger=applyIssuanceSimulation(emptyIssuanceSimulation(registerId),issue,confirm,resolve).ledger;
+ const output=()=>({requestId:crypto.randomUUID(),type:"output",at,documentId:issue.requestId,medium:"paper-simulation"});
+ const resolution=(o,type="delivered")=>({requestId:crypto.randomUUID(),type,at,documentId:issue.requestId,outputRequestId:o.requestId,confirmation:type==="delivered"?"simulated-delivery-confirmed":"simulated-delivery-unknown"});
+ for(let i=0;i<998;i++){const o=output();ledger.events.push({command:o,document:null},{command:resolution(o),document:null})}
+ assert.equal(ledger.events.length,1997);
+ const o=output(),pending=applyIssuanceSimulation(ledger,o,confirm,resolve).ledger;
+ assert.equal(pending.events.length,1998);
+ const ps=readIssuanceStorageSummary(pending,resolve);assert.equal(ps.reservedEvents,1);assert.equal(ps.reservedBytes,512);assert.equal(ps.availableEvents,1);assert.equal(ps.reserveShortfall,false);
+ const done=applyIssuanceSimulation(pending,resolution(o,"unknown"),confirm,resolve).ledger;
+ assert.equal(done.events.length,1999);assert.equal(readIssuanceStorageSummary(done,resolve).reservedEvents,0);
+ const blocked=output(),before=JSON.stringify(done);
+ assert.throws(()=>previewIssuanceSimulation(done,blocked,resolve),/capacity reserved/);
+ assert.throws(()=>applyIssuanceSimulation(done,blocked,confirm,resolve),/capacity reserved/);
+ assert.equal(JSON.stringify(done),before);
+ const corrected={requestId:crypto.randomUUID(),type:"correct",at,documentId:issue.requestId,recipient:"訂正先",reason:"宛名訂正"};
+ const full=applyIssuanceSimulation(done,corrected,confirm,resolve).ledger;
+ assert.equal(full.events.length,2000);assert.equal(readIssuanceStorageSummary(full,resolve).reservedEvents,0);
+ // A pre-upgrade full ledger with unresolved output is readable, never silently changed.
+ const legacy=structuredClone(done);legacy.events.push({command:blocked,document:null});
+ assert.equal(readIssuanceStorageSummary(legacy,resolve).reserveShortfall,true);
+ assert.equal(readVerifiedIssuanceSnapshot(legacy,resolve).view.documents[0].outputs.at(-1).resolution,null);
+ assert.throws(()=>applyIssuanceSimulation(legacy,resolution(blocked),confirm,resolve),/capacity/);
+ // Fixed-schema resolution events always fit the conservative 512-byte allowance.
+ for(const type of ["delivered","unknown"]){const ev={command:resolution(o,type),document:null};assert.ok(new TextEncoder().encode(JSON.stringify(ev)).length+1<=512)}
+ console.log("PASS issuance output reserve: event boundary, reserved bytes, preview/commit refusal, resolution, legacy shortfall and immutable input");
+}
