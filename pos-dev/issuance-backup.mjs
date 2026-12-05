@@ -35,6 +35,10 @@ export function validateIssuanceBackupPayload(input,expectedRegisterId,profile){
  const clean=validateIssuanceSimulation(ledger,resolve,profile);
  return {environment:ENV,notice:NOTICE,full,ledger:clean}
 }
+// The caller supplies the canonical, fully validated snapshot from the journal.
+export async function issuanceBackupFingerprint(verifiedPayload){
+ return digest(verifiedPayload)
+}
 export async function encodeIssuanceBackup(full,ledger,registerId,{password,profile}={}){
  const payload=validateIssuanceBackupPayload({environment:ENV,notice:NOTICE,full,ledger},registerId,profile);
  const text=JSON.stringify({format:FORMAT,version:1,payload,checksum:await digest(payload)});size(text);return encryptBackupText(text,password)

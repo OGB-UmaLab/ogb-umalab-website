@@ -6,7 +6,8 @@ import {buildTransfer,packetText} from "./transfer.mjs";
 import {issuancePrintPaper,layoutVerifiedIssuanceHistory,renderIssuancePrintModel,defaultIssuancePrintPreferences,validateIssuancePrintPreferences,updateIssuancePrintPreferences} from "./issuance-print.mjs";
 const $=id=>document.getElementById(id),registerId="eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",name="ogb-pos-development-tax-issuance-ui-v1",marker="ogb-pos-issuance-ui-v1",opts={registerId,name,experimentalTax:true,experimentalPartialReturn:true,experimentalIssuance:true},nf=new Intl.NumberFormat("ja-JP"),yen=n=>nf.format(n)+"円";
 const printPreferenceKey="ogb-pos-issuance-print-settings-v1",backupCheckKey="ogb-pos-issuance-last-backup-check-v1",backupCountsKey="ogb-pos-issuance-last-backup-counts-v1";
-let closedDay=false,currentCounts=null;
+let closedDay=false,currentCounts=null,currentFingerprint=null;
+const validFingerprint=v=>typeof v==="string"&&/^[0-9a-f]{64}$/.test(v);
 function backupCounts(at){
  try{const v=JSON.parse(localStorage.getItem(backupCountsKey));
   return v?.at===at&&Number.isSafeInteger(v.transactions)&&v.transactions>=0&&Number.isSafeInteger(v.issuanceEvents)&&v.issuanceEvents>=0?v:null
@@ -19,17 +20,29 @@ function renderBackupReminder(){
  const last=lastBackupCheck();
  $("issueBackupLastCheck").textContent=last?"最後の保存ファイル照合："+new Intl.DateTimeFormat("ja-JP",{timeZone:"Asia/Tokyo",dateStyle:"medium",timeStyle:"short"}).format(new Date(last))+"（照合時点の記録）":"保存ファイルの照合日時は記録されていません。";
  const counts=backupCounts(last);
- const changed=!!(counts&&currentCounts&&(counts.transactions!==currentCounts.transactions||counts.issuanceEvents!==currentCounts.issuanceEvents));
+ const countChanged=!!(counts&&currentCounts&&(counts.transactions!==currentCounts.transactions||counts.issuanceEvents!==currentCounts.issuanceEvents));
+ const contentChanged=!!(validFingerprint(counts?.fingerprint)&&validFingerprint(currentFingerprint)&&counts.fingerprint!==currentFingerprint);
+ const changed=countChanged||contentChanged;
  $("issueBackupChanges").hidden=!changed||locked;
  $("issueBackupReminder").hidden=(!closedDay&&!changed)||locked;
- $("issueBackupReminderText").textContent=changed?"前回のバックアップ照合後に取引・帳票履歴の件数が変わりました。新しいバックアップを保存してください。":"営業終了後はバックアップを端末外に保存してください。保存したファイルの照合まで行うと、内容を確認できます。";
+ $("issueBackupReminderText").textContent=changed?(countChanged?"前回のバックアップ照合後に取引・帳票履歴の件数が変わりました。新しいバックアップを保存してください。":"前回のバックアップ照合後に保存対象の内容が変わりました。新しいバックアップを保存してください。"):"営業終了後はバックアップを端末外に保存してください。保存したファイルの照合まで行うと、内容を確認できます。";
 }
 function rememberBackupCheck(summary){
+ currentFingerprint=validFingerprint(summary.fingerprint)?summary.fingerprint:null;
  try{
   const at=new Date().toISOString();
-  localStorage.setItem(backupCountsKey,JSON.stringify({at,transactions:summary.transactions,issuanceEvents:summary.issuanceEvents}));
+  localStorage.setItem(backupCountsKey,JSON.stringify({at,transactions:summary.transactions,issuanceEvents:summary.issuanceEvents,fingerprint:summary.fingerprint}));
   localStorage.setItem(backupCheckKey,at)
  }catch{}
+ renderBackupReminder()
+}
+async function checkBackupContent(){
+ const active=db,record=backupCounts(lastBackupCheck());
+ if(!active||!validFingerprint(record?.fingerprint)){currentFingerprint=null;renderBackupReminder();return}
+ // Only run the complete read on startup, explicit refresh and day closing.
+ // A failed read is not treated as an up-to-date backup.
+ try{const fingerprint=await active.readIssuanceBackupFingerprint();if(db===active)currentFingerprint=fingerprint}
+ catch{if(db===active)currentFingerprint=null}
  renderBackupReminder()
 }
 let printPreferences=defaultIssuancePrintPreferences();
@@ -65,7 +78,7 @@ async function start(){
  try{
   db=await openJournal({...opts,allowCreate:false});
   if(saved!=="initialized"){locked=true;notice("初期設定・復元の中断を検出しました。保存ファイルで復旧してください。");return}
-  await refresh();locked=false;sync();notice("試験専用台帳を確認しました。")
+  await refresh();await checkBackupContent();locked=false;sync();notice("試験専用台帳を確認しました。")
  }catch(e){
   db?.close();db=null;locked=true;$("issueSetup").hidden=true;discard();sync();
   if(e.message==="Existing register database missing"&&saved===null){$("issueSetup").hidden=false;notice("新規の試験専用台帳を作成、または保存ファイルから復元できます。")}
@@ -90,7 +103,7 @@ async function transactions(){
  if(!rows.length)box.append(el("p","確定済み取引はありません。"));
 }
 $("issueTxPrev").onclick=task(async()=>{txAfter=Math.max(0,txAfter-20);await transactions()});$("issueTxNext").onclick=task(async()=>{txAfter+=20;await transactions()});
-$("issueRefresh").onclick=task(async()=>{discard();await refresh();notice("保存状態を再確認しました。")});
+$("issueRefresh").onclick=task(async()=>{discard();await refresh();await checkBackupContent();notice("保存状態を再確認しました。")});
 async function ensureDay(){
  const state=await db.recover();if(state.pending)throw Error("先に試験現金処理を確認してください");
  const cash=await db.readCash(),last=cash.book.days.at(-1),date=day();
@@ -102,7 +115,7 @@ $("issueSample").onclick=task(async()=>{discard();if(!confirm("架空の110円�
 $("issueRefund").onclick=task(async()=>{discard();const e=selectedTx?.event;if(!e||e.kind!=="sale"||e.cart.lines.length!==1||e.cart.lines[0].sku!=="SIM-001"||e.cart.lines[0].quantity!==1)throw Error("架空の単品売上だけが対象です");if(!confirm("選択売上の試験返品を準備しますか？"))return;const businessDate=await ensureDay();await db.preparePartialReversal({id:crypto.randomUUID(),registerId,businessDate,createdAt:now(),reason:"customer-return",selection:[{lineIndex:0,quantity:1}]},e.id);await refresh();notice("架空返品を準備しました。試験現金処理を確認してください。")});
 $("issueCashConfirm").onclick=task(async()=>{discard();const state=await db.recover();if(!state.pending||!confirm("試験上の現金処理を確定しますか？"))return;await db.confirmCash(state.pending.id,"cash-exchange-verified");await refresh();notice("試験取引を確定しました。")});
 $("issueCashAbandon").onclick=task(async()=>{discard();const state=await db.recover();if(!state.pending||!confirm("試験現金移動なしとして中止しますか？"))return;await db.abandon(state.pending.id,"no-cash-moved");await refresh();notice("未確定試験取引を中止しました。")});
-$("issueCloseDay").onclick=task(async()=>{discard();const c=await db.readCash(),last=c.book.days.at(-1);if(!last||last.close||!confirm("試験営業日を締めますか？"))return;await db.closeDay(last.date,c.totals.expected,c.totals,"closing-cash-verified");await refresh();notice("試験営業日を締めました。")});
+$("issueCloseDay").onclick=task(async()=>{discard();const c=await db.readCash(),last=c.book.days.at(-1);if(!last||last.close||!confirm("試験営業日を締めますか？"))return;await db.closeDay(last.date,c.totals.expected,c.totals,"closing-cash-verified");await refresh();await checkBackupContent();notice("試験営業日を締めました。")});
 async function evidence(command,entry,mode){
  if(mode==="receipt")return {};
  if(!$("issueEvidence").checked)throw Error("架空登録情報による試験を確認してください");
@@ -289,7 +302,7 @@ async function readBackup(){
  return {mode:"period",controlText,partTexts,password}
 }
 const decodeSelected=f=>f.mode==="period"?decodeIssuancePeriodBackup(f.controlText,f.partTexts,registerId,{password:f.password}):decodeIssuanceBackup(f.text,registerId,{password:f.password});
-const verifySelected=f=>f.mode==="period"?db.verifyIssuancePeriods(f.controlText,f.partTexts,{password:f.password}):db.verifyIssuanceSimulationBackup(f.text,{password:f.password});
+const verifySelected=f=>f.mode==="period"?db.verifyIssuancePeriods(f.controlText,f.partTexts,{password:f.password,includeFingerprint:true}):db.verifyIssuanceSimulationBackup(f.text,{password:f.password,includeFingerprint:true});
 const previewSelected=f=>f.mode==="period"?db.previewIssuancePeriodsRestore(f.controlText,f.partTexts,{password:f.password}):db.previewIssuanceSimulationRestore(f.text,{password:f.password});
 function describe(s){return "取引 "+s.transactions+"件 ／ 帳票 "+s.documents+"件 ／ 発行履歴 "+s.issuanceEvents+"件 ／ 次回発行番号 "+s.nextNumber+" ／ 未確認出力 "+s.unresolvedOutputs+"件"+(s.pendingId||s.cashPendingId?" ／ 未確定現金処理あり":"")}
 function downloadBackup(blob){

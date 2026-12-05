@@ -456,6 +456,19 @@ await iu.locator("#issueBackupMode").selectOption("single");await iu.locator("#i
 assert.ok(Date.parse(await iu.evaluate(()=>localStorage.getItem("ogb-pos-issuance-last-backup-check-v1")))>=Date.parse(recorded));
 await iu.reload();await iu.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("試験専用台帳を確認"));await iu.locator("#issueBackupReminder").waitFor({state:"visible"});assert.match(await iu.locator("#issueBackupLastCheck").textContent(),/照合時点の記録/);
 assert.equal(await iu.locator("#issueBackupChanges").isHidden(),true);
+// A future issuer configuration changes no sales or issuance event counts.
+await iu.evaluate(async()=>{
+ const {openJournal}=await import("/pos-dev/journal.mjs");
+ const db=await openJournal({registerId:"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",name:"ogb-pos-development-tax-issuance-ui-v1",experimentalTax:true,experimentalPartialReturn:true,experimentalIssuance:true,allowCreate:false});
+ try{
+  const c=await db.readCatalog(),before=await db.readIssuanceBackupFingerprint();
+  await db.saveIssuerProfile(c.revision,{effectiveFrom:"2099-01-01",issuer:{...c.issuerHistory.at(-1).issuer,simplifiedEligible:false}},"issuer-profile-verified");
+  const after=await db.readIssuanceBackupFingerprint();if(before===after)throw Error("Unchanged-count catalog fingerprint missed")
+ }finally{db.close()}
+});
+await iu.locator("#issueRefresh").click();await iu.locator("#issueBackupChanges").waitFor({state:"visible"});assert.match(await iu.locator("#issueBackupReminderText").textContent(),/保存対象の内容が変わりました/);
+const configDownload=iu.waitForEvent("download");await iu.locator("#issueBackupQuickSave").click();const configFile=await configDownload,configBytes=await fs.readFile(await configFile.path());
+await iu.locator("#issueBackupFile").setInputFiles({name:configFile.suggestedFilename(),mimeType:"application/octet-stream",buffer:configBytes});await iu.locator("#issueBackupVerify").click();await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("完全一致を確認"));await iu.locator("#issueBackupChanges").waitFor({state:"hidden"});
 // Another connection completes the unresolved output after the verified copy.
 // No source transaction or issued document is changed; a new event is appended.
 await iu.evaluate(async()=>{
@@ -471,7 +484,7 @@ await iu.evaluate(async()=>{
 });
 await iu.locator("#issueRefresh").click();await iu.locator("#issueBackupChanges").waitFor({state:"visible"});
 assert.match(await iu.locator("#issueBackupReminderText").textContent(),/件数が変わりました/);
-await iu.locator("#issueBackupFile").setInputFiles({name:closeFile.suggestedFilename(),mimeType:"application/octet-stream",buffer:closeBytes});await iu.locator("#issueBackupVerify").click();await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("処理を中止"));assert.equal(await iu.locator("#issueBackupChanges").isVisible(),true);
+await iu.locator("#issueBackupFile").setInputFiles({name:configFile.suggestedFilename(),mimeType:"application/octet-stream",buffer:configBytes});await iu.locator("#issueBackupVerify").click();await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("処理を中止"));assert.equal(await iu.locator("#issueBackupChanges").isVisible(),true);
 console.log("PASS "+name+" closing backup reminder, one-file download, verified timestamp only after readback, reload");
 await iuContext.close();console.log("PASS "+name+" isolated issuance UI: explicit setup, committed sample, preview invalidation, correction, output recovery, search, return, print refusal, encrypted backup, exact verification, pristine restore and missing DB recovery");
 
