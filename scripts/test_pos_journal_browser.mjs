@@ -72,6 +72,8 @@ const issuanceResult=await p.evaluate(async()=>{
  const newOutput={...pendingOut,requestId:crypto.randomUUID(),at:resolveOutput.at},nop=await db.previewIssuanceCommand(newOutput);await db.commitIssuanceCommand(nop.token,confirm);
  const physicalNext=await inspect();if(physicalNext.keys.length!==physical.keys.length+1||JSON.stringify(physicalNext.head.parts[0])!==JSON.stringify(physical.head.parts[0]))throw Error("Old physical period changed");
  if((await db.getIssuanceDocumentHistory(retCommand.requestId)).selected.number!==3)throw Error("Archived search failed");
+ const areas=(await db.readIssuanceStorage()).areas;
+ if(areas.sealedEvents!==beforeMigration.ledger.events.length||areas.currentEvents!==2||areas.sealedPartitions!==1||areas.serializedBytes!==areas.sealedBytes+areas.currentBytes+areas.headerBytes)throw Error("Partition area capacity mismatch");
  const pendingInput={...sale,id:crypto.randomUUID(),createdAt:"2027-01-01T02:00:00.000Z"};
  // Keep the original test's business day; the issue timestamp must follow the later history.
  pendingInput.createdAt=date+"T06:00:00.000Z";await db.prepareTaxSale(pendingInput);
@@ -201,6 +203,17 @@ await periodInput(pi,periodInputs.slice(1).reverse());await pi.locator("#issueRe
 await pi.locator("#issueBackupMode").selectOption("single");assert.equal(await pi.locator("#issueRestoreApply").isDisabled(),true);
 await periodInput(pi);await pi.locator("#issueRestoreCheck").click();await pi.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("まだ台帳を書き換えていません"));await pi.locator("#issueRestoreApply").click();await pi.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("復元完了"));assert.match(await pi.locator("#issueSearchInfo").textContent(),/^3件/);
 await periodInput(pi);await pi.locator("#issueBackupVerify").click();await pi.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("完全一致を確認"));await pi.reload();await pi.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("試験専用台帳を確認"));await periodContext.close();console.log("PASS "+name+" issuance period backup UI: independent downloads, password and missing file refusal, unchanged preview, mode invalidation, pristine atomic restore and exact verification");
+// Same downloaded backup is required for a read-only migration preview.
+await iu.locator("#issueStorageRefresh").click();assert.match(await iu.locator("#issueStorageLayout").textContent(),/単一台帳/);
+await periodInput(iu,[]);await iu.locator("#issueMigrationCheck").click();await iu.waitForFunction(()=>document.getElementById("issueMigrationStatus").textContent.includes("処理を中止"));assert.equal(await iu.locator("#issueMigrationApply").isDisabled(),true);
+await periodInput(iu,periodInputs.slice(1),"wrong-password-test");await iu.locator("#issueMigrationCheck").click();await iu.waitForFunction(()=>document.getElementById("issueMigrationStatus").textContent.includes("処理を中止"));
+await periodInput(iu);await iu.locator("#issueMigrationCheck").click();await iu.waitForFunction(()=>document.getElementById("issueMigrationStatus").textContent.includes("まだ台帳を書き換えていません"));assert.match(await iu.locator("#issueStorageLayout").textContent(),/単一台帳/);
+await iu.locator("#issueBackupReadPassword").fill("changed-password");assert.equal(await iu.locator("#issueMigrationApply").isDisabled(),true);
+await periodInput(iu);await iu.locator("#issueMigrationCheck").click();await iu.waitForFunction(()=>document.getElementById("issueMigrationStatus").textContent.includes("まだ台帳を書き換えていません"));await iu.locator("#issueMigrationApply").click();await iu.waitForFunction(()=>document.getElementById("issueMigrationStatus").textContent.includes("移行完了"));
+assert.match(await iu.locator("#issueStorageLayout").textContent(),/期間別分割保管/);assert.match(await iu.locator("#issueStorageAreas").textContent(),/確定区画/);assert.match(await iu.locator("#issueStoragePartitions").textContent(),/末尾・追記可能/);assert.match(await iu.locator("#issueStorageStatus").textContent(),/2000件/);assert.equal(await iu.locator("#issueMigrationCheck").isDisabled(),true);
+await periodInput(iu);await iu.locator("#issueBackupVerify").click();await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("完全一致を確認"));
+await iu.reload();await iu.waitForFunction(()=>document.getElementById("issueStorageLayout").textContent.includes("期間別分割保管"));assert.match(await iu.locator("#issueSearchInfo").textContent(),/^3件/);
+console.log("PASS "+name+" issuance physical migration UI: complete backup required, wrong password, preview invalidation, exact migration, capacity display, restart and verification");
 await iuContext.close();console.log("PASS "+name+" isolated issuance UI: explicit setup, committed sample, preview invalidation, correction, output recovery, search, return, print refusal, encrypted backup, exact verification, pristine restore and missing DB recovery");
 
 const same=await Promise.all([p.evaluate(()=>j.prepareSale(sale(a))),q.evaluate(()=>j.prepareSale(sale(a)))]);assert.deepEqual(same[0],same[1]);assert.equal(same[0].status,'pending');assert.equal(await p.evaluate(()=>j.getEntry(a)),null);

@@ -540,7 +540,13 @@ function restoreIssuanceSimulationBackup(token,confirmation){
 }
 // Read-only transfer source validates issuance consistency but exposes only
 // the existing transaction/catalog/cash snapshot to the transfer builder.
-function readIssuanceStorage(){return transact("readonly",(c,s)=>issuanceRead(c,s,null,undefined,(ledger,resolve,layout)=>c.done({...readIssuanceStorageSummary(ledger,resolve),storageMode:layout.mode,partitions:layout.parts.map(({events,...meta})=>({...meta,eventCount:events.length,bytes:bytes(events)}))})))}
+function readIssuanceStorage(){return transact("readonly",(c,s)=>issuanceRead(c,s,null,undefined,(ledger,resolve,layout)=>{
+ const summary=readIssuanceStorageSummary(ledger,resolve),partitioned=layout.mode==="partitioned-ledger",tail=layout.parts.at(-1),sealed=layout.parts.slice(0,-1);
+ const partitions=layout.parts.map((p,i)=>{const {events,...meta}=p;return {...meta,eventCount:events.length,bytes:bytes(events),recordBytes:bytes(p),sealed:i<layout.parts.length-1}});
+ const currentEvents=partitioned?(tail?.events.length??0):summary.usedEvents,currentBytes=partitioned?(tail?bytes(tail):0):summary.usedBytes;
+ const sealedEvents=sealed.reduce((n,p)=>n+p.events.length,0),sealedBytes=sealed.reduce((n,p)=>n+bytes(p),0),headerBytes=partitioned?bytes(issuancePhysicalHeader(ledger,layout.parts)):0;
+ c.done({...summary,storageMode:layout.mode,partitions,areas:{currentMonth:tail?.month??null,currentEvents,currentBytes,sealedEvents,sealedBytes,sealedPartitions:sealed.length,headerBytes,serializedBytes:currentBytes+sealedBytes+headerBytes},capacityReleased:false})
+}))}
 function readIssuanceTransferSnapshot(){return transact("readonly",(c,s)=>issuanceBackupRead(c,s,p=>c.done(p.full)))}
 function searchIssuanceDocuments(filters={}){
  const input=structuredClone(filters);return transact("readonly",(c,s)=>issuanceRead(c,s,null,undefined,(ledger,resolve)=>c.done(searchIssuanceSimulation(ledger,resolve,input))))
