@@ -443,6 +443,18 @@ assert.match(await iu.locator("#issueStorageLayout").textContent(),/期間別分
 await periodInput(iu);await iu.locator("#issueBackupVerify").click();await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("完全一致を確認"));
 await iu.reload();await iu.waitForFunction(()=>document.getElementById("issueStorageLayout").textContent.includes("期間別分割保管"));assert.match(await iu.locator("#issueSearchInfo").textContent(),/^3件/);
 console.log("PASS "+name+" issuance physical migration UI: complete backup required, wrong password, preview invalidation, exact migration, capacity display, restart and verification");
+const recorded=await iu.evaluate(()=>localStorage.getItem("ogb-pos-issuance-last-backup-check-v1"));assert.ok(recorded&&Number.isFinite(Date.parse(recorded)));
+assert.match(await iu.locator("#issueBackupLastCheck").textContent(),/照合時点の記録/);
+await iu.locator("#issueCloseDay").click();await iu.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("試験営業日を締めました"));
+assert.equal(await iu.locator("#issueBackupReminder").isVisible(),true);
+await iu.locator("#issueBackupJump").click();assert.equal(await iu.locator("#issueBackupSave").evaluate(e=>document.activeElement===e),true);
+const closeDownload=iu.waitForEvent("download");await iu.locator("#issueBackupSave").click();const closeFile=await closeDownload,closeBytes=await fs.readFile(await closeFile.path());
+await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("保存操作を実行"));
+assert.equal(await iu.evaluate(()=>localStorage.getItem("ogb-pos-issuance-last-backup-check-v1")),recorded);
+await iu.locator("#issueBackupMode").selectOption("single");await iu.locator("#issueBackupFile").setInputFiles({name:closeFile.suggestedFilename(),mimeType:"application/octet-stream",buffer:closeBytes});await iu.locator("#issueBackupVerify").click();await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("完全一致を確認"));
+assert.ok(Date.parse(await iu.evaluate(()=>localStorage.getItem("ogb-pos-issuance-last-backup-check-v1")))>=Date.parse(recorded));
+await iu.reload();await iu.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("試験専用台帳を確認"));assert.equal(await iu.locator("#issueBackupReminder").isVisible(),true);assert.match(await iu.locator("#issueBackupLastCheck").textContent(),/照合時点の記録/);
+console.log("PASS "+name+" closing backup reminder, one-file download, verified timestamp only after readback, reload");
 await iuContext.close();console.log("PASS "+name+" isolated issuance UI: explicit setup, committed sample, preview invalidation, correction, output recovery, search, return, print refusal, encrypted backup, exact verification, pristine restore and missing DB recovery");
 
 const same=await Promise.all([p.evaluate(()=>j.prepareSale(sale(a))),q.evaluate(()=>j.prepareSale(sale(a)))]);assert.deepEqual(same[0],same[1]);assert.equal(same[0].status,'pending');assert.equal(await p.evaluate(()=>j.getEntry(a)),null);
