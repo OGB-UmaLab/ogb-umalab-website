@@ -112,10 +112,21 @@ function replay(ledger,resolve,profile){
  const limits=issuanceCapacity(profile);
  exact(ledger,["version","environment","notice","registerId","nextNumber","events"]);
  if(ledger.version!==1||ledger.environment!==ENV||ledger.notice!==NOTICE||!Array.isArray(ledger.events)||ledger.events.length>limits.events||typeof resolve!=="function")throw Error("Invalid issuance simulation ledger");
- const ledgerBytes=size(ledger);if(ledgerBytes>limits.bytes)throw Error("Invalid issuance simulation ledger");
- const state=buildState(id(ledger.registerId));state.limits=limits;state.ledgerBytes=ledgerBytes;
- for(const event of ledger.events){exact(event,["command","document"]);const regenerated=execute(state,event.command,resolve);if(!same(event,regenerated))throw Error("Issuance event or document mismatch")}
+ // Count the exact UTF-8 representation of each original event while
+ // verifying its canonical regenerated form. Avoid allocating one giant
+ // JSON string or UTF-8 buffer for the complete ledger.
+ if(!Number.isSafeInteger(ledger.nextNumber)||ledger.nextNumber<1||ledger.nextNumber>limits.events+1)throw Error("Issuance number mismatch");
+ const state=buildState(id(ledger.registerId));state.limits=limits;
+ let ledgerBytes=size({...ledger,events:[]})+Math.max(0,ledger.events.length-1);
+ for(const event of ledger.events){
+  exact(event,["command","document"]);const serialized=JSON.stringify(event);
+  ledgerBytes+=encoder.encode(serialized).length;
+  if(ledgerBytes>limits.bytes)throw Error("Invalid issuance simulation ledger");
+  const regenerated=execute(state,event.command,resolve);
+  if(serialized!==JSON.stringify(regenerated))throw Error("Issuance event or document mismatch")
+ }
  if(ledger.nextNumber!==state.nextNumber)throw Error("Issuance number mismatch");
+ state.ledgerBytes=ledgerBytes;
  return state
 }
 export function validateIssuanceSimulation(ledger,resolve,profile){const s=replay(ledger,resolve,profile);return {...emptyIssuanceSimulation(s.registerId),nextNumber:s.nextNumber,events:s.events}}
