@@ -93,6 +93,25 @@ const issuanceResult=await p.evaluate(async()=>{
  const next={...issue,requestId:crypto.randomUUID(),at:"2027-01-01T03:00:00.000Z",transactionId:pendingInput.id},np=await restarted.previewIssuanceCommand(next,eo),nr=await restarted.commitIssuanceCommand(np.token,confirm);
  if(nr.event.document.number!==4||nr.nextNumber!==5||(await restarted.recover()).nextSequence!==4)throw Error("Restored issuance number continuation");restarted.close();
  const stale=await openJournal({...opts,name:name+"-stale"}),sp=await stale.previewIssuanceSimulationRestore(file,{password}),sc=await stale.readCatalog();await stale.migrateTaxCatalog(sc.revision,"tax-inclusive","tax-catalog-migration-verified");await reject(()=>stale.restoreIssuanceSimulationBackup(sp.token,"issuance-simulation-restore-verified"));if((await stale.recover()).nextSequence!==1||(await stale.readIssuanceLedger()).ledger.events.length!==0)throw Error("Stale restore wrote data");stale.close();
+ // Expanded storage is restricted to an explicitly named synthetic database.
+ const {decodeIssuanceBackup,encodeIssuancePeriodBackup}=await import("/pos-dev/issuance-backup.mjs");
+ const expanded=await decodeIssuanceBackup(file,registerId,{password}),profile="load10k",loadOpts={...opts,name:"ogb-pos-development-tax-issuance-load10k-browser",experimentalIssuanceCapacity:profile};
+ await reject(()=>openJournal({...loadOpts,experimentalIssuanceCapacity:"standard"}));
+ await reject(()=>openJournal({...opts,experimentalIssuanceCapacity:profile}));
+ const lastAt="2027-01-01T04:00:00.000Z",outId=newOutput.requestId;
+ expanded.ledger.events.push({command:{requestId:crypto.randomUUID(),type:"delivered",at:lastAt,documentId:retCommand.requestId,outputRequestId:outId,confirmation:"simulated-delivery-confirmed"},document:null});
+ while(expanded.ledger.events.length+2<=9999){const o={requestId:crypto.randomUUID(),type:"output",at:lastAt,documentId:retCommand.requestId,medium:"paper-simulation"};expanded.ledger.events.push({command:o,document:null},{command:{requestId:crypto.randomUUID(),type:"unknown",at:lastAt,documentId:retCommand.requestId,outputRequestId:o.requestId,confirmation:"simulated-delivery-unknown"},document:null})}
+ const packed=await encodeIssuancePeriodBackup(expanded.full,expanded.ledger,registerId,{profile});
+ const regular=await openJournal({...opts,name:name+"-capacity-refusal"});await reject(()=>regular.previewIssuancePeriodsRestore(packed.controlText,packed.partTexts));regular.close();
+ let load=await openJournal(loadOpts);const lp=await load.previewIssuancePeriodsRestore(packed.controlText,packed.partTexts);
+ await load.restoreIssuanceSimulationBackup(lp.token,"issuance-simulation-restore-verified");
+ if(!(await load.verifyIssuancePeriods(packed.controlText,packed.partTexts)).identical)throw Error("10k restored mismatch");
+ let ls=await load.readIssuanceStorage();if(ls.eventLimit!==10000||ls.storageMode!=="partitioned-ledger"||ls.usedEvents<9998||ls.partitions.length<20)throw Error("10k capacity or partitions mismatch");
+ load.close();load=await openJournal({...loadOpts,allowCreate:false});await load.confirmCash(pendingInput.id,"cash-exchange-verified");
+ const lc={requestId:crypto.randomUUID(),type:"correct",at:lastAt,documentId:correction.requestId,recipient:"容量試験訂正",reason:"宛名訂正"},lcp=await load.previewIssuanceCommand(lc,eo);await load.commitIssuanceCommand(lcp.token,confirm);
+ if((await load.getIssuanceDocumentHistory(lc.requestId)).selected.number!==4||(await load.searchIssuanceDocuments({recipient:"容量試験訂正"})).matches!==1)throw Error("10k correction or search failed");
+ const loadBackup=await load.exportIssuancePeriods();if(!(await load.verifyIssuancePeriods(loadBackup.controlText,loadBackup.partTexts)).identical)throw Error("10k export mismatch");
+ console.log("PASS isolated 10k IndexedDB restore, physical partitions, restart, correction/search, export and default profile refusal");load.close();
  db.close();return retView.ledger.events.length
 });assert.equal(issuanceResult,5);console.log("PASS "+name+" isolated issuance journal committed-sale gate, atomic numbering, competing preview refusal, request retry, pending cash rejection, restart recovery, search/history, encrypted atomic backup/restore, stale target refusal and restored number continuation");
 

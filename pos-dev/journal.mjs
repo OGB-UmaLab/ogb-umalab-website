@@ -1,7 +1,7 @@
 // Development-only transactional journal. Do not deploy for actual sales.
 // One register, one pending cash operation, no remote or card/QR payment.
 import {makeCashSale,validateSale,makeCashReversal,makeCashPartialReversal,validateCashPartialReversal,readReturnBalance,makeTaxCashSale,validateTaxCashSale,makeTaxCashPartialReversal,validateTaxCashPartialReversal,readTaxReturnBalance,validatePracticeDocumentRecord,practiceArchiveShape,practiceStorageArchiveShape,PRACTICE_STORAGE_LIMITS,practiceLongStorageArchiveShape,PRACTICE_LONG_STORAGE_LIMITS,mergePracticeArchive,encodePracticeArchive,decodePracticeArchive,searchPracticeArchive,PRACTICE_ARCHIVE_LIMITS,PRACTICE_PART_LIMITS,encodePracticeArchiveParts,decodePracticeArchiveParts,PRACTICE_VOLUME_LIMITS,encodePracticeArchiveVolumes,decodePracticeArchiveVolumes} from "./core.mjs";
-import {emptyIssuanceSimulation,previewIssuanceSimulation,applyIssuanceSimulation,readVerifiedIssuanceSnapshot,readIssuanceStorageSummary} from "./issuance-simulation.mjs";
+import {emptyIssuanceSimulation,previewIssuanceSimulation,applyIssuanceSimulation,readVerifiedIssuanceSnapshot,readIssuanceStorageSummary,issuanceCapacity} from "./issuance-simulation.mjs";
 import {encodeIssuanceBackup,decodeIssuanceBackup,validateIssuanceBackupPayload,issuanceBackupSummary,encodeIssuancePeriodBackup,decodeIssuancePeriodBackup} from "./issuance-backup.mjs";
 import {searchIssuanceSimulation,readIssuanceDocumentHistory} from "./issuance-search.mjs";
 import {BACKUP_LIMITS,validateSnapshot,planRestore} from "./backup.mjs";
@@ -178,9 +178,11 @@ export async function inspectRollingSeparatedPracticeBackup(periodTexts,controlT
  const codec=separatedBackupCodec(registerId);
  return codec.separatedCounts(await codec.decodeRollingSeparatedPracticeBackup(periodTexts,controlText,activeText,documentTexts,opts))
 }
-export async function openJournal({registerId,name="ogb-pos-development-v1",factory=globalThis.indexedDB,allowCreate=true,byteBudget=BACKUP_LIMITS.bytes,entryBudget=BACKUP_LIMITS.events,experimentalRollover=false,experimentalPartialReturn=false,experimentalTax=false,experimentalIssuance=false}={}){
+export async function openJournal({registerId,name="ogb-pos-development-v1",factory=globalThis.indexedDB,allowCreate=true,byteBudget=BACKUP_LIMITS.bytes,entryBudget=BACKUP_LIMITS.events,experimentalRollover=false,experimentalPartialReturn=false,experimentalTax=false,experimentalIssuance=false,experimentalIssuanceCapacity="standard"}={}){
 id(registerId);if(typeof name!=="string"||!/^ogb-pos-development-[a-z0-9-]{1,100}$/.test(name)||!factory)throw error("Development journal only");
 if(typeof experimentalIssuance!=="boolean"||experimentalIssuance!==name.startsWith("ogb-pos-development-tax-issuance-")||experimentalIssuance&&(!experimentalTax||!experimentalPartialReturn||experimentalRollover))throw error("Issuance simulation journal isolation required");
+const issuanceProfile=experimentalIssuanceCapacity,issuanceLimits=issuanceCapacity(issuanceProfile);
+if((issuanceProfile==="load10k")!==name.startsWith("ogb-pos-development-tax-issuance-load10k-")||issuanceProfile!=="standard"&&!experimentalIssuance)throw error("Expanded issuance test database isolation required");
 if(typeof experimentalTax!=="boolean"||experimentalTax!==(/^ogb-pos-development-(?:rollover-)?tax-/.test(name))||experimentalTax&&!experimentalPartialReturn)throw error("Expanded tax test journal isolation required");if(typeof experimentalPartialReturn!=="boolean"||experimentalPartialReturn!==(/^ogb-pos-development-(?:rollover-)?(?:partial|tax)-/.test(name)))throw error("Partial return test journal isolation required");if(typeof experimentalRollover!=="boolean"||experimentalRollover&&!name.startsWith("ogb-pos-development-rollover-")||!Number.isInteger(entryBudget)||entryBudget<1||entryBudget>BACKUP_LIMITS.events||entryBudget!==BACKUP_LIMITS.events&&!experimentalRollover)throw error("Invalid experimental rollover configuration");if(!Number.isSafeInteger(byteBudget)||byteBudget<4096||byteBudget>BACKUP_LIMITS.bytes)throw error("Invalid capacity budget");if(typeof allowCreate!=="boolean")throw error("Invalid creation flag");const db=await openDb(factory,name,registerId,allowCreate);
 const transact=(mode,fn)=>run(db,mode,c=>c.request(c.s.get(STATE),v=>{const s=state(v,registerId);c.request(c.s.get(ROLL),raw=>{const roll=checkedRoll(raw,s);if(roll&&!experimentalRollover)throw error("Experimental rolling journal; legacy access stopped");c.roll=roll;c.partial=experimentalPartialReturn;c.tax=experimentalTax;fn(c,s)})}));
 try{await transact("readwrite",(c,s)=>c.request(c.cat.get("master"),v=>{if(checkedCatalog(v).registerId!==registerId)throw error("Catalog register mismatch");c.request(c.e.count(),n=>{if(n!==s.nextSequence-1)throw error("Journal sequence/count mismatch");c.request(c.s.get(CAPACITY),raw=>{if(raw===undefined){c.request(c.e.index("sequence").getAll(),entries=>c.request(c.a.getAll(),abandoned=>{const ss=validateSnapshot({version:1,registerId,nextSequence:s.nextSequence,pending:s.pending,entries,abandoned});checkPartialImport(ss);c.s.add(measureCapacity(ss.entries,ss.abandoned),CAPACITY);c.done(s.registerId)}))}else{const cap=capacity(raw,s);c.request(c.a.count(),n=>{if(n!==cap.abandoned)throw error("Abandoned capacity/count mismatch");c.done(s.registerId)})}})})}))}catch(e){db.close();throw e}
@@ -359,16 +361,16 @@ function issuanceRawRead(c,fn){
   if(raw?.storageMode!=="partitioned-ledger"){
    if(keys.length)throw error("Orphan issuance storage partitions");
    const ledger=raw??emptyIssuanceSimulation(registerId);
-   if(ledger.version!==1||ledger.registerId!==registerId||!Array.isArray(ledger.events)||ledger.events.length>2000||bytes(ledger)>16*1024*1024)throw error("Invalid issuance ledger storage");
+   if(ledger.version!==1||ledger.registerId!==registerId||!Array.isArray(ledger.events)||ledger.events.length>issuanceLimits.events||bytes(ledger)>issuanceLimits.bytes)throw error("Invalid issuance ledger storage");
    fn(ledger,{mode:"single-ledger",parts:[]});return
   }
   exact(raw,["version","registerId","storageMode","nextNumber","eventCount","ledgerBytes","parts"]);
-  if(raw.version!==2||raw.registerId!==registerId||!Number.isSafeInteger(raw.eventCount)||raw.eventCount<0||raw.eventCount>2000||!Array.isArray(raw.parts)||raw.parts.length>raw.eventCount||keys.length!==raw.parts.length||keys.some((k,i)=>k!==issuancePartKey(i+1)))throw error("Issuance partition header or keys mismatch");
+  if(raw.version!==2||raw.registerId!==registerId||!Number.isSafeInteger(raw.eventCount)||raw.eventCount<0||raw.eventCount>issuanceLimits.events||!Array.isArray(raw.parts)||raw.parts.length>raw.eventCount||keys.length!==raw.parts.length||keys.some((k,i)=>k!==issuancePartKey(i+1)))throw error("Issuance partition header or keys mismatch");
   const parts=[],events=[];
   const next=()=>{
    if(parts.length===keys.length){
     const ledger={...emptyIssuanceSimulation(registerId),nextNumber:raw.nextNumber,events};
-    if(events.length!==raw.eventCount||bytes(ledger)>16*1024*1024||!equal(parts,issuancePhysicalParts(ledger))||!equal(raw,issuancePhysicalHeader(ledger,parts)))throw error("Issuance partition integrity mismatch");
+    if(events.length!==raw.eventCount||bytes(ledger)>issuanceLimits.bytes||!equal(parts,issuancePhysicalParts(ledger))||!equal(raw,issuancePhysicalHeader(ledger,parts)))throw error("Issuance partition integrity mismatch");
     fn(ledger,{mode:"partitioned-ledger",parts});return
    }
    c.request(c.s.get(keys[parts.length]),part=>{
@@ -379,7 +381,7 @@ function issuanceRawRead(c,fn){
  }))
 }
 function issuancePhysicalWrite(c,ledger,layout,{migrate=false}={}){
- if(layout.mode==="single-ledger"&&!migrate){c.s.put(ledger,ISSUANCE_STATE);return}
+ if(layout.mode==="single-ledger"&&!migrate&&issuanceProfile==="standard"){c.s.put(ledger,ISSUANCE_STATE);return}
  const parts=issuancePhysicalParts(ledger),old=layout.parts;
  if(parts.length<old.length)throw error("Issuance partition rollback refused");
  for(let i=0;i<old.length;i++){
@@ -393,7 +395,7 @@ function issuancePhysicalWrite(c,ledger,layout,{migrate=false}={}){
 let issuanceMigrationPlan=null,issuanceMigrationRevision=0;
 async function previewIssuanceStorageMigration(controlText,partTexts,{password}={}){
  issuanceMigrationPlan=null;const revision=++issuanceMigrationRevision;
- const verified=await decodeIssuancePeriodBackup(controlText,partTexts,registerId,{password});
+ const verified=await decodeIssuancePeriodBackup(controlText,partTexts,registerId,{password,profile:issuanceProfile});
  const current=await transact("readonly",(c,s)=>issuanceGate(c,s,()=>issuanceBackupRead(c,s,(payload,layout)=>c.done({payload,layout}))));
  if(current.layout.mode!=="single-ledger"||!current.payload.ledger.events.length||!equal(verified,current.payload))throw error("Migration requires a verified current nonempty single ledger");
  if(revision!==issuanceMigrationRevision)throw error("Issuance migration preview superseded");
@@ -461,10 +463,10 @@ function issuanceGate(c,s,fn){
  if(!experimentalIssuance||s.pending)throw error("Issuance simulation unavailable or cash operation pending");
  cashRead(c,book=>{if(book.pending)throw error("Pending cash movement");fn()})
 }
-function readIssuanceLedger(){return transact("readonly",(c,s)=>issuanceRead(c,s,null,undefined,(ledger,resolve)=>c.done(readVerifiedIssuanceSnapshot(ledger,resolve))))}
+function readIssuanceLedger(){return transact("readonly",(c,s)=>issuanceRead(c,s,null,undefined,(ledger,resolve)=>c.done(readVerifiedIssuanceSnapshot(ledger,resolve,issuanceProfile))))}
 async function previewIssuanceCommand(command,{registrationEvidence}={}){
  issuancePreview=null;const revision=++issuanceRevision,input=structuredClone(command),proof=registrationEvidence===undefined?undefined:structuredClone(registrationEvidence);
- const plan=await transact("readonly",(c,s)=>issuanceGate(c,s,()=>issuanceRead(c,s,input,proof,(ledger,resolve)=>c.done({ledger,preview:previewIssuanceSimulation(ledger,input,resolve)}))));
+ const plan=await transact("readonly",(c,s)=>issuanceGate(c,s,()=>issuanceRead(c,s,input,proof,(ledger,resolve)=>c.done({ledger,preview:previewIssuanceSimulation(ledger,input,resolve,issuanceProfile)}))));
  if(revision!==issuanceRevision)throw error("Issuance preview superseded");
  const token=crypto.randomUUID();issuancePreview={token,input,proof,...plan};
  return structuredClone({token,...plan.preview})
@@ -473,7 +475,7 @@ function commitIssuanceCommand(token,confirmation){
  if(confirmation!=="issuance-simulation-commit-verified"||!issuancePreview||issuancePreview.token!==token)throw error("Issuance preview and explicit confirmation required");
  const plan=issuancePreview;issuancePreview=null;
  return transact("readwrite",(c,s)=>issuanceGate(c,s,()=>issuanceRead(c,s,plan.input,plan.proof,(ledger,resolve,layout)=>{
-  const result=applyIssuanceSimulation(ledger,plan.input,"issuance-simulation-verified",resolve);
+  const result=applyIssuanceSimulation(ledger,plan.input,"issuance-simulation-verified",resolve,issuanceProfile);
   if((!equal(ledger,plan.ledger)&&!result.duplicate)||!equal(result.event,plan.preview.event))throw error("Issuance history changed after preview; preview again");
   if(!result.duplicate)issuancePhysicalWrite(c,result.ledger,layout);
   c.done({event:result.event,duplicate:result.duplicate,nextNumber:result.ledger.nextNumber})
@@ -486,7 +488,7 @@ function issuanceBackupRead(c,s,fn){
  if(!experimentalIssuance||c.roll)throw error("Issuance backup requires isolated non-rolling journal");
  headRead(c,s,h=>{if(h)throw error("Issuance backup requires no period head");
   fullSnapshot(c,s,full=>issuanceRawRead(c,(ledger,layout)=>{
-   fn(validateIssuanceBackupPayload({environment:"issuance-simulation",notice:"練習用・発行不可",full,ledger},registerId),layout)
+   fn(validateIssuanceBackupPayload({environment:"issuance-simulation",notice:"練習用・発行不可",full,ledger},registerId,issuanceProfile),layout)
   }))
  })
 }
@@ -496,28 +498,28 @@ function pristineIssuanceTarget(v){
 }
 function readIssuanceBackupPayload(){return transact("readonly",(c,s)=>issuanceBackupRead(c,s,c.done))}
 async function exportIssuanceSimulationBackup({password}={}){
- const {full,ledger}=await readIssuanceBackupPayload();return encodeIssuanceBackup(full,ledger,registerId,{password})
+ const {full,ledger}=await readIssuanceBackupPayload();return encodeIssuanceBackup(full,ledger,registerId,{password,profile:issuanceProfile})
 }
 async function verifyIssuanceSimulationBackup(text,{password}={}){
- const incoming=await decodeIssuanceBackup(text,registerId,{password}),current=await readIssuanceBackupPayload();
+ const incoming=await decodeIssuanceBackup(text,registerId,{password,profile:issuanceProfile}),current=await readIssuanceBackupPayload();
  if(!equal(incoming,current))throw error("Issuance backup differs from current register");
- return {identical:true,...issuanceBackupSummary(current,registerId)}
+ return {identical:true,...issuanceBackupSummary(current,registerId,issuanceProfile)}
 }
 async function exportIssuancePeriods({password,maxEvents}={}){
- const {full,ledger}=await readIssuanceBackupPayload();return encodeIssuancePeriodBackup(full,ledger,registerId,{password,maxEvents})
+ const {full,ledger}=await readIssuanceBackupPayload();return encodeIssuancePeriodBackup(full,ledger,registerId,{password,maxEvents,profile:issuanceProfile})
 }
 async function verifyIssuancePeriods(controlText,partTexts,{password}={}){
- const incoming=await decodeIssuancePeriodBackup(controlText,partTexts,registerId,{password}),current=await readIssuanceBackupPayload();
+ const incoming=await decodeIssuancePeriodBackup(controlText,partTexts,registerId,{password,profile:issuanceProfile}),current=await readIssuanceBackupPayload();
  if(!equal(incoming,current))throw error("Issuance period backup differs from current register");
- return {identical:true,...issuanceBackupSummary(current,registerId)}
+ return {identical:true,...issuanceBackupSummary(current,registerId,issuanceProfile)}
 }
 async function previewIssuancePeriodsRestore(controlText,partTexts,{password}={}){
  issuanceRestorePlan=null;const revision=++issuanceRestoreRevision;
- const incoming=await decodeIssuancePeriodBackup(controlText,partTexts,registerId,{password});
+ const incoming=await decodeIssuancePeriodBackup(controlText,partTexts,registerId,{password,profile:issuanceProfile});
  return prepareIssuanceRestore(incoming,revision)
 }
 async function previewIssuanceSimulationRestore(text,{password}={}){
- issuanceRestorePlan=null;const revision=++issuanceRestoreRevision,incoming=await decodeIssuanceBackup(text,registerId,{password});
+ issuanceRestorePlan=null;const revision=++issuanceRestoreRevision,incoming=await decodeIssuanceBackup(text,registerId,{password,profile:issuanceProfile});
  return prepareIssuanceRestore(incoming,revision)
 }
 async function prepareIssuanceRestore(incoming,revision){
@@ -528,21 +530,21 @@ async function prepareIssuanceRestore(incoming,revision){
  const current=await readIssuanceBackupPayload();pristineIssuanceTarget(current);planFull(current.full,f);
  if(revision!==issuanceRestoreRevision)throw error("Issuance restore preview superseded");
  const token=crypto.randomUUID();issuanceRestorePlan={token,incoming,current};
- return {token,...issuanceBackupSummary(incoming,registerId)}
+ return {token,...issuanceBackupSummary(incoming,registerId,issuanceProfile)}
 }
 function restoreIssuanceSimulationBackup(token,confirmation){
  if(confirmation!=="issuance-simulation-restore-verified"||!issuanceRestorePlan||issuanceRestorePlan.token!==token)throw error("Issuance restore preview and explicit confirmation required");
  const plan=issuanceRestorePlan;issuanceRestorePlan=null;issuancePreview=null;issuanceRevision++;
  return transact("readwrite",(c,s)=>issuanceBackupRead(c,s,(current,layout)=>{
   pristineIssuanceTarget(current);if(!equal(current,plan.current))throw error("Register changed after issuance restore preview");
-  const incoming=validateIssuanceBackupPayload(plan.incoming,registerId),summary=issuanceBackupSummary(incoming,registerId);
+  const incoming=validateIssuanceBackupPayload(plan.incoming,registerId,issuanceProfile),summary=issuanceBackupSummary(incoming,registerId,issuanceProfile);
   applyFullRestore(c,current.full,incoming.full);issuancePhysicalWrite(c,incoming.ledger,layout);c.done(summary)
  }))
 }
 // Read-only transfer source validates issuance consistency but exposes only
 // the existing transaction/catalog/cash snapshot to the transfer builder.
 function readIssuanceStorage(){return transact("readonly",(c,s)=>issuanceRead(c,s,null,undefined,(ledger,resolve,layout)=>{
- const summary=readIssuanceStorageSummary(ledger,resolve),partitioned=layout.mode==="partitioned-ledger",tail=layout.parts.at(-1),sealed=layout.parts.slice(0,-1);
+ const summary=readIssuanceStorageSummary(ledger,resolve,issuanceProfile),partitioned=layout.mode==="partitioned-ledger",tail=layout.parts.at(-1),sealed=layout.parts.slice(0,-1);
  const partitions=layout.parts.map((p,i)=>{const {events,...meta}=p;return {...meta,eventCount:events.length,bytes:bytes(events),recordBytes:bytes(p),sealed:i<layout.parts.length-1}});
  const currentEvents=partitioned?(tail?.events.length??0):summary.usedEvents,currentBytes=partitioned?(tail?bytes(tail):0):summary.usedBytes;
  const sealedEvents=sealed.reduce((n,p)=>n+p.events.length,0),sealedBytes=sealed.reduce((n,p)=>n+bytes(p),0),headerBytes=partitioned?bytes(issuancePhysicalHeader(ledger,layout.parts)):0;
@@ -550,10 +552,10 @@ function readIssuanceStorage(){return transact("readonly",(c,s)=>issuanceRead(c,
 }))}
 function readIssuanceTransferSnapshot(){return transact("readonly",(c,s)=>issuanceBackupRead(c,s,p=>c.done(p.full)))}
 function searchIssuanceDocuments(filters={}){
- const input=structuredClone(filters);return transact("readonly",(c,s)=>issuanceRead(c,s,null,undefined,(ledger,resolve)=>c.done(searchIssuanceSimulation(ledger,resolve,input))))
+ const input=structuredClone(filters);return transact("readonly",(c,s)=>issuanceRead(c,s,null,undefined,(ledger,resolve)=>c.done(searchIssuanceSimulation(ledger,resolve,input,issuanceProfile))))
 }
 function getIssuanceDocumentHistory(documentId){
- return transact("readonly",(c,s)=>issuanceRead(c,s,null,undefined,(ledger,resolve)=>c.done(readIssuanceDocumentHistory(ledger,resolve,documentId))))
+ return transact("readonly",(c,s)=>issuanceRead(c,s,null,undefined,(ledger,resolve)=>c.done(readIssuanceDocumentHistory(ledger,resolve,documentId,issuanceProfile))))
 }
 function checkDocument(c,record,fn){
  c.request(c.e.get(id(record.transactionId)),raw=>{

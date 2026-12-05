@@ -444,3 +444,24 @@ import {readVerifiedIssuanceSnapshot} from '../pos-dev/issuance-simulation.mjs';
  for(const type of ["delivered","unknown"]){const ev={command:resolution(o,type),document:null};assert.ok(new TextEncoder().encode(JSON.stringify(ev)).length+1<=512)}
  console.log("PASS issuance output reserve: event boundary, reserved bytes, preview/commit refusal, resolution, legacy shortfall and immutable input");
 }
+
+import {issuanceCapacity} from '../pos-dev/issuance-simulation.mjs';
+{
+ const profile="load10k",at="2026-12-03T01:00:00.000Z",registrationEvidence={environment:"issuance-simulation",status:"registered",registrationNumber:invoiceIssuer.registrationNumber,validFrom:"2026-01-01",validThrough:null,checkedAt:at,reference:"synthetic fixture only"};
+ const entry={sequence:1,event:roundingSale},catalog=appendCatalogIssuer(promoteTaxCatalog(emptyCatalog(registerId),"tax-inclusive","tax-catalog-migration-verified"),issuerFirst,"issuer-profile-verified"),full={version:2,journal:{version:1,registerId,nextSequence:2,pending:null,entries:[entry],abandoned:[]},catalog,cashbook:emptyCashBook(registerId)};
+ const resolve=()=>({entry,issuerHistory:[issuerFirst],registrationEvidence}),confirm="issuance-simulation-verified",issue={requestId:crypto.randomUUID(),type:"issue",at,transactionId:roundingSale.id,mode:"standard",recipient:"負荷試験"};
+ let ledger=applyIssuanceSimulation(emptyIssuanceSimulation(registerId),issue,confirm,resolve,profile).ledger;
+ for(let i=0;i<4999;i++){const o={requestId:crypto.randomUUID(),type:"output",at,documentId:issue.requestId,medium:"paper-simulation"};ledger.events.push({command:o,document:null},{command:{requestId:crypto.randomUUID(),type:"delivered",at,documentId:issue.requestId,outputRequestId:o.requestId,confirmation:"simulated-delivery-confirmed"},document:null})}
+ assert.equal(ledger.events.length,9999);const start=performance.now();
+ const correct={requestId:crypto.randomUUID(),type:"correct",at,documentId:issue.requestId,recipient:"訂正後",reason:"宛名訂正"};
+ assert.throws(()=>previewIssuanceSimulation(ledger,correct,resolve));assert.throws(()=>issuanceCapacity("unbounded"));
+ ledger=applyIssuanceSimulation(ledger,correct,confirm,resolve,profile).ledger;
+ assert.equal(ledger.events.length,10000);assert.equal(readIssuanceStorageSummary(ledger,resolve,profile).remainingEvents,0);
+ assert.equal(searchIssuanceSimulation(ledger,resolve,{recipient:"訂正後"},profile).rows[0].number,2);assert.equal(readIssuanceDocumentHistory(ledger,resolve,issue.requestId,profile).events.length,10000);
+ const bundle=await encodeIssuancePeriodBackup(full,ledger,registerId,{profile});assert.equal(bundle.partTexts.length,20);
+ const restored=await decodeIssuancePeriodBackup(bundle.controlText,bundle.partTexts,registerId,{profile});assert.deepEqual(restored.ledger,ledger);assert.deepEqual(restored.full,full);
+ await assert.rejects(()=>decodeIssuancePeriodBackup(bundle.controlText,bundle.partTexts,registerId));
+ await assert.rejects(()=>decodeIssuancePeriodBackup(bundle.controlText,bundle.partTexts.slice(1),registerId,{profile}));
+ const single=await encodeIssuanceBackup(full,ledger,registerId,{profile});assert.deepEqual((await decodeIssuanceBackup(single,registerId,{profile})).ledger,ledger);await assert.rejects(()=>decodeIssuanceBackup(single,registerId));
+ console.log("PASS isolated issuance load10k: 10000 events, correction, search, 20 parts, full and separated backup round trips, default profile refusal; elapsed "+Math.round(performance.now()-start)+" ms, serialized bytes "+new TextEncoder().encode(JSON.stringify(ledger)).length);
+}

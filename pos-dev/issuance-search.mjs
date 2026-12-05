@@ -25,8 +25,8 @@ function metadata(row){
  const d=row.document,draft=d.draft,outputs=row.outputs,latest=outputs.at(-1),gross=amount(d.mode==="return"?draft.refund:draft.total);
  return {documentId:d.documentId,documentNumber:d.documentNumber,number:d.number,transactionId:d.transactionId,transactionSequence:d.sequence,originalTransactionId:d.mode==="return"?draft.originalId:null,transactionDate:d.businessDate,originalTransactionDate:d.mode==="return"?draft.originalDate:null,issueDate:d.issueDate,recipient:d.recipient,issuerName:draft.issuerName,mode:d.mode,status:row.status,amount:gross,amountKind:d.mode==="return"?"refund":"sale",revisionOf:d.revisionOf,outputCount:outputs.length,deliveredCount:outputs.filter(o=>o.resolution==="delivered").length,unknownCount:outputs.filter(o=>o.resolution==="unknown").length,delivery:!latest?"not-requested":latest.resolution??"pending"}
 }
-export function searchIssuanceSimulation(ledger,resolve,input={}){
- const f=filters(input),view=readIssuanceSimulation(ledger,resolve);
+export function searchIssuanceSimulation(ledger,resolve,input={},profile){
+ const f=filters(input),view=readIssuanceSimulation(ledger,resolve,profile);
  const all=view.documents.map(metadata),matching=all.filter(row=>{
   if(f.query&&![row.documentNumber,row.documentId,row.transactionId,row.originalTransactionId,row.transactionSequence,row.recipient,row.issuerName,row.transactionDate,row.originalTransactionDate,row.issueDate].some(v=>term(String(v??""),512).includes(f.query)))return false;
   if(f.recipient!==undefined&&!term(row.recipient).includes(f.recipient)||f.documentNumber!==undefined&&term(row.documentNumber)!==f.documentNumber)return false;
@@ -38,9 +38,9 @@ export function searchIssuanceSimulation(ledger,resolve,input={}){
  // Counts only. Documents and corrected copies must not be used to aggregate revenue.
  return {environment:ENV,notice:NOTICE,total:all.length,matches:matching.length,page,pages,pageSize:f.pageSize,rows:matching.slice(start,start+f.pageSize)}
 }
-export function readIssuanceDocumentHistory(ledger,resolve,documentId){
+export function readIssuanceDocumentHistory(ledger,resolve,documentId,profile){
  if(typeof documentId!=="string"||!UUID.test(documentId))throw Error("Invalid document ID");
- const {ledger:clean,view}=readVerifiedIssuanceSnapshot(ledger,resolve),selected=view.documents.find(r=>r.document.documentId===documentId);
+ const {ledger:clean,view}=readVerifiedIssuanceSnapshot(ledger,resolve,profile),selected=view.documents.find(r=>r.document.documentId===documentId);
  if(!selected)throw Error("Issuance document not found");
  const chain=view.documents.filter(r=>r.document.transactionId===selected.document.transactionId),ids=new Set(chain.map(r=>r.document.documentId));
  const events=clean.events.filter(e=>e.document?ids.has(e.document.documentId):ids.has(e.command.documentId));
