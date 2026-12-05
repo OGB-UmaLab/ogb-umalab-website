@@ -64,7 +64,9 @@ function sync(){ const blocked=busy||!db||locked;$("issueWorkspace").disabled=bl
  $("issueStorageControls").disabled=blocked;$("issueTransferControls").disabled=blocked;$("issueTransferSales").disabled=blocked||!transferPlan;$("issueTransferStock").disabled=blocked||!transferPlan;
  $("issueCommitPrint").disabled=blocked||!plan?.event?.document;
  $("issueBackupControls").disabled=busy||!db||locked;$("issueRestoreControls").disabled=busy;
- $("issueBackupJump").disabled=blocked;$("issueBackupQuickSave").disabled=blocked;renderBackupReminder();
+ $("issueBackupJump").disabled=blocked;$("issueBackupQuickSave").disabled=blocked;
+ for(const id of ["issueBackupRetry","issueBackupQuickRetry"]){$(id).setAttribute("aria-disabled",String(blocked));$(id).tabIndex=blocked?-1:0}
+ renderBackupReminder();
  $("issueBackupVerify").disabled=!db||locked;$("issueRestoreApply").disabled=!restorePlan;
  $("issueMigrationCheck").disabled=blocked||storageInfo?.storageMode!=="single-ledger"||!storageInfo?.usedEvents;$("issueMigrationApply").disabled=blocked||!migrationPlan;
  $("issuePrintReset").disabled=blocked;$("issuePrintPreview").disabled=blocked||!selectedDoc;$("issuePrintClear").disabled=blocked||$("issuePrintPreviewBody").hidden;
@@ -95,7 +97,7 @@ async function start(){
 }
 $("issueInitialize").onclick=task(async()=>{if(db||restorePlan||localStorage.getItem(marker)!==null)throw Error("初期化済み、または復旧が必要です");if(!confirm("架空取引専用の新規台帳を作成しますか？"))return;localStorage.setItem(marker,"initializing");$("issueSetup").hidden=true;db=await openJournal(opts);await configure();await refresh();localStorage.setItem(marker,"initialized");locked=false;notice("試験台帳を作成しました。")});
 async function refresh(){
- clearBackupDownload();currentFingerprint=null;
+ clearBackupDownload();clearPeriodDownloads();$("issueBackupQuickStatus").textContent="";currentFingerprint=null;
  const state=await db.recover(),cash=await db.readCash(),last=cash.book.days.at(-1);
  closedDay=!!last?.close;
  $("issueCashStatus").textContent=last?last.date+" ／ "+(last.close?"締め済み":"営業中")+" ／ 試験現金 "+yen(cash.totals.expected):"試験営業日未開始";
@@ -278,10 +280,12 @@ $("issueTransferSales").onclick=task(()=>downloadTransfer("sales"));$("issueTran
 let periodUrls=[],singleBackupUrl=null;
 function clearBackupDownload(){
  if(singleBackupUrl)URL.revokeObjectURL(singleBackupUrl);
- singleBackupUrl=null;const a=$("issueBackupRetry");a.removeAttribute("href");a.removeAttribute("download");a.hidden=true
+ singleBackupUrl=null;
+ for(const id of ["issueBackupRetry","issueBackupQuickRetry"]){const a=$(id);a.removeAttribute("href");a.removeAttribute("download");a.hidden=true}
 }
+for(const id of ["issueBackupRetry","issueBackupQuickRetry"])$(id).addEventListener("click",e=>{if(busy||locked||!singleBackupUrl)e.preventDefault()});
 function clearPeriodDownloads(){for(const url of periodUrls)URL.revokeObjectURL(url);periodUrls=[];$("issuePeriodDownloads").replaceChildren()}
-function backupNotice(v){$("issueBackupStatus").textContent=v}
+function backupNotice(v){$("issueBackupStatus").textContent=v;$("issueBackupQuickStatus").textContent=v}
 $("issueBackupJump").onclick=()=>{$("issueBackupPanel").scrollIntoView({block:"start"});$("issueBackupSave").focus()};
 function discardRestore(){restorePlan=null;migrationPlan=null;$("issueMigrationStatus").textContent="";sync()}
 function backupTask(fn){return task(async()=>{try{await fn()}catch(e){discardRestore();backupNotice("処理を中止しました："+e.message)}finally{$("issueBackupPassword").value="";$("issueBackupRepeat").value="";$("issueBackupReadPassword").value=""}})}
@@ -320,11 +324,12 @@ const previewSelected=f=>f.mode==="period"?db.previewIssuancePeriodsRestore(f.co
 function describe(s){return "取引 "+s.transactions+"件 ／ 帳票 "+s.documents+"件 ／ 発行履歴 "+s.issuanceEvents+"件 ／ 次回発行番号 "+s.nextNumber+" ／ 未確認出力 "+s.unresolvedOutputs+"件"+(s.pendingId||s.cashPendingId?" ／ 未確定現金処理あり":"")}
 function downloadBackup(blob){
  clearBackupDownload();
- const a=$("issueBackupRetry");
  singleBackupUrl=URL.createObjectURL(blob);
- a.href=singleBackupUrl;a.download="OGB-POS-ISSUANCE-PRACTICE-"+day()+"-"+crypto.randomUUID()+".ogbpos";
- a.hidden=false;
- a.click()
+ const filename="OGB-POS-ISSUANCE-PRACTICE-"+day()+"-"+crypto.randomUUID()+".ogbpos";
+ for(const id of ["issueBackupRetry","issueBackupQuickRetry"]){const link=$(id);link.href=singleBackupUrl;link.download=filename;link.hidden=false}
+ // The initial download is part of the busy save operation. Visible retry
+ // links remain disabled until that operation finishes.
+ const a=el("a");a.href=singleBackupUrl;a.download=filename;document.body.append(a);try{a.click()}finally{a.remove()}
 }
 const saveBackup=backupTask(async()=>{
  clearBackupDownload();clearPeriodDownloads();backupNotice("");
