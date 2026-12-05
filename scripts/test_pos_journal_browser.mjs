@@ -273,7 +273,7 @@ try{
   const {openJournal}=await import("/pos-dev/journal.mjs");
   const {makeTaxCashSale}=await import("/pos-dev/core.mjs");
   const {emptyIssuanceSimulation,applyIssuanceSimulation,issuanceCapacity,readIssuanceStorageSummary}=await import("/pos-dev/issuance-simulation.mjs");
-  const {encodeIssuancePeriodBackup}=await import("/pos-dev/issuance-backup.mjs");
+  const {encodeIssuancePeriodBackup,packIssuancePeriods,unpackIssuancePeriods}=await import("/pos-dev/issuance-backup.mjs");
   const {emptyCatalog,promoteTaxCatalog,appendCatalogIssuer}=await import("/pos-dev/catalog.mjs");
   const {emptyCashBook}=await import("/pos-dev/cashbook.mjs");
   const registerId="eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",profile="load100k",at="2026-12-03T01:00:00.000Z",businessDate="2026-12-02",confirm="issuance-simulation-commit-verified";
@@ -320,7 +320,58 @@ try{
   const dp=await db.previewIssuanceCommand(delivered);await db.commitIssuanceCommand(dp.token,confirm);
   const after=await db.readIssuanceStorage();
   if(after.usedEvents!==documents+2||after.nextNumber!==documents+1||after.unresolvedOutputs!==0||after.usedBytes>limit)throw Error("64MiB completion mismatch");
-  db.close();return {documents,bytes:expectedBytes,files:fileCount,restoreMs,elapsedMs:Math.round(performance.now()-start),finalBytes:after.usedBytes}
+  const plainElapsedMs=Math.round(performance.now()-start);
+  // Phase 113: export the real restored and subsequently updated IndexedDB
+  // ledger, encrypt each period, then combine into a single portable file.
+  // Retain neither the old plaintext parts nor the original large fixture.
+  const password="synthetic-64MiB-backup-test-only",expectedFingerprint=await db.readIssuanceBackupFingerprint();
+  const encryptedStart=performance.now();
+  let encrypted=await db.exportIssuancePeriods({password,maxEvents:50});
+  const encryptedParts=encrypted.partTexts.length,encodeMs=Math.round(performance.now()-encryptedStart);
+  let packageFile=packIssuancePeriods(encrypted,profile);encrypted=null;
+  const packageBytes=packageFile.size;
+  if(packageBytes<=after.usedBytes)throw Error("Encrypted transport unexpectedly small");
+  const reject=async(operation,pattern)=>{
+   try{await operation()}catch(e){if(!pattern.test(String(e)))throw e;return}
+   throw Error("Invalid large encrypted backup accepted")
+  };
+  await reject(()=>unpackIssuancePeriods(packageFile.slice(0,packageFile.size-1),profile),/length mismatch/);
+  await reject(()=>unpackIssuancePeriods(packageFile),/aggregate limit/);
+  const unpackStart=performance.now();
+  let decoded=await unpackIssuancePeriods(packageFile,profile);packageFile=null;
+  const unpackMs=Math.round(performance.now()-unpackStart);
+  // A separate, empty register database with the same synthetic register ID.
+  const targetOpts={...opts,name:opts.name+"-encrypted-restore"};
+  let target=await openJournal(targetOpts);
+  try{
+   const emptyFingerprint=await target.readIssuanceBackupFingerprint();
+   await reject(()=>target.previewIssuancePeriodsRestore(decoded.controlText,decoded.partTexts,{password:"incorrect-64MiB-test-password"}),/Incorrect password/);
+   if(await target.readIssuanceBackupFingerprint()!==emptyFingerprint)throw Error("Wrong password changed empty target");
+   // Mutate the last encrypted part without changing its string length.
+   const i=decoded.partTexts.length-1,original=decoded.partTexts[i],damaged=JSON.parse(original);
+   if(typeof damaged.ciphertext!=="string"||!damaged.ciphertext.length)throw Error("Missing encrypted ciphertext");
+   damaged.ciphertext=(damaged.ciphertext[0]==="A"?"B":"A")+damaged.ciphertext.slice(1);
+   decoded.partTexts[i]=JSON.stringify(damaged);
+   await reject(()=>target.previewIssuancePeriodsRestore(decoded.controlText,decoded.partTexts,{password}),/Incorrect password|damaged encrypted backup/);
+   decoded.partTexts[i]=original;
+   if(await target.readIssuanceBackupFingerprint()!==emptyFingerprint)throw Error("Damaged part changed empty target");
+   const restoreStart=performance.now();
+   const plan=await target.previewIssuancePeriodsRestore(decoded.controlText,decoded.partTexts,{password});
+   if(plan.documents!==documents||plan.issuanceEvents!==documents+2||plan.unresolvedOutputs!==0||plan.nextNumber!==documents+1)throw Error("Encrypted restore preview mismatch");
+   if(await target.readIssuanceBackupFingerprint()!==emptyFingerprint)throw Error("Encrypted preview wrote data");
+   await target.restoreIssuanceSimulationBackup(plan.token,"issuance-simulation-restore-verified");
+   const encryptedRestoreMs=Math.round(performance.now()-restoreStart);
+   target.close();target=await openJournal({...targetOpts,allowCreate:false});
+   const verifyStart=performance.now();
+   const verified=await target.verifyIssuancePeriods(decoded.controlText,decoded.partTexts,{password,includeFingerprint:true});
+   const verifyMs=Math.round(performance.now()-verifyStart);
+   if(!verified.identical||verified.fingerprint!==expectedFingerprint||verified.issuanceEvents!==documents+2||verified.transactions!==1)throw Error("Encrypted restore exact fingerprint mismatch");
+   decoded=null;
+   const restored=await target.readIssuanceStorage();
+   if(restored.usedBytes!==after.usedBytes||restored.nextNumber!==after.nextNumber||restored.usedEvents!==after.usedEvents)throw Error("Encrypted restart capacity mismatch");
+   if(await db.readIssuanceBackupFingerprint()!==expectedFingerprint)throw Error("Encrypted backup changed original register");
+   return {documents,bytes:expectedBytes,files:fileCount,restoreMs,elapsedMs:plainElapsedMs,finalBytes:after.usedBytes,encrypted:{parts:encryptedParts,packageBytes,encodeMs,unpackMs,restoreMs:encryptedRestoreMs,verifyMs,elapsedMs:Math.round(performance.now()-encryptedStart)}}
+  }finally{target.close();db.close()}
  });
  console.log("PASS "+name+" 64MiB browser backup and boundary: "+JSON.stringify(byteResult));
 }finally{await capacityContext.close()}
