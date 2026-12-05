@@ -445,10 +445,11 @@ await iu.reload();await iu.waitForFunction(()=>document.getElementById("issueSto
 console.log("PASS "+name+" issuance physical migration UI: complete backup required, wrong password, preview invalidation, exact migration, capacity display, restart and verification");
 const recorded=await iu.evaluate(()=>localStorage.getItem("ogb-pos-issuance-last-backup-check-v1"));assert.ok(recorded&&Number.isFinite(Date.parse(recorded)));
 assert.match(await iu.locator("#issueBackupLastCheck").textContent(),/照合時点の記録/);
-await iu.locator("#issueCloseDay").click();await iu.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("試験営業日を締めました"));
+// Earlier transfer tests already closed this day. Do not close it again.
+assert.match(await iu.locator("#issueCashStatus").textContent(),/締め済み/);
 assert.equal(await iu.locator("#issueBackupReminder").isVisible(),true);
 await iu.locator("#issueBackupJump").click();assert.equal(await iu.locator("#issueBackupSave").evaluate(e=>document.activeElement===e),true);
-const closeDownload=iu.waitForEvent("download");await iu.locator("#issueBackupSave").click();const closeFile=await closeDownload,closeBytes=await fs.readFile(await closeFile.path());
+const closeDownload=iu.waitForEvent("download");await iu.locator("#issueBackupQuickSave").click();const closeFile=await closeDownload,closeBytes=await fs.readFile(await closeFile.path());
 await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("保存操作を実行"));
 assert.equal(await iu.evaluate(()=>localStorage.getItem("ogb-pos-issuance-last-backup-check-v1")),recorded);
 await iu.locator("#issueBackupMode").selectOption("single");await iu.locator("#issueBackupFile").setInputFiles({name:closeFile.suggestedFilename(),mimeType:"application/octet-stream",buffer:closeBytes});await iu.locator("#issueBackupVerify").click();await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("完全一致を確認"));

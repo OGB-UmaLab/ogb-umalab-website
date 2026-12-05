@@ -30,7 +30,7 @@ function sync(){ const blocked=busy||!db||locked;$("issueWorkspace").disabled=bl
  $("issueStorageControls").disabled=blocked;$("issueTransferControls").disabled=blocked;$("issueTransferSales").disabled=blocked||!transferPlan;$("issueTransferStock").disabled=blocked||!transferPlan;
  $("issueCommitPrint").disabled=blocked||!plan?.event?.document;
  $("issueBackupControls").disabled=busy||!db||locked;$("issueRestoreControls").disabled=busy;
- $("issueBackupJump").disabled=blocked;renderBackupReminder();
+ $("issueBackupJump").disabled=blocked;$("issueBackupQuickSave").disabled=blocked||!closedDay;renderBackupReminder();
  $("issueBackupVerify").disabled=!db||locked;$("issueRestoreApply").disabled=!restorePlan;
  $("issueMigrationCheck").disabled=blocked||storageInfo?.storageMode!=="single-ledger"||!storageInfo?.usedEvents;$("issueMigrationApply").disabled=blocked||!migrationPlan;
  $("issuePrintReset").disabled=blocked;$("issuePrintPreview").disabled=blocked||!selectedDoc;$("issuePrintClear").disabled=blocked||$("issuePrintPreviewBody").hidden;
@@ -282,12 +282,14 @@ function downloadBackup(blob){
  const url=URL.createObjectURL(blob),a=el("a");
  a.href=url;a.download="OGB-POS-ISSUANCE-PRACTICE-"+day()+"-"+crypto.randomUUID()+".ogbpos";document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)
 }
-$("issueBackupSave").onclick=backupTask(async()=>{
+const saveBackup=backupTask(async()=>{
  discard();discardRestore();if(!db||locked)throw Error("台帳が利用できません");
  const password=passwordOf("issueBackupPassword");if((password??"")!==$("issueBackupRepeat").value)throw Error("保存パスワードが一致しません");
  if(!password&&!confirm("暗号化なしで試験バックアップを保存しますか？"))return;
  const bundle=await db.exportIssuancePeriods({password}),blob=packIssuancePeriods(bundle);downloadBackup(blob);backupNotice("バックアップファイル1件（"+nf.format(blob.size)+"バイト）の保存操作を実行しました。実際の保存先を確認し、保存したファイルで照合してください。")
 });
+$("issueBackupSave").onclick=saveBackup;
+$("issueBackupQuickSave").onclick=saveBackup;
 $("issuePeriodSave").onclick=backupTask(async()=>{
  discard();discardRestore();clearPeriodDownloads();if(!db||locked)throw Error("台帳が利用できません");
  const password=passwordOf("issueBackupPassword");if((password??"")!==$("issueBackupRepeat").value)throw Error("保存パスワードが一致しません");
