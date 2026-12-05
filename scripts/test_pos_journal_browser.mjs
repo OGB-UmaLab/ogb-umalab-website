@@ -454,7 +454,24 @@ await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textCo
 assert.equal(await iu.evaluate(()=>localStorage.getItem("ogb-pos-issuance-last-backup-check-v1")),recorded);
 await iu.locator("#issueBackupMode").selectOption("single");await iu.locator("#issueBackupFile").setInputFiles({name:closeFile.suggestedFilename(),mimeType:"application/octet-stream",buffer:closeBytes});await iu.locator("#issueBackupVerify").click();await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("完全一致を確認"));
 assert.ok(Date.parse(await iu.evaluate(()=>localStorage.getItem("ogb-pos-issuance-last-backup-check-v1")))>=Date.parse(recorded));
-await iu.reload();await iu.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("試験専用台帳を確認"));assert.equal(await iu.locator("#issueBackupReminder").isVisible(),true);assert.match(await iu.locator("#issueBackupLastCheck").textContent(),/照合時点の記録/);
+await iu.reload();await iu.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("試験専用台帳を確認"));await iu.locator("#issueBackupReminder").waitFor({state:"visible"});assert.match(await iu.locator("#issueBackupLastCheck").textContent(),/照合時点の記録/);
+assert.equal(await iu.locator("#issueBackupChanges").isHidden(),true);
+// Another connection completes the unresolved output after the verified copy.
+// No source transaction or issued document is changed; a new event is appended.
+await iu.evaluate(async()=>{
+ const {openJournal}=await import("/pos-dev/journal.mjs");
+ const db=await openJournal({registerId:"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",name:"ogb-pos-development-tax-issuance-ui-v1",experimentalTax:true,experimentalPartialReturn:true,experimentalIssuance:true,allowCreate:false});
+ try{
+  const {view}=await db.readIssuanceLedger(),row=view.documents.find(r=>r.outputs.some(o=>o.resolution===null));
+  if(!row)throw Error("Expected pending output for backup-change test");
+  const out=row.outputs.find(o=>o.resolution===null);
+  const cmd={requestId:crypto.randomUUID(),type:"unknown",at:new Date().toISOString(),documentId:row.document.documentId,outputRequestId:out.requestId,confirmation:"simulated-delivery-unknown"};
+  const p=await db.previewIssuanceCommand(cmd);await db.commitIssuanceCommand(p.token,"issuance-simulation-commit-verified")
+ }finally{db.close()}
+});
+await iu.locator("#issueRefresh").click();await iu.locator("#issueBackupChanges").waitFor({state:"visible"});
+assert.match(await iu.locator("#issueBackupReminderText").textContent(),/件数が変わりました/);
+await iu.locator("#issueBackupFile").setInputFiles({name:closeFile.suggestedFilename(),mimeType:"application/octet-stream",buffer:closeBytes});await iu.locator("#issueBackupVerify").click();await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("処理を中止"));assert.equal(await iu.locator("#issueBackupChanges").isVisible(),true);
 console.log("PASS "+name+" closing backup reminder, one-file download, verified timestamp only after readback, reload");
 await iuContext.close();console.log("PASS "+name+" isolated issuance UI: explicit setup, committed sample, preview invalidation, correction, output recovery, search, return, print refusal, encrypted backup, exact verification, pristine restore and missing DB recovery");
 

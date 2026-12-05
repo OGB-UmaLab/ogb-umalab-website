@@ -5,18 +5,31 @@ import {decodeIssuanceBackup,issuanceBackupSummary,decodeIssuancePeriodBackup,IS
 import {buildTransfer,packetText} from "./transfer.mjs";
 import {issuancePrintPaper,layoutVerifiedIssuanceHistory,renderIssuancePrintModel,defaultIssuancePrintPreferences,validateIssuancePrintPreferences,updateIssuancePrintPreferences} from "./issuance-print.mjs";
 const $=id=>document.getElementById(id),registerId="eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",name="ogb-pos-development-tax-issuance-ui-v1",marker="ogb-pos-issuance-ui-v1",opts={registerId,name,experimentalTax:true,experimentalPartialReturn:true,experimentalIssuance:true},nf=new Intl.NumberFormat("ja-JP"),yen=n=>nf.format(n)+"円";
-const printPreferenceKey="ogb-pos-issuance-print-settings-v1",backupCheckKey="ogb-pos-issuance-last-backup-check-v1";
-let closedDay=false;
+const printPreferenceKey="ogb-pos-issuance-print-settings-v1",backupCheckKey="ogb-pos-issuance-last-backup-check-v1",backupCountsKey="ogb-pos-issuance-last-backup-counts-v1";
+let closedDay=false,currentCounts=null;
+function backupCounts(at){
+ try{const v=JSON.parse(localStorage.getItem(backupCountsKey));
+  return v?.at===at&&Number.isSafeInteger(v.transactions)&&v.transactions>=0&&Number.isSafeInteger(v.issuanceEvents)&&v.issuanceEvents>=0?v:null
+ }catch{return null}
+}
 function lastBackupCheck(){
  try{const v=localStorage.getItem(backupCheckKey);return v&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString()===v&&Date.parse(v)<=Date.now()?v:null}catch{return null}
 }
 function renderBackupReminder(){
  const last=lastBackupCheck();
  $("issueBackupLastCheck").textContent=last?"最後の保存ファイル照合："+new Intl.DateTimeFormat("ja-JP",{timeZone:"Asia/Tokyo",dateStyle:"medium",timeStyle:"short"}).format(new Date(last))+"（照合時点の記録）":"保存ファイルの照合日時は記録されていません。";
- $("issueBackupReminder").hidden=!closedDay||locked;
+ const counts=backupCounts(last);
+ const changed=!!(counts&&currentCounts&&(counts.transactions!==currentCounts.transactions||counts.issuanceEvents!==currentCounts.issuanceEvents));
+ $("issueBackupChanges").hidden=!changed||locked;
+ $("issueBackupReminder").hidden=(!closedDay&&!changed)||locked;
+ $("issueBackupReminderText").textContent=changed?"前回のバックアップ照合後に取引・帳票履歴の件数が変わりました。新しいバックアップを保存してください。":"営業終了後はバックアップを端末外に保存してください。保存したファイルの照合まで行うと、内容を確認できます。";
 }
-function rememberBackupCheck(){
- try{localStorage.setItem(backupCheckKey,new Date().toISOString())}catch{}
+function rememberBackupCheck(summary){
+ try{
+  const at=new Date().toISOString();
+  localStorage.setItem(backupCountsKey,JSON.stringify({at,transactions:summary.transactions,issuanceEvents:summary.issuanceEvents}));
+  localStorage.setItem(backupCheckKey,at)
+ }catch{}
  renderBackupReminder()
 }
 let printPreferences=defaultIssuancePrintPreferences();
@@ -30,7 +43,7 @@ function sync(){ const blocked=busy||!db||locked;$("issueWorkspace").disabled=bl
  $("issueStorageControls").disabled=blocked;$("issueTransferControls").disabled=blocked;$("issueTransferSales").disabled=blocked||!transferPlan;$("issueTransferStock").disabled=blocked||!transferPlan;
  $("issueCommitPrint").disabled=blocked||!plan?.event?.document;
  $("issueBackupControls").disabled=busy||!db||locked;$("issueRestoreControls").disabled=busy;
- $("issueBackupJump").disabled=blocked;$("issueBackupQuickSave").disabled=blocked||!closedDay;renderBackupReminder();
+ $("issueBackupJump").disabled=blocked;$("issueBackupQuickSave").disabled=blocked;renderBackupReminder();
  $("issueBackupVerify").disabled=!db||locked;$("issueRestoreApply").disabled=!restorePlan;
  $("issueMigrationCheck").disabled=blocked||storageInfo?.storageMode!=="single-ledger"||!storageInfo?.usedEvents;$("issueMigrationApply").disabled=blocked||!migrationPlan;
  $("issuePrintReset").disabled=blocked;$("issuePrintPreview").disabled=blocked||!selectedDoc;$("issuePrintClear").disabled=blocked||$("issuePrintPreviewBody").hidden;
@@ -52,7 +65,7 @@ async function start(){
  try{
   db=await openJournal({...opts,allowCreate:false});
   if(saved!=="initialized"){locked=true;notice("初期設定・復元の中断を検出しました。保存ファイルで復旧してください。");return}
-  await refresh();locked=false;notice("試験専用台帳を確認しました。")
+  await refresh();locked=false;sync();notice("試験専用台帳を確認しました。")
  }catch(e){
   db?.close();db=null;locked=true;$("issueSetup").hidden=true;discard();sync();
   if(e.message==="Existing register database missing"&&saved===null){$("issueSetup").hidden=false;notice("新規の試験専用台帳を作成、または保存ファイルから復元できます。")}
@@ -66,7 +79,8 @@ async function refresh(){
  $("issueCashStatus").textContent=last?last.date+" ／ "+(last.close?"締め済み":"営業中")+" ／ 試験現金 "+yen(cash.totals.expected):"試験営業日未開始";
  $("issuePending").hidden=!state.pending;$("issuePendingInfo").textContent=state.pending?"未確定の試験取引："+state.pending.id:"";
  await transactions();const active=db,overview=await active.readIssuanceDashboard(filters(),selectedDoc?.selected.documentId??null);if(db!==active)return;
- renderSearch(overview.search);renderStorageSummary(overview.storage);
+ currentCounts={transactions:state.nextSequence-1,issuanceEvents:overview.storage.usedEvents};
+ renderSearch(overview.search);renderStorageSummary(overview.storage);renderBackupReminder();
  if(selectedDoc){if(overview.detail)renderDetail(overview.detail);else{selectedDoc=null;clearPrint();$("issueDetail").hidden=true}}
 }
 async function transactions(){
@@ -319,7 +333,7 @@ $("issueMigrationApply").onclick=migrationTask(async()=>{
  $("issueMigrationStatus").textContent="移行完了：発行履歴 "+result.events+"件 ／ "+result.partitions+"区画。移行前後の完全一致を確認しました。";
 });
 $("issueBackupVerify").onclick=backupTask(async()=>{
- discardRestore();if(!db||locked)throw Error("台帳が利用できません");const f=await readBackup(),s=await verifySelected(f);rememberBackupCheck();backupNotice("完全一致を確認（確認時点）："+describe(s))
+ discardRestore();if(!db||locked)throw Error("台帳が利用できません");const f=await readBackup(),s=await verifySelected(f);rememberBackupCheck(s);backupNotice("完全一致を確認（確認時点）："+describe(s))
 });
 $("issueRestoreCheck").onclick=backupTask(async()=>{
  discard();discardRestore();const f=await readBackup(),payload=await decodeSelected(f),summary=issuanceBackupSummary(payload,registerId);
@@ -338,15 +352,16 @@ $("issueRestoreApply").onclick=backupTask(async()=>{
  discardRestore();discard();locked=true;localStorage.setItem(marker,"restoring");$("issueSetup").hidden=true;sync();
  if(p.create)db=await openJournal(opts);
  if(!db)throw Error("試験台帳を開けません");
- if(p.verifyOnly){await verifySelected(p)}
+ let verified;
+ if(p.verifyOnly){verified=await verifySelected(p)}
  else{
   const token=p.create?(await previewSelected(p)).token:p.token;
   await db.restoreIssuanceSimulationBackup(token,"issuance-simulation-restore-verified");
-  await verifySelected(p)
+  verified=await verifySelected(p)
  }
  selectedTx=null;selectedDoc=null;txAfter=0;page=1;$("issueDetail").hidden=true;$("issueSelectedTx").textContent="取引未選択";
  for(const id of ["issueQuery","issueTxFrom","issueTxTo","issueFrom","issueTo","issueMin","issueMax","issueFilterMode","issueFilterStatus","issueFilterDelivery"])$(id).value="";
- await refresh();localStorage.setItem(marker,"initialized");locked=false;rememberBackupCheck();backupNotice("復元完了：全取引・発行履歴の完全一致を確認しました。未確定の試験現金処理があれば確認してください。");notice("試験台帳の復元が完了しました。")
+ await refresh();localStorage.setItem(marker,"initialized");locked=false;rememberBackupCheck(verified);backupNotice("復元完了：全取引・発行履歴の完全一致を確認しました。未確定の試験現金処理があれば確認してください。");notice("試験台帳の復元が完了しました。")
 });
 $("issueBackupMode").addEventListener("change",()=>{const period=$("issueBackupMode").value==="period";$("issueSingleFileLabel").hidden=period;$("issuePeriodControlLabel").hidden=!period;$("issuePeriodPartsLabel").hidden=!period;discardRestore();backupNotice("")});
 for(const id of ["issueBackupFile","issueBackupReadPassword","issuePeriodControlFile","issuePeriodPartFiles"])$(id).addEventListener("input",()=>{discardRestore();backupNotice("")});
@@ -354,6 +369,6 @@ for(const id of ["issueBackupFile","issueBackupReadPassword","issuePeriodControl
 window.addEventListener("pagehide",()=>{clearPeriodDownloads();locked=true;db?.close();db=null;plan=null;restorePlan=null;migrationPlan=null;storageInfo=null;clearPrint();clearTransfer();sync()});
 window.addEventListener("pageshow",e=>{if(e.persisted)location.reload()});
 window.addEventListener("storage",e=>{if(e.key===marker&&e.newValue!=="initialized"){locked=true;db?.close();db=null;discardRestore();discard();$("issueSetup").hidden=true;notice("別画面で台帳状態が変更されました。再読み込みしてください。");sync()}});
-window.addEventListener("storage",e=>{if(e.key===printPreferenceKey&&!busy){discard();loadPrintPreferences()}if(e.key===backupCheckKey)renderBackupReminder()});
+window.addEventListener("storage",e=>{if(e.key===printPreferenceKey&&!busy){discard();loadPrintPreferences()}if(e.key===backupCheckKey||e.key===backupCountsKey)renderBackupReminder()});
 loadPrintPreferences();
 await task(start)();
