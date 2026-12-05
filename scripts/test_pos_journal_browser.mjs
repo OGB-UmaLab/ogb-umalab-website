@@ -53,7 +53,28 @@ const issuanceResult=await p.evaluate(async()=>{
  const history=await db.getIssuanceDocumentHistory(correction.requestId);
  if(history.chain.length!==2||history.chain[0].status!=="superseded"||history.selected.number!==2)throw Error("Revision history");
  const pendingOut={requestId:crypto.randomUUID(),type:"output",at,documentId:retCommand.requestId,medium:"paper-simulation"},op=await db.previewIssuanceCommand(pendingOut);await db.commitIssuanceCommand(op.token,confirm);
- const pendingInput={...sale,id:crypto.randomUUID(),createdAt:date+"T06:00:00.000Z"};await db.prepareTaxSale(pendingInput);
+ // Migrate only after validating a current complete backup; physical rows stay local.
+ const beforeMigration=await db.readIssuanceLedger(),bundle=await db.exportIssuancePeriods({maxEvents:2});
+ const migration=await db.previewIssuanceStorageMigration(bundle.controlText,bundle.partTexts);
+ if((await db.readIssuanceStorage()).storageMode!=="single-ledger")throw Error("Migration preview wrote data");
+ await reject(()=>db.migrateIssuanceStorage(migration.token,"wrong"));
+ const migrated=await db.migrateIssuanceStorage(migration.token,"issuance-storage-migration-verified");
+ if(!migrated.identical||migrated.events!==beforeMigration.ledger.events.length||JSON.stringify(await db.readIssuanceLedger())!==JSON.stringify(beforeMigration))throw Error("Migration changed history");
+ if((await db.readIssuanceStorage()).storageMode!=="partitioned-ledger")throw Error("Partition layout missing");
+ await reject(()=>db.previewIssuanceStorageMigration(bundle.controlText,bundle.partTexts));
+ db.close();db=await openJournal({...opts,allowCreate:false});
+ if(!(await db.verifyIssuancePeriods(bundle.controlText,bundle.partTexts)).identical)throw Error("Partition restart mismatch");
+ const inspect=()=>new Promise((resolve,reject)=>{const r=indexedDB.open(name,5);r.onerror=()=>reject(r.error);r.onsuccess=()=>{const raw=r.result,tx=raw.transaction("state"),s=tx.objectStore("state"),head=s.get("issuance-simulation-ledger-v1"),keys=s.getAllKeys(IDBKeyRange.bound("issuance-simulation-part-v1:","issuance-simulation-part-v1:\uffff"));tx.oncomplete=()=>{raw.close();resolve({head:head.result,keys:keys.result})};tx.onabort=()=>{raw.close();reject(tx.error)}}});
+ const physical=await inspect();if(physical.head.events||physical.head.version!==2||physical.keys.length!==migrated.partitions)throw Error("Physical records not separated");
+ // A subsequent month is appended without replacing the old month.
+ const resolveOutput={requestId:crypto.randomUUID(),type:"unknown",at:"2027-01-01T01:00:00.000Z",documentId:retCommand.requestId,outputRequestId:pendingOut.requestId,confirmation:"simulated-delivery-unknown"};
+ const rpo=await db.previewIssuanceCommand(resolveOutput);await db.commitIssuanceCommand(rpo.token,confirm);
+ const newOutput={...pendingOut,requestId:crypto.randomUUID(),at:resolveOutput.at},nop=await db.previewIssuanceCommand(newOutput);await db.commitIssuanceCommand(nop.token,confirm);
+ const physicalNext=await inspect();if(physicalNext.keys.length!==physical.keys.length+1||JSON.stringify(physicalNext.head.parts[0])!==JSON.stringify(physical.head.parts[0]))throw Error("Old physical period changed");
+ if((await db.getIssuanceDocumentHistory(retCommand.requestId)).selected.number!==3)throw Error("Archived search failed");
+ const pendingInput={...sale,id:crypto.randomUUID(),createdAt:"2027-01-01T02:00:00.000Z"};
+ // Keep the original test's business day; the issue timestamp must follow the later history.
+ pendingInput.createdAt=date+"T06:00:00.000Z";await db.prepareTaxSale(pendingInput);
  const password="issuance-backup-browser-password",file=await db.exportIssuanceSimulationBackup({password}),source=await db.readIssuanceLedger();
  const verified=await db.verifyIssuanceSimulationBackup(file,{password});if(!verified.identical||verified.documents!==3||verified.nextNumber!==4||verified.unresolvedOutputs!==1||verified.pendingId!==pendingInput.id)throw Error("Issuance backup summary");
  await reject(()=>db.previewIssuanceSimulationRestore(file,{password}));
@@ -67,7 +88,7 @@ const issuanceResult=await p.evaluate(async()=>{
  if(!(await target.verifyIssuanceSimulationBackup(file,{password})).identical||JSON.stringify(await target.readIssuanceLedger())!==JSON.stringify(source)||(await target.recover()).pending.id!==pendingInput.id)throw Error("Issuance restored state mismatch");
  await reject(()=>target.previewIssuanceSimulationRestore(file,{password}));target.close();
  const restarted=await openJournal({...targetOpts,allowCreate:false});await restarted.confirmCash(pendingInput.id,"cash-exchange-verified");
- const next={...issue,requestId:crypto.randomUUID(),at:date+"T07:00:00.000Z",transactionId:pendingInput.id},np=await restarted.previewIssuanceCommand(next,eo),nr=await restarted.commitIssuanceCommand(np.token,confirm);
+ const next={...issue,requestId:crypto.randomUUID(),at:"2027-01-01T03:00:00.000Z",transactionId:pendingInput.id},np=await restarted.previewIssuanceCommand(next,eo),nr=await restarted.commitIssuanceCommand(np.token,confirm);
  if(nr.event.document.number!==4||nr.nextNumber!==5||(await restarted.recover()).nextSequence!==4)throw Error("Restored issuance number continuation");restarted.close();
  const stale=await openJournal({...opts,name:name+"-stale"}),sp=await stale.previewIssuanceSimulationRestore(file,{password}),sc=await stale.readCatalog();await stale.migrateTaxCatalog(sc.revision,"tax-inclusive","tax-catalog-migration-verified");await reject(()=>stale.restoreIssuanceSimulationBackup(sp.token,"issuance-simulation-restore-verified"));if((await stale.recover()).nextSequence!==1||(await stale.readIssuanceLedger()).ledger.events.length!==0)throw Error("Stale restore wrote data");stale.close();
  db.close();return retView.ledger.events.length

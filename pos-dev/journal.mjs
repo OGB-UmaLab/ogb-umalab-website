@@ -336,13 +336,87 @@ function appendDocument(c,clean,fn){archiveHeader(c,(header,legacy)=>{
  })
 })}
 // Dedicated non-rolling simulation only. Existing backup formats cannot carry issuance history.
-const ISSUANCE_STATE="issuance-simulation-ledger-v1";
+const ISSUANCE_STATE="issuance-simulation-ledger-v1",ISSUANCE_PART_PREFIX="issuance-simulation-part-v1:",ISSUANCE_PART_EVENTS=500;
+const issuancePartKey=n=>ISSUANCE_PART_PREFIX+String(n).padStart(6,"0");
+const issuancePartRange=()=>IDBKeyRange.bound(ISSUANCE_PART_PREFIX,ISSUANCE_PART_PREFIX+"\uffff");
+function issuanceMonth(ev){const at=ev?.command?.at;if(typeof at!=="string"||!Number.isFinite(Date.parse(at)))throw error("Invalid issuance storage date");return new Date(Date.parse(at)+9*3600000).toISOString().slice(0,7)}
+// Canonical physical layout: old history stays in the same database, in independently
+// keyed month/chunk records. All logical history must still pass semantic replay.
+function issuancePhysicalParts(ledger){
+ const parts=[];let start=0,number=1;
+ while(start<ledger.events.length){
+  const month=issuanceMonth(ledger.events[start]);let end=start+1;
+  while(end<ledger.events.length&&end-start<ISSUANCE_PART_EVENTS&&issuanceMonth(ledger.events[end])===month)end++;
+  const events=ledger.events.slice(start,end),firstNumber=number;number+=events.filter(e=>e.document!==null).length;
+  parts.push({version:1,registerId,index:parts.length+1,month,startEvent:start+1,nextEvent:end+1,firstNumber,nextNumber:number,events});start=end
+ }
+ if(number!==ledger.nextNumber)throw error("Issuance physical numbering mismatch");
+ return parts
+}
+function issuancePhysicalHeader(ledger,parts){return {version:2,registerId,storageMode:"partitioned-ledger",nextNumber:ledger.nextNumber,eventCount:ledger.events.length,ledgerBytes:bytes(ledger),parts:parts.map(p=>({index:p.index,month:p.month,startEvent:p.startEvent,nextEvent:p.nextEvent,firstNumber:p.firstNumber,nextNumber:p.nextNumber,bytes:bytes(p)}))}}
+function issuanceRawRead(c,fn){
+ c.request(c.s.get(ISSUANCE_STATE),raw=>c.request(c.s.getAllKeys(issuancePartRange()),keys=>{
+  if(raw?.storageMode!=="partitioned-ledger"){
+   if(keys.length)throw error("Orphan issuance storage partitions");
+   const ledger=raw??emptyIssuanceSimulation(registerId);
+   if(ledger.version!==1||ledger.registerId!==registerId||!Array.isArray(ledger.events)||ledger.events.length>2000||bytes(ledger)>16*1024*1024)throw error("Invalid issuance ledger storage");
+   fn(ledger,{mode:"single-ledger",parts:[]});return
+  }
+  exact(raw,["version","registerId","storageMode","nextNumber","eventCount","ledgerBytes","parts"]);
+  if(raw.version!==2||raw.registerId!==registerId||!Number.isSafeInteger(raw.eventCount)||raw.eventCount<0||raw.eventCount>2000||!Array.isArray(raw.parts)||raw.parts.length>raw.eventCount||keys.length!==raw.parts.length||keys.some((k,i)=>k!==issuancePartKey(i+1)))throw error("Issuance partition header or keys mismatch");
+  const parts=[],events=[];
+  const next=()=>{
+   if(parts.length===keys.length){
+    const ledger={...emptyIssuanceSimulation(registerId),nextNumber:raw.nextNumber,events};
+    if(events.length!==raw.eventCount||bytes(ledger)>16*1024*1024||!equal(parts,issuancePhysicalParts(ledger))||!equal(raw,issuancePhysicalHeader(ledger,parts)))throw error("Issuance partition integrity mismatch");
+    fn(ledger,{mode:"partitioned-ledger",parts});return
+   }
+   c.request(c.s.get(keys[parts.length]),part=>{
+    if(!part||!Array.isArray(part.events)||!part.events.length||part.events.length>ISSUANCE_PART_EVENTS||events.length+part.events.length>raw.eventCount)throw error("Invalid issuance storage partition");
+    parts.push(part);for(const event of part.events)events.push(event);next()
+   })
+  };next()
+ }))
+}
+function issuancePhysicalWrite(c,ledger,layout,{migrate=false}={}){
+ if(layout.mode==="single-ledger"&&!migrate){c.s.put(ledger,ISSUANCE_STATE);return}
+ const parts=issuancePhysicalParts(ledger),old=layout.parts;
+ if(parts.length<old.length)throw error("Issuance partition rollback refused");
+ for(let i=0;i<old.length;i++){
+  const prior=old[i],current=parts[i];
+  if(i<old.length-1&&!equal(prior,current)||i===old.length-1&&!equal(prior.events,current.events.slice(0,prior.events.length)))throw error("Existing issuance partition rewrite refused");
+ }
+ // Only new records or an extended tail are written. Older sealed chunks are untouched.
+ for(let i=0;i<parts.length;i++)if(!equal(parts[i],old[i]))c.s.put(parts[i],issuancePartKey(i+1));
+ c.s.put(issuancePhysicalHeader(ledger,parts),ISSUANCE_STATE)
+}
+let issuanceMigrationPlan=null,issuanceMigrationRevision=0;
+async function previewIssuanceStorageMigration(controlText,partTexts,{password}={}){
+ issuanceMigrationPlan=null;const revision=++issuanceMigrationRevision;
+ const verified=await decodeIssuancePeriodBackup(controlText,partTexts,registerId,{password});
+ const current=await transact("readonly",(c,s)=>issuanceGate(c,s,()=>issuanceBackupRead(c,s,(payload,layout)=>c.done({payload,layout}))));
+ if(current.layout.mode!=="single-ledger"||!current.payload.ledger.events.length||!equal(verified,current.payload))throw error("Migration requires a verified current nonempty single ledger");
+ if(revision!==issuanceMigrationRevision)throw error("Issuance migration preview superseded");
+ const token=crypto.randomUUID(),parts=issuancePhysicalParts(current.payload.ledger);
+ issuanceMigrationPlan={token,current};
+ return {token,events:current.payload.ledger.events.length,partitions:parts.length,nextNumber:current.payload.ledger.nextNumber}
+}
+function migrateIssuanceStorage(token,confirmation){
+ if(confirmation!=="issuance-storage-migration-verified"||!issuanceMigrationPlan||issuanceMigrationPlan.token!==token)throw error("Verified migration preview and confirmation required");
+ const plan=issuanceMigrationPlan;issuanceMigrationPlan=null;issuancePreview=null;issuanceRevision++;issuanceRestorePlan=null;issuanceRestoreRevision++;
+ return transact("readwrite",(c,s)=>issuanceGate(c,s,()=>issuanceBackupRead(c,s,(payload,layout)=>{
+  if(!equal({payload,layout},plan.current))throw error("Issuance storage changed after migration preview");
+  issuancePhysicalWrite(c,payload.ledger,layout,{migrate:true});
+  issuanceRawRead(c,(ledger,nextLayout)=>{
+   if(!equal(ledger,payload.ledger)||nextLayout.mode!=="partitioned-ledger")throw error("Issuance migration verification mismatch");
+   c.done({identical:true,events:ledger.events.length,partitions:nextLayout.parts.length,nextNumber:ledger.nextNumber})
+  })
+ })))
+}
 let issuancePreview=null,issuanceRevision=0;
 function issuanceRead(c,s,command,evidence,fn){
  if(!experimentalIssuance)throw error("Issuance simulation journal only");
- c.request(c.s.get(ISSUANCE_STATE),raw=>{
-  const ledger=raw??emptyIssuanceSimulation(registerId);
-  if(ledger.registerId!==registerId||!Array.isArray(ledger.events)||ledger.events.length>2000||bytes(ledger)>16*1024*1024)throw error("Invalid issuance ledger storage");
+ issuanceRawRead(c,(ledger,layout)=>{
   const ids=new Set(),proofs=new Map(),contexts=new Map(),key=(transactionId,at)=>transactionId+"|"+at;
   for(const ev of ledger.events)if(ev?.document){
    const doc=ev.document,transactionId=id(doc.transactionId),k=key(transactionId,doc.createdAt);
@@ -361,7 +435,7 @@ function issuanceRead(c,s,command,evidence,fn){
    if(!queue.length){
     catalogRead(c,cat=>{
      const resolve=(transactionId,at)=>({...contexts.get(transactionId),issuerHistory:cat.issuerHistory??[],registrationEvidence:proofs.get(key(transactionId,at))??null});
-     fn(validateIssuanceSimulation(ledger,resolve),resolve)
+     fn(validateIssuanceSimulation(ledger,resolve),resolve,layout)
     });return
    }
    const transactionId=queue.shift();c.request(c.e.get(transactionId),row=>{
@@ -397,10 +471,10 @@ async function previewIssuanceCommand(command,{registrationEvidence}={}){
 function commitIssuanceCommand(token,confirmation){
  if(confirmation!=="issuance-simulation-commit-verified"||!issuancePreview||issuancePreview.token!==token)throw error("Issuance preview and explicit confirmation required");
  const plan=issuancePreview;issuancePreview=null;
- return transact("readwrite",(c,s)=>issuanceGate(c,s,()=>issuanceRead(c,s,plan.input,plan.proof,(ledger,resolve)=>{
+ return transact("readwrite",(c,s)=>issuanceGate(c,s,()=>issuanceRead(c,s,plan.input,plan.proof,(ledger,resolve,layout)=>{
   const result=applyIssuanceSimulation(ledger,plan.input,"issuance-simulation-verified",resolve);
   if((!equal(ledger,plan.ledger)&&!result.duplicate)||!equal(result.event,plan.preview.event))throw error("Issuance history changed after preview; preview again");
-  if(!result.duplicate)c.s.put(result.ledger,ISSUANCE_STATE);
+  if(!result.duplicate)issuancePhysicalWrite(c,result.ledger,layout);
   c.done({event:result.event,duplicate:result.duplicate,nextNumber:result.ledger.nextNumber})
  })))
 }
@@ -410,9 +484,8 @@ let issuanceRestorePlan=null,issuanceRestoreRevision=0;
 function issuanceBackupRead(c,s,fn){
  if(!experimentalIssuance||c.roll)throw error("Issuance backup requires isolated non-rolling journal");
  headRead(c,s,h=>{if(h)throw error("Issuance backup requires no period head");
-  fullSnapshot(c,s,full=>c.request(c.s.get(ISSUANCE_STATE),raw=>{
-   const ledger=raw??emptyIssuanceSimulation(registerId);
-   fn(validateIssuanceBackupPayload({environment:"issuance-simulation",notice:"練習用・発行不可",full,ledger},registerId))
+  fullSnapshot(c,s,full=>issuanceRawRead(c,(ledger,layout)=>{
+   fn(validateIssuanceBackupPayload({environment:"issuance-simulation",notice:"練習用・発行不可",full,ledger},registerId),layout)
   }))
  })
 }
@@ -459,15 +532,15 @@ async function prepareIssuanceRestore(incoming,revision){
 function restoreIssuanceSimulationBackup(token,confirmation){
  if(confirmation!=="issuance-simulation-restore-verified"||!issuanceRestorePlan||issuanceRestorePlan.token!==token)throw error("Issuance restore preview and explicit confirmation required");
  const plan=issuanceRestorePlan;issuanceRestorePlan=null;issuancePreview=null;issuanceRevision++;
- return transact("readwrite",(c,s)=>issuanceBackupRead(c,s,current=>{
+ return transact("readwrite",(c,s)=>issuanceBackupRead(c,s,(current,layout)=>{
   pristineIssuanceTarget(current);if(!equal(current,plan.current))throw error("Register changed after issuance restore preview");
   const incoming=validateIssuanceBackupPayload(plan.incoming,registerId),summary=issuanceBackupSummary(incoming,registerId);
-  applyFullRestore(c,current.full,incoming.full);c.s.put(incoming.ledger,ISSUANCE_STATE);c.done(summary)
+  applyFullRestore(c,current.full,incoming.full);issuancePhysicalWrite(c,incoming.ledger,layout);c.done(summary)
  }))
 }
 // Read-only transfer source validates issuance consistency but exposes only
 // the existing transaction/catalog/cash snapshot to the transfer builder.
-function readIssuanceStorage(){return transact("readonly",(c,s)=>issuanceRead(c,s,null,undefined,(ledger,resolve)=>c.done(readIssuanceStorageSummary(ledger,resolve))))}
+function readIssuanceStorage(){return transact("readonly",(c,s)=>issuanceRead(c,s,null,undefined,(ledger,resolve,layout)=>c.done({...readIssuanceStorageSummary(ledger,resolve),storageMode:layout.mode,partitions:layout.parts.map(({events,...meta})=>({...meta,eventCount:events.length,bytes:bytes(events)}))})))}
 function readIssuanceTransferSnapshot(){return transact("readonly",(c,s)=>issuanceBackupRead(c,s,p=>c.done(p.full)))}
 function searchIssuanceDocuments(filters={}){
  const input=structuredClone(filters);return transact("readonly",(c,s)=>issuanceRead(c,s,null,undefined,(ledger,resolve)=>c.done(searchIssuanceSimulation(ledger,resolve,input))))
@@ -991,6 +1064,6 @@ function prepareCashMovement(input){return mutateCash((b,entries,head,roll)=>{if
 function confirmCashMovement(key,confirmation){return mutateCash(b=>finishMovement(b,key,confirmation))}
 function closeDay(date,actual,expected,confirmation){if(confirmation!=="closing-cash-verified")throw error("Explicit closing confirmation required");return mutateCash((b,entries)=>{const d=b.days.at(-1);if(!d||d.date!==date||!equal(dailyTotals(date,d.opening,d.movements,entries),expected))throw error("Cash totals changed; recount and refresh");return closeCashDay(b,date,actual,new Date().toISOString(),entries)})}
 // Exclude legacy backup/restore and rollover APIs: they do not include issuance records.
-if(experimentalIssuance)return Object.freeze({registerId,readCatalog,migrateTaxCatalog,saveIssuerProfile,prepareTaxSale,prepareSale,prepareReversal,preparePartialReversal,confirmCash,abandon,recover,getEntry,listEntries,readCash,openDay,closeDay,readIssuanceLedger,previewIssuanceCommand,commitIssuanceCommand,exportIssuanceSimulationBackup,verifyIssuanceSimulationBackup,previewIssuanceSimulationRestore,restoreIssuanceSimulationBackup,exportIssuancePeriods,verifyIssuancePeriods,previewIssuancePeriodsRestore,searchIssuanceDocuments,getIssuanceDocumentHistory,readIssuanceTransferSnapshot,readIssuanceStorage,close:()=>{issuancePreview=null;issuanceRevision++;issuanceRestorePlan=null;issuanceRestoreRevision++;db.close()}});
+if(experimentalIssuance)return Object.freeze({registerId,readCatalog,migrateTaxCatalog,saveIssuerProfile,prepareTaxSale,prepareSale,prepareReversal,preparePartialReversal,confirmCash,abandon,recover,getEntry,listEntries,readCash,openDay,closeDay,readIssuanceLedger,previewIssuanceCommand,commitIssuanceCommand,exportIssuanceSimulationBackup,verifyIssuanceSimulationBackup,previewIssuanceSimulationRestore,restoreIssuanceSimulationBackup,exportIssuancePeriods,verifyIssuancePeriods,previewIssuancePeriodsRestore,searchIssuanceDocuments,getIssuanceDocumentHistory,readIssuanceTransferSnapshot,readIssuanceStorage,previewIssuanceStorageMigration,migrateIssuanceStorage,close:()=>{issuanceMigrationPlan=null;issuanceMigrationRevision++;issuancePreview=null;issuanceRevision++;issuanceRestorePlan=null;issuanceRestoreRevision++;db.close()}});
 return Object.freeze({readReportingSnapshot,sealCurrentPeriod,exportRollingBackup,previewRollingRestore,restoreRollingBackup,activateNextPeriod,readActiveSnapshot,readRolloverArchive,readPeriodHead,previewPeriodBoundary,recordPeriodBoundary,readCapacity,auditJournal,readCash,openDay,prepareCashMovement,confirmCashMovement,closeDay,registerId,prepareSale,prepareTaxSale,prepareReversal,preparePartialReversal,confirmCash,abandon,recover,getEntry,listEntries,searchEntries,getTransactionDetail,readSnapshot,exportBackup,previewRestore,restoreBackup,readCatalog,saveCatalog,migrateTaxCatalog,saveIssuerProfile,readDocumentArchive,searchDocumentArchive,getDocumentRecord,saveDocumentRecord,exportDocumentArchive,exportDocumentArchiveParts,exportDocumentArchiveVolumes,verifyDocumentArchiveVolumes,previewDocumentArchiveVolumes,listDocumentPeriods,listDocumentPeriodStorage,previewDocumentPeriodStorageMigration,migrateDocumentPeriodStorage,exportDocumentPeriod,verifyDocumentPeriod,exportDocumentPeriodVolumes,verifyDocumentPeriodVolumes,listDocumentPeriodReceipts,previewDocumentPeriodReceipt,previewDocumentPeriodVolumeReceipt,recordDocumentPeriodReceipt,relocateDocumentPeriod,readDocumentStorageLayout,readDocumentCapacitySummary,previewDocumentArchive,previewDocumentArchiveParts,restoreDocumentArchive,exportCombinedPracticeBackup,previewCombinedPracticeRestore,restoreCombinedPracticeBackup,exportRollingCombinedPracticeBackup,verifyRollingCombinedPracticeBackup,previewRollingCombinedPracticeRestore,restoreRollingCombinedPracticeBackup,exportRollingSeparatedPracticeBackup,verifyRollingSeparatedPracticeBackup,previewRollingSeparatedPracticeRestore,restoreRollingSeparatedPracticeBackup,readFull,exportFullBackup,previewFullRestore,restoreFullBackup,close:()=>{restorePreview=null;previewRevision++;fullPreview=null;fullRevision++;periodPreview=null;periodRevision++;rollingPreview=null;rollingRevision++;documentRestorePlan=null;documentRestoreRevision++;documentPeriodReceiptPlan=null;documentPeriodReceiptRevision++;combinedPreview=null;combinedRevision++;rollingCombinedPreview=null;rollingCombinedRevision++;separatedPreview=null;separatedRevision++;periodStoragePlan=null;periodStorageRevision++;db.close()}})
 }
