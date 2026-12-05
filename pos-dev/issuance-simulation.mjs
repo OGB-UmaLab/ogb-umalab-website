@@ -7,6 +7,7 @@ const NOTICE="練習用・発行不可",ENV="issuance-simulation",MAX_EVENTS=200
 export function issuanceCapacity(profile="standard"){
  if(profile==="standard")return {events:MAX_EVENTS,bytes:MAX_BYTES};
  if(profile==="load10k")return {events:10000,bytes:64*1024*1024};
+ if(profile==="load50k")return {events:50000,bytes:64*1024*1024};
  throw Error("Unsupported issuance capacity profile")
 }
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;

@@ -465,3 +465,39 @@ import {issuanceCapacity} from '../pos-dev/issuance-simulation.mjs';
  const single=await encodeIssuanceBackup(full,ledger,registerId,{profile});assert.deepEqual((await decodeIssuanceBackup(single,registerId,{profile})).ledger,ledger);await assert.rejects(()=>decodeIssuanceBackup(single,registerId));
  console.log("PASS isolated issuance load10k: 10000 events, correction, search, 20 parts, full and separated backup round trips, default profile refusal; elapsed "+Math.round(performance.now()-start)+" ms, serialized bytes "+new TextEncoder().encode(JSON.stringify(ledger)).length);
 }
+
+{
+ // Generate each independent document through the existing issue command; only
+ // assign its synthetic global sequence, then fully replay all records before use.
+ const profile="load50k",at="2026-12-03T01:00:00.000Z",registrationEvidence={environment:"issuance-simulation",status:"registered",registrationNumber:invoiceIssuer.registrationNumber,validFrom:"2026-01-01",validThrough:null,checkedAt:at,reference:"synthetic fixture only"},confirm="issuance-simulation-verified";
+ const catalog=appendCatalogIssuer(promoteTaxCatalog(emptyCatalog(registerId),"tax-inclusive","tax-catalog-migration-verified"),issuerFirst,"issuer-profile-verified"),entries=[],events=[],contexts=new Map();
+ const ledger=emptyIssuanceSimulation(registerId);
+ const start=performance.now();
+ for(let i=1;i<=10000;i++){
+  const sale=makeTaxCashSale({...args,id:crypto.randomUUID(),priceBasis:"tax-inclusive",lines:[taxLine("T1",7,1,"standard"),taxLine("T2",7,1,"standard")],received:1000}),entry={sequence:i,event:sale};
+  entries.push(entry);const context={entry,issuerHistory:[issuerFirst],registrationEvidence};contexts.set(sale.id,context);
+  const issue={requestId:crypto.randomUUID(),type:"issue",at,transactionId:sale.id,mode:"standard",recipient:"独立購入者 "+i};
+  const event=applyIssuanceSimulation(emptyIssuanceSimulation(registerId),issue,confirm,()=>context).event;
+  event.document.number=i;event.document.documentNumber="SIM-"+registerId+"-"+String(i).padStart(8,"0");events.push(event);
+  for(let k=0;k<(i===10000?1:2);k++){const o={requestId:crypto.randomUUID(),type:"output",at,documentId:issue.requestId,medium:"paper-simulation"};events.push({command:o,document:null},{command:{requestId:crypto.randomUUID(),type:k?"unknown":"delivered",at,documentId:issue.requestId,outputRequestId:o.requestId,confirmation:k?"simulated-delivery-unknown":"simulated-delivery-confirmed"},document:null})}
+ }
+ ledger.nextNumber=10001;ledger.events=events;const resolve=id=>contexts.get(id),last=events.at(-3).document.documentId;
+ assert.equal(events.length,49998);
+ assert.throws(()=>validateIssuanceSimulation(ledger,resolve));assert.throws(()=>validateIssuanceSimulation(ledger,resolve,"load10k"));
+ const clean=validateIssuanceSimulation(ledger,resolve,profile);assert.deepEqual(clean,ledger);
+ const correction={requestId:crypto.randomUUID(),type:"correct",at,documentId:last,recipient:"訂正後の独立購入者",reason:"宛名訂正"};
+ const corrected=applyIssuanceSimulation(clean,correction,confirm,resolve,profile).ledger;
+ const cancellation={requestId:crypto.randomUUID(),type:"cancel",at,documentId:correction.requestId,reason:"練習取消"};
+ const complete=applyIssuanceSimulation(corrected,cancellation,confirm,resolve,profile).ledger;
+ assert.equal(complete.events.length,50000);assert.equal(complete.nextNumber,10002);
+ const summary=readIssuanceStorageSummary(complete,resolve,profile);assert.equal(summary.documents,10001);assert.equal(summary.unresolvedOutputs,0);assert.equal(summary.remainingEvents,0);
+ assert.equal(searchIssuanceSimulation(complete,resolve,{recipient:"訂正後の独立購入者",status:"cancelled"},profile).matches,1);
+ assert.equal(readIssuanceDocumentHistory(complete,resolve,last,profile).chain.length,2);
+ const full={version:2,journal:{version:1,registerId,nextSequence:10001,pending:null,entries,abandoned:[]},catalog,cashbook:emptyCashBook(registerId)};
+ const packed=await encodeIssuancePeriodBackup(full,complete,registerId,{profile});assert.equal(packed.partTexts.length,100);
+ const restored=await decodeIssuancePeriodBackup(packed.controlText,packed.partTexts,registerId,{profile});assert.deepEqual(restored.ledger,complete);assert.deepEqual(restored.full,full);
+ await assert.rejects(()=>decodeIssuancePeriodBackup(packed.controlText,packed.partTexts,registerId,{profile:"load10k"}));
+ await assert.rejects(()=>decodeIssuancePeriodBackup(packed.controlText,packed.partTexts.slice(0,-1),registerId,{profile}));
+ const bad=structuredClone(complete);bad.events[0].document.number=999;assert.throws(()=>validateIssuanceSimulation(bad,resolve,profile));
+ console.log("PASS isolated issuance load50k: 10000 independent sales, 50000 events, correction/cancellation, search, 100 parts, exact backup restoration and lower profile refusal; elapsed "+Math.round(performance.now()-start)+" ms, serialized bytes "+new TextEncoder().encode(JSON.stringify(complete)).length+", heap used "+process.memoryUsage().heapUsed);
+}

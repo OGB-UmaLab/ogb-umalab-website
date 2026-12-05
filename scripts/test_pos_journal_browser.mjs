@@ -112,6 +112,28 @@ const issuanceResult=await p.evaluate(async()=>{
  if((await load.getIssuanceDocumentHistory(lc.requestId)).selected.number!==4||(await load.searchIssuanceDocuments({recipient:"容量試験訂正"})).matches!==1)throw Error("10k correction or search failed");
  const loadBackup=await load.exportIssuancePeriods();if(!(await load.verifyIssuancePeriods(loadBackup.controlText,loadBackup.partTexts)).identical)throw Error("10k export mismatch");
  console.log("PASS isolated 10k IndexedDB restore, physical partitions, restart, correction/search, export and default profile refusal");load.close();
+ // Independent source transactions exercise IndexedDB original-transaction lookup,
+ // unlike repeated outputs on one document. Keep browser fixture modest for CI.
+ const independentProfile="load50k",independentOpts={...opts,name:"ogb-pos-development-tax-issuance-load50k-browser",experimentalIssuanceCapacity:independentProfile};
+ await reject(()=>openJournal({...independentOpts,experimentalIssuanceCapacity:"load10k"}));await reject(()=>openJournal({...loadOpts,experimentalIssuanceCapacity:independentProfile}));
+ const {makeTaxCashSale}=await import("/pos-dev/core.mjs"),{emptyIssuanceSimulation,applyIssuanceSimulation}=await import("/pos-dev/issuance-simulation.mjs");
+ const distinctLedger=emptyIssuanceSimulation(registerId),distinctEntries=[];
+ for(let i=1;i<=1000;i++){
+  const tx=makeTaxCashSale({...sale,id:crypto.randomUUID()}),entry={sequence:i,event:tx},cmd={...issue,requestId:crypto.randomUUID(),transactionId:tx.id,recipient:"独立帳票 "+i};
+  distinctEntries.push(entry);
+  const ev=applyIssuanceSimulation(emptyIssuanceSimulation(registerId),cmd,"issuance-simulation-verified",()=>({entry,issuerHistory:expanded.full.catalog.issuerHistory,registrationEvidence:evidence})).event;
+  ev.document.number=i;ev.document.documentNumber="SIM-"+registerId+"-"+String(i).padStart(8,"0");
+  const o={requestId:crypto.randomUUID(),type:"output",at,documentId:cmd.requestId,medium:"paper-simulation"};
+  distinctLedger.events.push(ev,{command:o,document:null},{command:{requestId:crypto.randomUUID(),type:"delivered",at,documentId:cmd.requestId,outputRequestId:o.requestId,confirmation:"simulated-delivery-confirmed"},document:null});
+ }
+ distinctLedger.nextNumber=1001;
+ const {emptyCashBook}=await import("/pos-dev/cashbook.mjs"),distinctFull={version:2,journal:{version:1,registerId,nextSequence:1001,pending:null,entries:distinctEntries,abandoned:[]},catalog:expanded.full.catalog,cashbook:emptyCashBook(registerId)};
+ const distinctPacked=await encodeIssuancePeriodBackup(distinctFull,distinctLedger,registerId,{profile:independentProfile});
+ const independent=await openJournal(independentOpts),ip=await independent.previewIssuancePeriodsRestore(distinctPacked.controlText,distinctPacked.partTexts);await independent.restoreIssuanceSimulationBackup(ip.token,"issuance-simulation-restore-verified");
+ if(!(await independent.verifyIssuancePeriods(distinctPacked.controlText,distinctPacked.partTexts)).identical)throw Error("Independent documents restore mismatch");
+ const ss=await independent.readIssuanceStorage(),found=await independent.searchIssuanceDocuments({recipient:"独立帳票 1000"});
+ if(ss.eventLimit!==50000||ss.documents!==1000||ss.usedEvents!==3000||found.matches!==1||found.rows[0].number!==1000)throw Error("Independent source lookup mismatch");
+ independent.close();console.log("PASS isolated 50k profile IndexedDB: 1000 independent committed sales, 3000 events, exact restore and search");
  db.close();return retView.ledger.events.length
 });assert.equal(issuanceResult,5);console.log("PASS "+name+" isolated issuance journal committed-sale gate, atomic numbering, competing preview refusal, request retry, pending cash rejection, restart recovery, search/history, encrypted atomic backup/restore, stale target refusal and restored number continuation");
 

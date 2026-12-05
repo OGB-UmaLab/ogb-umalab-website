@@ -182,7 +182,8 @@ export async function openJournal({registerId,name="ogb-pos-development-v1",fact
 id(registerId);if(typeof name!=="string"||!/^ogb-pos-development-[a-z0-9-]{1,100}$/.test(name)||!factory)throw error("Development journal only");
 if(typeof experimentalIssuance!=="boolean"||experimentalIssuance!==name.startsWith("ogb-pos-development-tax-issuance-")||experimentalIssuance&&(!experimentalTax||!experimentalPartialReturn||experimentalRollover))throw error("Issuance simulation journal isolation required");
 const issuanceProfile=experimentalIssuanceCapacity,issuanceLimits=issuanceCapacity(issuanceProfile);
-if((issuanceProfile==="load10k")!==name.startsWith("ogb-pos-development-tax-issuance-load10k-")||issuanceProfile!=="standard"&&!experimentalIssuance)throw error("Expanded issuance test database isolation required");
+const namedCapacity=name.match(/^ogb-pos-development-tax-issuance-(load10k|load50k)-/)?.[1]??"standard";
+if(issuanceProfile!==namedCapacity||issuanceProfile!=="standard"&&!experimentalIssuance)throw error("Expanded issuance test database isolation required");
 if(typeof experimentalTax!=="boolean"||experimentalTax!==(/^ogb-pos-development-(?:rollover-)?tax-/.test(name))||experimentalTax&&!experimentalPartialReturn)throw error("Expanded tax test journal isolation required");if(typeof experimentalPartialReturn!=="boolean"||experimentalPartialReturn!==(/^ogb-pos-development-(?:rollover-)?(?:partial|tax)-/.test(name)))throw error("Partial return test journal isolation required");if(typeof experimentalRollover!=="boolean"||experimentalRollover&&!name.startsWith("ogb-pos-development-rollover-")||!Number.isInteger(entryBudget)||entryBudget<1||entryBudget>BACKUP_LIMITS.events||entryBudget!==BACKUP_LIMITS.events&&!experimentalRollover)throw error("Invalid experimental rollover configuration");if(!Number.isSafeInteger(byteBudget)||byteBudget<4096||byteBudget>BACKUP_LIMITS.bytes)throw error("Invalid capacity budget");if(typeof allowCreate!=="boolean")throw error("Invalid creation flag");const db=await openDb(factory,name,registerId,allowCreate);
 const transact=(mode,fn)=>run(db,mode,c=>c.request(c.s.get(STATE),v=>{const s=state(v,registerId);c.request(c.s.get(ROLL),raw=>{const roll=checkedRoll(raw,s);if(roll&&!experimentalRollover)throw error("Experimental rolling journal; legacy access stopped");c.roll=roll;c.partial=experimentalPartialReturn;c.tax=experimentalTax;fn(c,s)})}));
 try{await transact("readwrite",(c,s)=>c.request(c.cat.get("master"),v=>{if(checkedCatalog(v).registerId!==registerId)throw error("Catalog register mismatch");c.request(c.e.count(),n=>{if(n!==s.nextSequence-1)throw error("Journal sequence/count mismatch");c.request(c.s.get(CAPACITY),raw=>{if(raw===undefined){c.request(c.e.index("sequence").getAll(),entries=>c.request(c.a.getAll(),abandoned=>{const ss=validateSnapshot({version:1,registerId,nextSequence:s.nextSequence,pending:s.pending,entries,abandoned});checkPartialImport(ss);c.s.add(measureCapacity(ss.entries,ss.abandoned),CAPACITY);c.done(s.registerId)}))}else{const cap=capacity(raw,s);c.request(c.a.count(),n=>{if(n!==cap.abandoned)throw error("Abandoned capacity/count mismatch");c.done(s.registerId)})}})})}))}catch(e){db.close();throw e}
@@ -433,15 +434,15 @@ function issuanceRead(c,s,command,evidence,fn){
    if(proofs.has(k)&&evidence!==undefined&&!equal(proofs.get(k),evidence))throw error("Simulated registration evidence conflict");
    if(!proofs.has(k))proofs.set(k,evidence??null)
   }
-  const queue=[...ids],next=()=>{
-   if(!queue.length){
+  const queue=[...ids];let cursor=0;const next=()=>{
+   if(cursor===queue.length){
     catalogRead(c,cat=>{
      const resolve=(transactionId,at)=>({...contexts.get(transactionId),issuerHistory:cat.issuerHistory??[],registrationEvidence:proofs.get(key(transactionId,at))??null});
      // Every consumer below performs its own full semantic replay exactly once.
      fn(ledger,resolve,layout)
     });return
    }
-   const transactionId=queue.shift();c.request(c.e.get(transactionId),row=>{
+   const transactionId=queue[cursor++];c.request(c.e.get(transactionId),row=>{
     if(!row)throw error("Original committed transaction missing");
     stored(c,registerId,row,entry=>{
      if(entry.event.id!==transactionId||entry.sequence>=s.nextSequence)throw error("Invalid committed transaction for issuance");
