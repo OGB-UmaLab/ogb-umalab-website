@@ -59,7 +59,7 @@ let db=null,busy=false,locked=true,restorePlan=null,migrationPlan=null,storageIn
 const el=(tag,content)=>{const x=document.createElement(tag);if(content!==undefined)x.textContent=content;return x};
 function button(label,fn){const b=el("button",label);b.type="button";b.onclick=task(fn);return b}
 function notice(s){$("issueStatus").textContent=s}
-function sync(){ const blocked=busy||!db||locked;renderRecoveryItems();$("issueWorkspace").disabled=blocked;$("issueInitialize").disabled=busy||!!restorePlan;
+function sync(){ const blocked=busy||!db||locked;renderRecoveryItems();renderOutputResolution(blocked);$("issueWorkspace").disabled=blocked;$("issueInitialize").disabled=busy||!!restorePlan;
  for(const id of ["issueSample","issueCashConfirm","issueCashAbandon","issueCloseDay","issueRefresh","issuePreview","issueSearch","issueDiscard"])$(id).disabled=blocked;
  $("issueStorageControls").disabled=blocked;$("issueTransferControls").disabled=blocked;$("issueTransferSales").disabled=blocked||!transferPlan;$("issueTransferStock").disabled=blocked||!transferPlan;
  $("issueCommitPrint").disabled=blocked||!plan?.event?.document;
@@ -142,12 +142,12 @@ function renderDocument(box,d){
  for(const l of draft.lines)box.append(el("p",l.name+" × "+l.quantity+" ／ "+yen(l.gross)+(l.reduced?"（軽減対象）":"")));
 }
 async function preview(command,options={}){
- discard();const p=await db.previewIssuanceCommand(command,options);plan=p;const box=$("issueReviewBody");if(p.event.document)renderDocument(box,p.event.document);else box.append(el("p","対象帳票："+selectedDoc.selected.documentNumber+" ／ 操作："+names[command.type]));$("issueReview").hidden=false;notice("確定前の内容を確認してください。");sync()
+ discard();const p=await db.previewIssuanceCommand(command,options);plan=p;const box=$("issueReviewBody");if(p.event.document)renderDocument(box,p.event.document);else{box.append(el("p","対象帳票："+selectedDoc.selected.documentNumber+" ／ 操作："+names[command.type]));if(command.type==="delivered"||command.type==="unknown")box.append(el("p",command.type==="delivered"?"交付済みとして記録します。実際に交付したことを確認してください。":"交付結果不明として記録します。自動で再印刷・再交付は行いません。"))}$("issueReview").hidden=false;notice("確定前の内容を確認してください。");sync()
 }
 $("issuePreview").onclick=task(async()=>{if(!selectedTx)throw Error("確定済み取引を選択してください");const mode=$("issueMode").value,command=req("issue",{transactionId:selectedTx.event.id,mode,recipient:$("issueRecipient").value,...(mode==="return"?{roundingConfirmation:$("issueRounding").checked?"simulated-return-rounding-reviewed":null}:{})});await preview(command,await evidence(command,selectedTx,mode))});
 function filters(){const f={page,pageSize:20};for(const [id,k] of [["issueQuery","query"],["issueTxFrom","transactionFrom"],["issueTxTo","transactionTo"],["issueFrom","issueFrom"],["issueTo","issueTo"],["issueFilterMode","mode"],["issueFilterStatus","status"],["issueFilterDelivery","delivery"]])if($(id).value)f[k]=$(id).value;for(const [id,k] of [["issueMin","minAmount"],["issueMax","maxAmount"]])if($(id).value){if(!/^\d+$/.test($(id).value))throw Error("金額は整数で指定してください");f[k]=Number($(id).value)}return f}
 async function search(nextPage=1){page=nextPage;const result=await db.searchIssuanceDocuments(filters());renderSearch(result)}
-function renderSearch(result){page=result.page;pages=result.pages;const rows=$("issueRows");rows.replaceChildren();$("issueSearchInfo").textContent=result.matches+"件 ／ "+page+" / "+pages+"ページ";
+function renderSearch(result){page=result.page;pages=result.pages;$("issueAllDocuments").hidden=$("issueFilterDelivery").value!=="pending";const rows=$("issueRows");rows.replaceChildren();$("issueSearchInfo").textContent=result.matches+"件 ／ "+page+" / "+pages+"ページ";
  for(const row of result.rows){const line=el("div");line.className="history-row";line.append(el("span",row.documentNumber+" ／ "+names[row.mode]+" ／ "+(row.recipient||"無記名")+" ／ "+yen(row.amount)+" ／ "+names[row.status]+" ／ "+names[row.delivery]),button("履歴を表示",async()=>{discard();await detail(row.documentId)}));rows.append(line)}
 }
 function renderRecoveryItems(){
@@ -172,7 +172,30 @@ $("issueFollowupOutputJump").onclick=task(async()=>{
  $("issueSearchPanel").scrollIntoView({block:"start"});$("issueSearch").focus();
  notice("交付結果が未確認の帳票を表示しました。履歴から結果を確認してください。")
 });
+$("issueAllDocuments").onclick=task(async()=>{discard();selectedDoc=null;$("issueDetail").hidden=true;$("issueFilterDelivery").value="";await search(1);notice("帳票の交付状態による絞り込みを解除しました。")});
 $("issueSearch").onclick=task(async()=>{discard();await search(1)});$("issuePrev").onclick=task(async()=>{discard();await search(page-1)});$("issueNext").onclick=task(async()=>{discard();await search(page+1)});
+function selectedPendingOutput(){
+ if(!selectedDoc||selectedDoc.selected.status!=="current")return null;
+ return selectedDoc.chain.find(r=>r.document.documentId===selectedDoc.selected.documentId)?.outputs.find(o=>o.resolution===null)??null
+}
+function renderOutputResolution(blocked){
+ const pending=selectedPendingOutput(),visible=!!(db&&!locked&&pending&&!$("issueDetail").hidden);
+ $("issueOutputResolution").hidden=!visible;
+ $("issueOutputDelivered").disabled=blocked||!visible;
+ $("issueOutputUnknown").disabled=blocked||!visible;
+}
+async function previewOutputResolution(type){
+ const pending=selectedPendingOutput();
+ if(!db||locked||!pending)throw Error("未確認の出力要求がありません");
+ const documentId=selectedDoc.selected.documentId;
+ // These shortcuts use the same preview and explicit confirmation as the
+ // existing action selector. They never commit or print automatically.
+ $("issueAction").value=type;
+ await preview(req(type,{documentId,outputRequestId:pending.requestId,confirmation:type==="delivered"?"simulated-delivery-confirmed":"simulated-delivery-unknown"}));
+ $("issueReview").scrollIntoView({block:"start"})
+}
+$("issueOutputDelivered").onclick=task(()=>previewOutputResolution("delivered"));
+$("issueOutputUnknown").onclick=task(()=>previewOutputResolution("unknown"));
 async function detail(id){clearPrint();renderDetail(await db.getIssuanceDocumentHistory(id))}
 function renderDetail(value){clearPrint();selectedDoc=value;const box=$("issueHistory");box.replaceChildren(el("p","選択："+selectedDoc.selected.documentNumber));for(const row of selectedDoc.chain){const section=el("section");section.append(el("strong",names[row.status]));renderDocument(section,row.document);for(const o of row.outputs)section.append(el("p","出力要求："+o.requestId+" ／ "+names[o.resolution??"pending"]));box.append(section)}for(const e of selectedDoc.events)box.append(el("p",e.command.at+" ／ "+names[e.command.type]+(e.command.reason?" ／ "+e.command.reason:"")));$("issueDetail").hidden=false;sync()}
 $("issueActionPreview").onclick=task(async()=>{if(!selectedDoc||selectedDoc.selected.status!=="current")throw Error("現行帳票を選択してください");const type=$("issueAction").value,documentId=selectedDoc.selected.documentId;let command,options={};if(type==="correct"){command=req(type,{documentId,recipient:$("issueCorrectRecipient").value,reason:$("issueReason").value});options=await evidence(command,await db.getEntry(selectedDoc.selected.transactionId),selectedDoc.selected.mode)}else if(type==="cancel")command=req(type,{documentId,reason:$("issueReason").value});else if(type==="output")command=req(type,{documentId,medium:"paper-simulation"});else{const row=selectedDoc.chain.find(r=>r.document.documentId===documentId),pending=row.outputs.find(o=>o.resolution===null);if(!pending)throw Error("未確認の出力要求がありません");command=req(type,{documentId,outputRequestId:pending.requestId,confirmation:type==="delivered"?"simulated-delivery-confirmed":"simulated-delivery-unknown"})}await preview(command,options)});
