@@ -3,22 +3,18 @@
 import {validateFull} from "./full-backup.mjs";
 import {BACKUP_LIMITS} from "./backup.mjs";
 import {encryptBackupText,decryptBackupText} from "./backup-crypto.mjs";
-import {validateIssuanceSimulation,readIssuanceSimulation} from "./issuance-simulation.mjs";
+import {validateIssuanceSimulation,readIssuanceSimulation,splitIssuancePeriods,joinIssuancePeriods} from "./issuance-simulation.mjs";
 const FORMAT="ogb-pos-issuance-simulation-backup",ENV="issuance-simulation",NOTICE="練習用・発行不可",encoder=new TextEncoder(),same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 function exact(v,keys){if(!v||typeof v!=="object"||Array.isArray(v)||Object.keys(v).length!==keys.length||keys.some(k=>!Object.hasOwn(v,k)))throw Error("Invalid issuance backup fields")}
 function size(text){if(typeof text!=="string"||text.length>BACKUP_LIMITS.bytes||encoder.encode(text).length>BACKUP_LIMITS.bytes)throw Error("Issuance backup exceeds combined size limit")}
 async function digest(v){return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",encoder.encode(JSON.stringify(v)))),b=>b.toString(16).padStart(2,"0")).join("")}
-export function validateIssuanceBackupPayload(input,expectedRegisterId){
- exact(input,["environment","notice","full","ledger"]);
- if(input.environment!==ENV||input.notice!==NOTICE||input.full?.version!==2)throw Error("Unsupported issuance simulation environment");
- const full=validateFull(input.full),registerId=full.journal.registerId,ledger=input.ledger;
- if(registerId!==expectedRegisterId||ledger?.registerId!==registerId||!Array.isArray(ledger.events)||ledger.events.length>2000||encoder.encode(JSON.stringify(ledger)).length>16*1024*1024)throw Error("Issuance backup register or ledger mismatch");
+function issuanceResolver(full,events){
  const entries=new Map(full.journal.entries.map(row=>[row.event.id,row])),returns=new Map(),proofs=new Map();
  for(const row of full.journal.entries)if(row.event.kind!=="sale"){
   const key=row.event.originalId;if(!returns.has(key))returns.set(key,[]);returns.get(key).push(row)
  }
  const key=(id,at)=>id+"|"+at;
- for(const event of ledger.events)if(event?.document){
+ for(const event of events)if(event?.document){
   const doc=event.document,k=key(doc.transactionId,doc.createdAt);
   if(proofs.has(k)&&!same(proofs.get(k),doc.registrationEvidence))throw Error("Inconsistent simulated registration evidence");
   proofs.set(k,doc.registrationEvidence)
@@ -27,6 +23,14 @@ export function validateIssuanceBackupPayload(input,expectedRegisterId){
   const entry=entries.get(id);if(!entry)return null;
   return {entry,issuerHistory:full.catalog.issuerHistory??[],registrationEvidence:proofs.get(key(id,at))??null,...(entry.event.kind==="sale"?{}:{originalEntry:entries.get(entry.event.originalId),priorReturnEntries:(returns.get(entry.event.originalId)??[]).filter(row=>row.sequence<entry.sequence)})}
  };
+ return resolve
+}
+export function validateIssuanceBackupPayload(input,expectedRegisterId){
+ exact(input,["environment","notice","full","ledger"]);
+ if(input.environment!==ENV||input.notice!==NOTICE||input.full?.version!==2)throw Error("Unsupported issuance simulation environment");
+ const full=validateFull(input.full),registerId=full.journal.registerId,ledger=input.ledger;
+ if(registerId!==expectedRegisterId||ledger?.registerId!==registerId||!Array.isArray(ledger.events)||ledger.events.length>2000||encoder.encode(JSON.stringify(ledger)).length>16*1024*1024)throw Error("Issuance backup register or ledger mismatch");
+ const resolve=issuanceResolver(full,ledger.events);
  const clean=validateIssuanceSimulation(ledger,resolve);
  return {environment:ENV,notice:NOTICE,full,ledger:clean}
 }
@@ -44,4 +48,51 @@ export function issuanceBackupSummary(input,registerId){
  const {full,ledger}=validateIssuanceBackupPayload(input,registerId);
  const outputs=ledger.events.filter(e=>e.command.type==="output"),resolved=new Set(ledger.events.filter(e=>["delivered","unknown"].includes(e.command.type)).map(e=>e.command.outputRequestId));
  return {registerId,transactions:full.journal.entries.length,documents:ledger.events.filter(e=>e.document!==null).length,issuanceEvents:ledger.events.length,nextNumber:ledger.nextNumber,unresolvedOutputs:outputs.filter(e=>!resolved.has(e.command.requestId)).length,pendingId:full.journal.pending?.id??null,cashPendingId:full.cashbook.pending?.id??null}
+}
+
+// Phase 90: independent encrypted (or explicitly unencrypted) files.
+// Control file contains the original transaction snapshot and period manifest.
+// No writes, relocation, or change to the existing v1 backup.
+const PERIOD_CONTROL="ogb-pos-issuance-period-control",PERIOD_PART="ogb-pos-issuance-period-part";
+async function encodePeriodFile(format,payload,password){
+ const text=JSON.stringify({format,version:1,payload,checksum:await digest(payload)});
+ size(text);return encryptBackupText(text,password)
+}
+async function decodePeriodFile(text,format,password){
+ const plain=await decryptBackupText(text,password);size(plain);
+ const v=JSON.parse(plain);exact(v,["format","version","payload","checksum"]);
+ if(v.format!==format||v.version!==1||typeof v.checksum!=="string"||!/^[0-9a-f]{64}$/.test(v.checksum)||await digest(v.payload)!==v.checksum)throw Error("Issuance period file checksum or format mismatch");
+ return v.payload
+}
+export async function encodeIssuancePeriodBackup(full,ledger,registerId,{password,maxEvents=500}={}){
+ const clean=validateIssuanceBackupPayload({environment:ENV,notice:NOTICE,full,ledger},registerId);
+ const bundle=await splitIssuancePeriods(clean.ledger,issuanceResolver(clean.full,clean.ledger.events),{maxEvents});
+ const controlText=await encodePeriodFile(PERIOD_CONTROL,{environment:ENV,notice:NOTICE,full:clean.full,manifest:bundle.manifest},password);
+ const partTexts=[];
+ for(const part of bundle.parts)partTexts.push(await encodePeriodFile(PERIOD_PART,part,password));
+ return {controlText,partTexts}
+}
+export async function decodeIssuancePeriodBackup(controlText,partTexts,registerId,{password}={}){
+ const control=await decodePeriodFile(controlText,PERIOD_CONTROL,password);
+ exact(control,["environment","notice","full","manifest"]);exact(control.manifest,["payload","checksum"]);
+ if(control.environment!==ENV||control.notice!==NOTICE||control.full?.version!==2)throw Error("Invalid issuance period environment");
+ const full=validateFull(control.full),m=control.manifest.payload;
+ if(full.journal.registerId!==registerId||m?.registerId!==registerId||!Array.isArray(m.parts)||m.parts.length>2000||!Array.isArray(partTexts)||partTexts.length!==m.parts.length||await digest(m)!==control.manifest.checksum)throw Error("Incomplete or foreign issuance period files");
+ const parts=[],events=[];let bytes=0;
+ for(let i=0;i<partTexts.length;i++){
+  const part=await decodePeriodFile(partTexts[i],PERIOD_PART,password);exact(part,["payload","checksum"]);
+  const p=part.payload;
+  if(!p||p.index!==i+1||p.registerId!==registerId||part.checksum!==m.parts[i]?.checksum||await digest(p)!==part.checksum||!Array.isArray(p.events)||p.events.length<1||p.events.length+events.length>2000)throw Error("Issuance period file order, size or checksum mismatch");
+  bytes+=encoder.encode(JSON.stringify(p.events)).length;if(bytes>16*1024*1024+2000)throw Error("Issuance period aggregate exceeds current ledger limit");
+  for(const e of p.events)events.push(e);
+  parts.push(part)
+ }
+ const ledger=await joinIssuancePeriods({manifest:control.manifest,parts},registerId,issuanceResolver(full,events));
+ return validateIssuanceBackupPayload({environment:ENV,notice:NOTICE,full,ledger},registerId)
+}
+export async function verifyIssuancePeriodBackup(full,ledger,registerId,controlText,partTexts,options={}){
+ const current=validateIssuanceBackupPayload({environment:ENV,notice:NOTICE,full,ledger},registerId);
+ const incoming=await decodeIssuancePeriodBackup(controlText,partTexts,registerId,options);
+ if(!same(current,incoming))throw Error("Issuance period backup differs from current register");
+ return {identical:true,...issuanceBackupSummary(incoming,registerId)}
 }

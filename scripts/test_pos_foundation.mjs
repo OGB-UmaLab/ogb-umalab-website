@@ -236,7 +236,7 @@ import {makeReturnIssuanceCandidate,validateReturnIssuanceCandidate} from '../po
  console.log("PASS return issuance lifecycle: separate return IDs, duplicate prevention, confirmed rounding, correction and replay");
 }
 
-import {encodeIssuanceBackup,decodeIssuanceBackup,issuanceBackupSummary} from '../pos-dev/issuance-backup.mjs';
+import {encodeIssuanceBackup,decodeIssuanceBackup,issuanceBackupSummary,encodeIssuancePeriodBackup,decodeIssuancePeriodBackup,verifyIssuancePeriodBackup} from '../pos-dev/issuance-backup.mjs';
 import {emptyCatalog,promoteTaxCatalog,appendCatalogIssuer} from '../pos-dev/catalog.mjs';
 import {emptyCashBook} from '../pos-dev/cashbook.mjs';
 {
@@ -261,6 +261,27 @@ import {emptyCashBook} from '../pos-dev/cashbook.mjs';
  const forged=JSON.parse(plain);forged.payload.ledger.events[1].document.draft.refund++;await assert.rejects(()=>decodeIssuanceBackup(JSON.stringify(forged),registerId));
  forged.checksum=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(forged.payload)))),b=>b.toString(16).padStart(2,"0")).join("");await assert.rejects(()=>decodeIssuanceBackup(JSON.stringify(forged),registerId));
  const removed={...full,journal:{...full.journal,entries:[originalEntry],nextSequence:2}};await assert.rejects(()=>encodeIssuanceBackup(removed,ledger,registerId));await assert.rejects(()=>encodeIssuanceBackup(full,{...ledger,nextNumber:1},registerId));
+
+ const split=await encodeIssuancePeriodBackup(full,ledger,registerId,{maxEvents:2});
+ assert.equal(split.partTexts.length,2);
+ assert.deepEqual(await decodeIssuancePeriodBackup(split.controlText,split.partTexts,registerId),decoded);
+ assert.equal((await verifyIssuancePeriodBackup(full,ledger,registerId,split.controlText,split.partTexts)).identical,true);
+ const protectedSplit=await encodeIssuancePeriodBackup(full,ledger,registerId,{password,maxEvents:2});
+ assert.ok([protectedSplit.controlText,...protectedSplit.partTexts].every(t=>JSON.parse(t).cipher==="AES-256-GCM"&&!t.includes("購入者")));
+ assert.deepEqual(await decodeIssuancePeriodBackup(protectedSplit.controlText,protectedSplit.partTexts,registerId,{password}),decoded);
+ await assert.rejects(()=>decodeIssuancePeriodBackup(protectedSplit.controlText,protectedSplit.partTexts,registerId,{password:"incorrect-password"}));
+ await assert.rejects(()=>decodeIssuancePeriodBackup(protectedSplit.controlText,protectedSplit.partTexts,registerId));
+ await assert.rejects(()=>decodeIssuancePeriodBackup(split.controlText,split.partTexts,registerId,{password}));
+ for(const bad of [[],split.partTexts.slice(1),[...split.partTexts].reverse(),[split.partTexts[0],split.partTexts[0]],[split.controlText,split.partTexts[1]]])await assert.rejects(()=>decodeIssuancePeriodBackup(split.controlText,bad,registerId));
+ const tampered=JSON.parse(split.partTexts[0]);tampered.payload.payload.events[0].document.recipient="改変";await assert.rejects(()=>decodeIssuancePeriodBackup(split.controlText,[JSON.stringify(tampered),split.partTexts[1]],registerId));
+ await assert.rejects(()=>decodeIssuancePeriodBackup(split.controlText,split.partTexts,crypto.randomUUID()));
+ const other=await encodeIssuancePeriodBackup(full,ledger,registerId,{maxEvents:1});
+ await assert.rejects(()=>decodeIssuancePeriodBackup(split.controlText,[other.partTexts[0],split.partTexts[1]],registerId));
+ const older=await encodeIssuancePeriodBackup(full,emptyIssuanceSimulation(registerId),registerId);
+ assert.deepEqual((await decodeIssuancePeriodBackup(older.controlText,older.partTexts,registerId)).ledger,emptyIssuanceSimulation(registerId));
+ await assert.rejects(()=>verifyIssuancePeriodBackup(full,ledger,registerId,older.controlText,older.partTexts));
+ assert.equal(issuanceBackupSummary(await decodeIssuancePeriodBackup(split.controlText,split.partTexts,registerId),registerId).unresolvedOutputs,1);
+ console.log("PASS issuance period backup: encrypted independent files, original transaction snapshot, exact verification, missing/reordered/duplicate/foreign/mixed/tampered/stale refusal and pending output preservation");
  console.log("PASS issuance backup codec: sale/return/correction/output round-trip, password, foreign register, legacy format, checksum and semantic tamper rejection");
 }
 
