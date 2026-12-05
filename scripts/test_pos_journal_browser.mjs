@@ -507,6 +507,28 @@ await iu.locator("#issueBackupMode").selectOption("single");await iu.locator("#i
 assert.ok(Date.parse(await iu.evaluate(()=>localStorage.getItem("ogb-pos-issuance-last-backup-check-v1")))>=Date.parse(recorded));
 await iu.reload();await iu.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("試験専用台帳を確認"));await iu.locator("#issueBackupReminder").waitFor({state:"visible"});assert.match(await iu.locator("#issueBackupLastCheck").textContent(),/照合時点の記録/);
 assert.equal(await iu.locator("#issueBackupChanges").isHidden(),true);
+assert.match(await iu.locator("#issueBackupCheckState").textContent(),/一致しました/);
+// Simulate a failure only in the complete snapshot digest, not in ordinary
+// transactions or the browser's other integrity mechanisms.
+await iu.evaluate(()=>{
+ const subtle=crypto.subtle,original=subtle.digest;
+ Object.defineProperty(subtle,"digest",{configurable:true,value:function(algorithm,data){
+  const prefix=new TextDecoder().decode(new Uint8Array(data.buffer??data,data.byteOffset??0,Math.min(data.byteLength,64)));
+  if(prefix.startsWith('{"environment":"issuance-simulation","notice":'))return Promise.reject(Error("synthetic fingerprint unavailable"));
+  return original.call(this,algorithm,data)
+ }})
+});
+await iu.locator("#issueRefresh").click();
+await iu.waitForFunction(()=>document.getElementById("issueBackupCheckState").textContent.includes("確認できませんでした"));
+assert.equal(await iu.locator("#issueWorkspace").isDisabled(),false);
+assert.equal(await iu.locator("#issueBackupChanges").isHidden(),true);
+await iu.evaluate(()=>delete crypto.subtle.digest);
+await iu.locator("#issueRefresh").click();await iu.waitForFunction(()=>document.getElementById("issueBackupCheckState").textContent.includes("一致しました"));
+const previousRecord=await iu.evaluate(()=>{const key="ogb-pos-issuance-last-backup-counts-v1",old=localStorage.getItem(key);localStorage.setItem(key,"broken");return old});
+await iu.reload();await iu.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("試験専用台帳を確認"));assert.match(await iu.locator("#issueBackupCheckState").textContent(),/現在の内容は未確認/);
+await iu.evaluate(v=>localStorage.setItem("ogb-pos-issuance-last-backup-counts-v1",v),previousRecord);
+await iu.locator("#issueRefresh").click();await iu.waitForFunction(()=>document.getElementById("issueBackupCheckState").textContent.includes("一致しました"));
+console.log("PASS "+name+" backup status: digest failure, corrupt metadata, safe recovery and unchanged operational access");
 // A future issuer configuration changes no sales or issuance event counts.
 await iu.evaluate(async()=>{
  const {openJournal}=await import("/pos-dev/journal.mjs");

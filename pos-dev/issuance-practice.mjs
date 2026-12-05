@@ -6,11 +6,11 @@ import {buildTransfer,packetText} from "./transfer.mjs";
 import {issuancePrintPaper,layoutVerifiedIssuanceHistory,renderIssuancePrintModel,defaultIssuancePrintPreferences,validateIssuancePrintPreferences,updateIssuancePrintPreferences} from "./issuance-print.mjs";
 const $=id=>document.getElementById(id),registerId="eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",name="ogb-pos-development-tax-issuance-ui-v1",marker="ogb-pos-issuance-ui-v1",opts={registerId,name,experimentalTax:true,experimentalPartialReturn:true,experimentalIssuance:true},nf=new Intl.NumberFormat("ja-JP"),yen=n=>nf.format(n)+"円";
 const printPreferenceKey="ogb-pos-issuance-print-settings-v1",backupCheckKey="ogb-pos-issuance-last-backup-check-v1",backupCountsKey="ogb-pos-issuance-last-backup-counts-v1";
-let closedDay=false,currentCounts=null,currentFingerprint=null;
+let closedDay=false,currentCounts=null,currentFingerprint=null,backupContentFailed=false,backupRecordFailed=false;
 const validFingerprint=v=>typeof v==="string"&&/^[0-9a-f]{64}$/.test(v);
 function backupCounts(at){
  try{const v=JSON.parse(localStorage.getItem(backupCountsKey));
-  return v?.at===at&&Number.isSafeInteger(v.transactions)&&v.transactions>=0&&Number.isSafeInteger(v.issuanceEvents)&&v.issuanceEvents>=0?v:null
+  return !!at&&v?.at===at&&Number.isSafeInteger(v.transactions)&&v.transactions>=0&&Number.isSafeInteger(v.issuanceEvents)&&v.issuanceEvents>=0?v:null
  }catch{return null}
 }
 function lastBackupCheck(){
@@ -23,26 +23,34 @@ function renderBackupReminder(){
  const countChanged=!!(counts&&currentCounts&&(counts.transactions!==currentCounts.transactions||counts.issuanceEvents!==currentCounts.issuanceEvents));
  const contentChanged=!!(validFingerprint(counts?.fingerprint)&&validFingerprint(currentFingerprint)&&counts.fingerprint!==currentFingerprint);
  const changed=countChanged||contentChanged;
+ const uncertain=backupContentFailed||backupRecordFailed||!!(last&&!validFingerprint(counts?.fingerprint));
+ const status=$("issueBackupCheckState");
+ status.textContent=backupRecordFailed?"照合記録を端末に保存できませんでした。保存ファイルは再照合できます。":backupContentFailed?"保存対象の内容を確認できませんでした。再読込または保存ファイルの照合を行ってください。":changed?"前回照合時から保存対象が変更されています。":!last?"保存ファイルを照合していません。":!validFingerprint(counts?.fingerprint)?"以前の照合記録のため現在の内容は未確認です。保存ファイルを再照合してください。":!validFingerprint(currentFingerprint)?"現在の内容は未確認です。必要に応じて再読込してください。":"直近の内容確認では前回の照合記録と一致しました。";
  $("issueBackupChanges").hidden=!changed||locked;
- $("issueBackupReminder").hidden=(!closedDay&&!changed)||locked;
- $("issueBackupReminderText").textContent=changed?(countChanged?"前回のバックアップ照合後に取引・帳票履歴の件数が変わりました。新しいバックアップを保存してください。":"前回のバックアップ照合後に保存対象の内容が変わりました。新しいバックアップを保存してください。"):"営業終了後はバックアップを端末外に保存してください。保存したファイルの照合まで行うと、内容を確認できます。";
+ $("issueBackupReminder").hidden=(!closedDay&&!changed&&!uncertain)||locked;
+ $("issueBackupReminderText").textContent=changed?(countChanged?"前回のバックアップ照合後に取引・帳票履歴の件数が変わりました。新しいバックアップを保存してください。":"前回のバックアップ照合後に保存対象の内容が変わりました。新しいバックアップを保存してください。"):uncertain?"バックアップの確認状況を確かめてください。"+status.textContent:"営業終了後はバックアップを端末外に保存してください。保存したファイルの照合まで行うと、内容を確認できます。";
 }
 function rememberBackupCheck(summary){
  currentFingerprint=validFingerprint(summary.fingerprint)?summary.fingerprint:null;
+ backupContentFailed=false;backupRecordFailed=false;
  try{
   const at=new Date().toISOString();
   localStorage.setItem(backupCountsKey,JSON.stringify({at,transactions:summary.transactions,issuanceEvents:summary.issuanceEvents,fingerprint:summary.fingerprint}));
   localStorage.setItem(backupCheckKey,at)
- }catch{}
+ }catch{backupRecordFailed=true}
  renderBackupReminder()
 }
 async function checkBackupContent(){
  const active=db,record=backupCounts(lastBackupCheck());
- if(!active||!validFingerprint(record?.fingerprint)){currentFingerprint=null;renderBackupReminder();return}
+ backupContentFailed=false;currentFingerprint=null;
+ if(!active||!validFingerprint(record?.fingerprint)){renderBackupReminder();return}
  // Only run the complete read on startup, explicit refresh and day closing.
  // A failed read is not treated as an up-to-date backup.
- try{const fingerprint=await active.readIssuanceBackupFingerprint();if(db===active)currentFingerprint=fingerprint}
- catch{if(db===active)currentFingerprint=null}
+ try{
+  const fingerprint=await active.readIssuanceBackupFingerprint();
+  if(!validFingerprint(fingerprint))throw Error("Invalid verified fingerprint");
+  if(db===active)currentFingerprint=fingerprint
+ }catch{if(db===active){currentFingerprint=null;backupContentFailed=true}}
  renderBackupReminder()
 }
 let printPreferences=defaultIssuancePrintPreferences();
@@ -87,6 +95,7 @@ async function start(){
 }
 $("issueInitialize").onclick=task(async()=>{if(db||restorePlan||localStorage.getItem(marker)!==null)throw Error("初期化済み、または復旧が必要です");if(!confirm("架空取引専用の新規台帳を作成しますか？"))return;localStorage.setItem(marker,"initializing");$("issueSetup").hidden=true;db=await openJournal(opts);await configure();await refresh();localStorage.setItem(marker,"initialized");locked=false;notice("試験台帳を作成しました。")});
 async function refresh(){
+ currentFingerprint=null;
  const state=await db.recover(),cash=await db.readCash(),last=cash.book.days.at(-1);
  closedDay=!!last?.close;
  $("issueCashStatus").textContent=last?last.date+" ／ "+(last.close?"締め済み":"営業中")+" ／ 試験現金 "+yen(cash.totals.expected):"試験営業日未開始";
@@ -382,6 +391,6 @@ for(const id of ["issueBackupFile","issueBackupReadPassword","issuePeriodControl
 window.addEventListener("pagehide",()=>{clearPeriodDownloads();locked=true;db?.close();db=null;plan=null;restorePlan=null;migrationPlan=null;storageInfo=null;clearPrint();clearTransfer();sync()});
 window.addEventListener("pageshow",e=>{if(e.persisted)location.reload()});
 window.addEventListener("storage",e=>{if(e.key===marker&&e.newValue!=="initialized"){locked=true;db?.close();db=null;discardRestore();discard();$("issueSetup").hidden=true;notice("別画面で台帳状態が変更されました。再読み込みしてください。");sync()}});
-window.addEventListener("storage",e=>{if(e.key===printPreferenceKey&&!busy){discard();loadPrintPreferences()}if(e.key===backupCheckKey||e.key===backupCountsKey)renderBackupReminder()});
+window.addEventListener("storage",e=>{if(e.key===printPreferenceKey&&!busy){discard();loadPrintPreferences()}if(e.key===backupCheckKey||e.key===backupCountsKey){currentFingerprint=null;renderBackupReminder()}});
 loadPrintPreferences();
 await task(start)();
