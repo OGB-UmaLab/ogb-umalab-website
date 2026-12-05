@@ -446,12 +446,15 @@ function migrateIssuanceStorage(token,confirmation){
   })
  })))
 }
-// Both snapshots originate from independently checked reads. Compare their
-// exact ordered JSON fields and events without allocating two full JSON strings.
-function sameIssuanceLedger(a,b){
- const keys=Object.keys(a);
- if(keys.join(",")!==Object.keys(b).join(",")||keys.some(k=>k!=="events"&&!equal(a[k],b[k]))||a.events.length!==b.events.length)return false;
- for(let i=0;i<a.events.length;i++)if(!equal(a.events[i],b.events[i]))return false;
+// A pending preview retains exact canonical event strings, not the complete
+// nested source ledger objects. No hash collision or metadata-only shortcut.
+// Both reads still validate every source transaction and lifecycle event.
+function issuancePreviewSnapshot(ledger){
+ return {header:JSON.stringify({...ledger,events:[]}),events:ledger.events.map(ev=>JSON.stringify(ev))}
+}
+function sameIssuancePreview(ledger,snapshot){
+ if(JSON.stringify({...ledger,events:[]})!==snapshot.header||ledger.events.length!==snapshot.events.length)return false;
+ for(let i=0;i<ledger.events.length;i++)if(JSON.stringify(ledger.events[i])!==snapshot.events[i])return false;
  return true
 }
 let issuancePreview=null,issuanceRevision=0;
@@ -517,7 +520,10 @@ function issuanceGate(c,s,fn){
 function readIssuanceLedger(){return transact("readonly",(c,s)=>issuanceRead(c,s,null,undefined,(ledger,resolve)=>c.done(readVerifiedIssuanceSnapshot(ledger,resolve,issuanceProfile))))}
 async function previewIssuanceCommand(command,{registrationEvidence}={}){
  issuancePreview=null;const revision=++issuanceRevision,input=structuredClone(command),proof=registrationEvidence===undefined?undefined:structuredClone(registrationEvidence);
- const plan=await transact("readonly",(c,s)=>issuanceGate(c,s,()=>issuanceRead(c,s,input,proof,(ledger,resolve)=>c.done({ledger,preview:previewIssuanceSimulation(ledger,input,resolve,issuanceProfile)}))));
+ const plan=await transact("readonly",(c,s)=>issuanceGate(c,s,()=>issuanceRead(c,s,input,proof,(ledger,resolve)=>{
+  const preview=previewIssuanceSimulation(ledger,input,resolve,issuanceProfile);
+  c.done({snapshot:issuancePreviewSnapshot(ledger),preview})
+ }))));
  if(revision!==issuanceRevision)throw error("Issuance preview superseded");
  const token=crypto.randomUUID();issuancePreview={token,input,proof,...plan};
  return structuredClone({token,...plan.preview})
@@ -527,7 +533,7 @@ function commitIssuanceCommand(token,confirmation){
  const plan=issuancePreview;issuancePreview=null;
  return transact("readwrite",(c,s)=>issuanceGate(c,s,()=>issuanceRead(c,s,plan.input,plan.proof,(ledger,resolve,layout)=>{
   const result=applyIssuanceSimulation(ledger,plan.input,"issuance-simulation-verified",resolve,issuanceProfile);
-  if((!result.duplicate&&!sameIssuanceLedger(ledger,plan.ledger))||!equal(result.event,plan.preview.event))throw error("Issuance history changed after preview; preview again");
+  if((!result.duplicate&&!sameIssuancePreview(ledger,plan.snapshot))||!equal(result.event,plan.preview.event))throw error("Issuance history changed after preview; preview again");
   if(!result.duplicate)issuanceAppendPhysical(c,ledger,result.ledger,layout);
   c.done({event:result.event,duplicate:result.duplicate,nextNumber:result.ledger.nextNumber})
  })))

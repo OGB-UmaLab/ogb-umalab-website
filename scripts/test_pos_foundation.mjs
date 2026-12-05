@@ -615,3 +615,32 @@ import {readIssuanceOverview} from '../pos-dev/issuance-search.mjs';
  assert.equal(readIssuanceStorageSummary(ledger,resolve).usedBytes,summary.usedBytes);
  console.log("PASS issuance byte-limit boundary: valid "+ledger.events.length+" large documents, "+summary.usedBytes+" bytes, refused next canonical document, expanded profile acceptance, immutable source ledger");
 }
+
+{
+ // Expanded-profile byte boundary: only legitimate independently issued
+ // 200-line documents, no arbitrary oversized field or padding.
+ const profile="load100k",at="2026-12-03T01:00:00.000Z",registrationEvidence={environment:"issuance-simulation",status:"registered",registrationNumber:invoiceIssuer.registrationNumber,validFrom:"2026-01-01",validThrough:null,checkedAt:at,reference:"synthetic fixture only"},contexts=new Map(),resolve=id=>contexts.get(id),confirm="issuance-simulation-verified";
+ const encoder=new TextEncoder(),actual=v=>encoder.encode(JSON.stringify(v)).length,limit=issuanceCapacity(profile).bytes,ledger=emptyIssuanceSimulation(registerId);
+ const lines=Array.from({length:200},(_,i)=>({sku:"BIG64-"+i,name:"大容量日本語商品".repeat(20)+i,unitPrice:7,quantity:1,taxCategory:"standard",discount:0}));
+ let eventBytes=0,overflowCommand,overflowEvent;
+ for(let i=1;i<=2000;i++){
+  const sale=makeTaxCashSale({...args,id:crypto.randomUUID(),priceBasis:"tax-inclusive",lines,received:2000}),entry={sequence:i,event:sale},context={entry,issuerHistory:[issuerFirst],registrationEvidence};
+  contexts.set(sale.id,context);
+  const cmd={requestId:crypto.randomUUID(),type:"issue",at,transactionId:sale.id,mode:"standard",recipient:"拡張大容量試験 "+i};
+  const event=applyIssuanceSimulation(emptyIssuanceSimulation(registerId),cmd,confirm,()=>context).event;
+  event.document.number=i;event.document.documentNumber="SIM-"+registerId+"-"+String(i).padStart(8,"0");
+  const projected=actual({...ledger,nextNumber:i+1,events:[]})+eventBytes+actual(event)+ledger.events.length;
+  if(projected>limit){overflowCommand=cmd;overflowEvent=event;break}
+  eventBytes+=actual(event);ledger.events.push(event);ledger.nextNumber=i+1;
+ }
+ assert.ok(overflowCommand&&ledger.events.length>0&&ledger.events.length<2000);
+ const summary=readIssuanceStorageSummary(ledger,resolve,profile);
+ assert.equal(summary.usedBytes,actual(ledger));assert.ok(summary.usedBytes<=limit);
+ assert.equal(summary.remainingBytes,limit-summary.usedBytes);assert.ok(summary.remainingBytes<actual(overflowEvent)+2);
+ assert.throws(()=>previewIssuanceSimulation(ledger,overflowCommand,resolve,profile),/capacity/);
+ assert.throws(()=>applyIssuanceSimulation(ledger,overflowCommand,confirm,resolve,profile),/capacity/);
+ const oversized={...ledger,nextNumber:ledger.nextNumber+1,events:[...ledger.events,overflowEvent]};assert.ok(actual(oversized)>limit);
+ assert.throws(()=>validateIssuanceSimulation(oversized,resolve,profile),/Invalid issuance simulation ledger/);
+ assert.equal(readIssuanceStorageSummary(ledger,resolve,profile).usedBytes,summary.usedBytes);
+ console.log("PASS issuance 64MiB byte-limit boundary: valid "+ledger.events.length+" large documents, "+summary.usedBytes+" bytes, refused next canonical document and oversized read, immutable source ledger");
+}

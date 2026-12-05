@@ -171,6 +171,23 @@ const issuanceResult=await p.evaluate(async()=>{
  await reject(()=>independent.readIssuanceDashboard({recipient:"独立帳票 1000"}));
  await alterSource(store=>store.put(sourceRow));
  if(!(await independent.verifyIssuancePeriods(distinctPacked.controlText,distinctPacked.partTexts)).identical)throw Error("Source batch repair mismatch");
+ // An unrelated valid append from another connection invalidates an earlier
+ // correction preview even though its candidate document is unchanged.
+ const staleCorrection={requestId:crypto.randomUUID(),type:"correct",at,documentId:found.rows[0].documentId,recipient:"別端末更新後の訂正",reason:"試験"};
+ const stalePlan=await independent.previewIssuanceCommand(staleCorrection,eo);
+ const peerIndependent=await openJournal({...independentOpts,allowCreate:false});
+ const otherDoc=distinctLedger.events[0].document.documentId;
+ const otherOut={requestId:crypto.randomUUID(),type:"output",at,documentId:otherDoc,medium:"paper-simulation"};
+ const otherPlan=await peerIndependent.previewIssuanceCommand(otherOut);
+ await peerIndependent.commitIssuanceCommand(otherPlan.token,confirm);
+ await reject(()=>independent.commitIssuanceCommand(stalePlan.token,confirm));
+ const unchanged=await independent.getIssuanceDocumentHistory(found.rows[0].documentId);
+ if(unchanged.selected.number!==1000||unchanged.chain.length!==1)throw Error("Stale unrelated append changed correction history");
+ const freshPlan=await independent.previewIssuanceCommand(staleCorrection,eo);
+ const fresh=await independent.commitIssuanceCommand(freshPlan.token,confirm);
+ if(fresh.event.document.number!==1001)throw Error("Fresh preview after concurrent append failed");
+ peerIndependent.close();
+ console.log("PASS exact preview snapshot rejects unrelated concurrent append and allows fresh confirmation");
  independent.close();console.log("PASS isolated 50k profile IndexedDB: 1000 independent committed sales, 3000 events, exact restore and search, missing and corrupted later-batch source rejection");
  const highest="load100k",highestOpts={...opts,name:"ogb-pos-development-tax-issuance-load100k-browser",experimentalIssuanceCapacity:highest};
  await reject(()=>openJournal({...highestOpts,experimentalIssuanceCapacity:"load50k"}));
