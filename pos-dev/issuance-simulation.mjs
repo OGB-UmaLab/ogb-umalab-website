@@ -8,6 +8,7 @@ export function issuanceCapacity(profile="standard"){
  if(profile==="standard")return {events:MAX_EVENTS,bytes:MAX_BYTES};
  if(profile==="load10k")return {events:10000,bytes:64*1024*1024};
  if(profile==="load50k")return {events:50000,bytes:64*1024*1024};
+ if(profile==="load100k")return {events:100000,bytes:64*1024*1024};
  throw Error("Unsupported issuance capacity profile")
 }
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -198,12 +199,16 @@ export async function joinIssuancePeriods(bundle,registerId,resolve,profile){
  const m=bundle.manifest.payload;
  exact(m,["format","version","registerId","maxEvents","totalEvents","nextNumber","ledgerChecksum","parts"]);
  if(m.format!==PERIOD_FORMAT||m.version!==1||m.registerId!==id(registerId)||!Number.isSafeInteger(m.maxEvents)||m.maxEvents<1||m.maxEvents>MAX_EVENTS||!Number.isSafeInteger(m.totalEvents)||m.totalEvents<0||m.totalEvents>limits.events||!Array.isArray(m.parts)||!Array.isArray(bundle.parts)||m.parts.length!==bundle.parts.length||m.parts.length>m.totalEvents||await periodDigest(m)!==bundle.manifest.checksum)throw Error("Invalid issuance period manifest");
- let events=[],number=1,previous=null,aggregateBytes=0;
+ let events=[],number=1,previous=null,aggregateBytes=0,previousMonth=null,previousCount=0;
  for(let i=0;i<bundle.parts.length;i++){
   const part=bundle.parts[i];exact(part,["payload","checksum"]);const p=part.payload;
   exact(p,["format","version","registerId","index","month","startEvent","nextEvent","firstNumber","nextNumber","previous","events"]);
   if(p.format!==PERIOD_FORMAT||p.version!==1||p.registerId!==registerId||p.index!==i+1||p.startEvent!==events.length+1||p.firstNumber!==number||p.previous!==previous||!Array.isArray(p.events)||p.events.length<1||p.events.length>m.maxEvents||p.nextEvent!==p.startEvent+p.events.length||p.nextEvent-1>m.totalEvents||size(p.events)>limits.bytes||p.events.some(e=>jstDay(e.command.at).slice(0,7)!==p.month)||await periodDigest(p)!==part.checksum)throw Error("Invalid issuance period or boundary");
-  number+=p.events.filter(e=>e.document!==null).length;
+  if(previousMonth===p.month&&previousCount!==m.maxEvents)throw Error("Noncanonical issuance period partition");
+  const canonical={format:PERIOD_FORMAT,version:1,registerId,index:i+1,month:p.month,startEvent:events.length+1,nextEvent:events.length+p.events.length+1,firstNumber:number,nextNumber:number+p.events.filter(e=>e.document!==null).length,previous,events:p.events};
+  if(!same(part,{payload:canonical,checksum:part.checksum}))throw Error("Noncanonical issuance period partition");
+  previousMonth=p.month;previousCount=p.events.length;
+  number=canonical.nextNumber;
   if(p.nextNumber!==number||!same(m.parts[i],{index:p.index,month:p.month,startEvent:p.startEvent,nextEvent:p.nextEvent,firstNumber:p.firstNumber,nextNumber:p.nextNumber,checksum:part.checksum}))throw Error("Issuance period sequence mismatch");
   aggregateBytes+=size(p.events);if(aggregateBytes>limits.bytes+limits.events)throw Error("Issuance period aggregate capacity reached");
   events.push(...p.events);previous=part.checksum;
@@ -211,7 +216,9 @@ export async function joinIssuancePeriods(bundle,registerId,resolve,profile){
  if(events.length!==m.totalEvents||number!==m.nextNumber)throw Error("Incomplete issuance period history");
  const ledger=validateIssuanceSimulation({...emptyIssuanceSimulation(registerId),nextNumber:number,events},resolve,profile);
  if(await periodDigest(ledger)!==m.ledgerChecksum)throw Error("Issuance period ledger checksum mismatch");
- const expected=await splitIssuancePeriods(ledger,resolve,{maxEvents:m.maxEvents,profile});
- if(!same(expected,bundle))throw Error("Noncanonical issuance period partition");
+ // The canonical boundaries, payload key order, per-part digest and complete
+ // semantic replay have already been checked. Do not rebuild a second bundle.
+ const canonicalManifest={format:PERIOD_FORMAT,version:1,registerId,maxEvents:m.maxEvents,totalEvents:ledger.events.length,nextNumber:ledger.nextNumber,ledgerChecksum:m.ledgerChecksum,parts:m.parts};
+ if(!same(bundle.manifest,{payload:canonicalManifest,checksum:bundle.manifest.checksum})||Object.keys(bundle).join(",")!=="manifest,parts")throw Error("Noncanonical issuance period partition");
  return ledger
 }

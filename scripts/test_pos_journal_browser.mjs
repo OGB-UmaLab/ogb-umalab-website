@@ -134,6 +134,13 @@ const issuanceResult=await p.evaluate(async()=>{
  const ss=await independent.readIssuanceStorage(),found=await independent.searchIssuanceDocuments({recipient:"独立帳票 1000"});
  if(ss.eventLimit!==50000||ss.documents!==1000||ss.usedEvents!==3000||found.matches!==1||found.rows[0].number!==1000)throw Error("Independent source lookup mismatch");
  independent.close();console.log("PASS isolated 50k profile IndexedDB: 1000 independent committed sales, 3000 events, exact restore and search");
+ const highest="load100k",highestOpts={...opts,name:"ogb-pos-development-tax-issuance-load100k-browser",experimentalIssuanceCapacity:highest};
+ await reject(()=>openJournal({...highestOpts,experimentalIssuanceCapacity:"load50k"}));
+ await reject(()=>openJournal({...independentOpts,experimentalIssuanceCapacity:highest}));
+ const high=await openJournal(highestOpts),hp=await high.previewIssuancePeriodsRestore(distinctPacked.controlText,distinctPacked.partTexts);
+ await high.restoreIssuanceSimulationBackup(hp.token,"issuance-simulation-restore-verified");
+ const hs=await high.readIssuanceStorage();if(hs.eventLimit!==100000||hs.usedEvents!==3000||hs.storageMode!=="partitioned-ledger")throw Error("100k profile isolation or restore mismatch");
+ high.close();console.log("PASS isolated 100k profile IndexedDB: profile gate, 3000-event restore and physical layout");
  db.close();return retView.ledger.events.length
 });assert.equal(issuanceResult,5);console.log("PASS "+name+" isolated issuance journal committed-sale gate, atomic numbering, competing preview refusal, request retry, pending cash rejection, restart recovery, search/history, encrypted atomic backup/restore, stale target refusal and restored number continuation");
 
