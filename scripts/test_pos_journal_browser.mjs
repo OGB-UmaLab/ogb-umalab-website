@@ -263,6 +263,68 @@ const issuanceResult=await p.evaluate(async()=>{
 
 
 
+// Phase 106: a separate browser context for a near-64MiB document ledger.
+// Use one committed source and a genuine correction chain so the source
+// snapshot stays comfortably below its separate 96MiB backup budget.
+const capacityContext=await b.newContext(),capacityPage=await capacityContext.newPage();
+try{
+ await capacityPage.goto(origin);
+ const byteResult=await capacityPage.evaluate(async()=>{
+  const {openJournal}=await import("/pos-dev/journal.mjs");
+  const {makeTaxCashSale}=await import("/pos-dev/core.mjs");
+  const {emptyIssuanceSimulation,applyIssuanceSimulation,issuanceCapacity,readIssuanceStorageSummary}=await import("/pos-dev/issuance-simulation.mjs");
+  const {encodeIssuancePeriodBackup}=await import("/pos-dev/issuance-backup.mjs");
+  const {emptyCatalog,promoteTaxCatalog,appendCatalogIssuer}=await import("/pos-dev/catalog.mjs");
+  const {emptyCashBook}=await import("/pos-dev/cashbook.mjs");
+  const registerId="eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",profile="load100k",at="2026-12-03T01:00:00.000Z",businessDate="2026-12-02",confirm="issuance-simulation-commit-verified";
+  const opts={registerId,name:"ogb-pos-development-tax-issuance-load100k-byte-boundary",experimentalTax:true,experimentalPartialReturn:true,experimentalIssuance:true,experimentalIssuanceCapacity:profile};
+  const issuer={name:"容量試験商店",registrationNumber:"T1234567890123",simplifiedEligible:true},issuerFirst={effectiveFrom:"2026-12-01",issuer};
+  const catalog=appendCatalogIssuer(promoteTaxCatalog(emptyCatalog(registerId),"tax-inclusive","tax-catalog-migration-verified"),issuerFirst,"issuer-profile-verified");
+  const evidence={environment:"issuance-simulation",status:"registered",registrationNumber:issuer.registrationNumber,validFrom:"2026-12-01",validThrough:null,checkedAt:at,reference:"synthetic fixture only"};
+  const sale=makeTaxCashSale({id:crypto.randomUUID(),registerId,businessDate,createdAt:businessDate+"T01:00:00.000Z",priceBasis:"tax-inclusive",lines:Array.from({length:200},(_,i)=>({sku:"BIG-"+i,name:"大容量日本語商品".repeat(20)+i,unitPrice:7,quantity:1,taxCategory:"standard",discount:0})),received:2000});
+  const entry={sequence:1,event:sale},resolve=()=>({entry,issuerHistory:[issuerFirst],registrationEvidence:evidence}),limit=issuanceCapacity(profile).bytes,encoder=new TextEncoder(),actual=v=>encoder.encode(JSON.stringify(v)).length;
+  let ledger=emptyIssuanceSimulation(registerId),previous=null,eventBytes=0,overflow=null;
+  const start=performance.now();
+  for(let i=1;i<=2000;i++){
+   const recipient="容量境界 "+i,issue={requestId:crypto.randomUUID(),type:"issue",at,transactionId:sale.id,mode:"standard",recipient};
+   const event=applyIssuanceSimulation(emptyIssuanceSimulation(registerId),issue,"issuance-simulation-verified",resolve).event;
+   event.document.number=i;event.document.documentNumber="SIM-"+registerId+"-"+String(i).padStart(8,"0");
+   if(previous!==null){event.command={requestId:issue.requestId,type:"correct",at,documentId:previous,recipient,reason:"容量境界訂正"};event.document.revisionOf=previous}
+   const n=actual(event),projected=actual({...ledger,nextNumber:i+1,events:[]})+eventBytes+n+ledger.events.length;
+   if(projected>limit){overflow=event.command;break}
+   eventBytes+=n;ledger.events.push(event);ledger.nextNumber=i+1;previous=event.document.documentId
+  }
+  if(!overflow||!previous||ledger.events.length<500)throw Error("64MiB fixture not reached");
+  const summary=readIssuanceStorageSummary(ledger,resolve,profile);
+  if(summary.usedBytes!==actual(ledger)||summary.remainingBytes<1024||summary.remainingBytes>200000)throw Error("64MiB fixture capacity mismatch");
+  const full={version:2,journal:{version:1,registerId,nextSequence:2,pending:null,entries:[entry],abandoned:[]},catalog,cashbook:emptyCashBook(registerId)};
+  let packed=await encodeIssuancePeriodBackup(full,ledger,registerId,{profile,maxEvents:50});
+  const documents=ledger.events.length,expectedBytes=summary.usedBytes,fileCount=packed.partTexts.length;
+  ledger=null;
+  let db=await openJournal(opts);
+  const restoreStart=performance.now(),plan=await db.previewIssuancePeriodsRestore(packed.controlText,packed.partTexts);
+  if(plan.issuanceEvents!==documents||plan.documents!==documents)throw Error("64MiB restore plan mismatch");
+  await db.restoreIssuanceSimulationBackup(plan.token,"issuance-simulation-restore-verified");
+  const restoreMs=Math.round(performance.now()-restoreStart);
+  db.close();db=await openJournal({...opts,allowCreate:false});
+  if(!(await db.verifyIssuancePeriods(packed.controlText,packed.partTexts)).identical)throw Error("64MiB restored backup mismatch");
+  packed=null;
+  const storage=await db.readIssuanceStorage(),found=await db.searchIssuanceDocuments({status:"current",pageSize:1});
+  if(storage.usedBytes!==expectedBytes||storage.documents!==documents||found.matches!==1||found.rows[0].documentId!==previous)throw Error("64MiB read mismatch");
+  let refused=false;try{await db.previewIssuanceCommand(overflow,{registrationEvidence:evidence})}catch(e){if(!/capacity/.test(String(e)))throw e;refused=true}
+  if(!refused)throw Error("64MiB overflow accepted");
+  const output={requestId:crypto.randomUUID(),type:"output",at,documentId:previous,medium:"paper-simulation"};
+  const op=await db.previewIssuanceCommand(output);await db.commitIssuanceCommand(op.token,confirm);
+  if((await db.readIssuanceStorage()).reservedEvents!==1)throw Error("64MiB output reserve missing");
+  const delivered={requestId:crypto.randomUUID(),type:"delivered",at,documentId:previous,outputRequestId:output.requestId,confirmation:"simulated-delivery-confirmed"};
+  const dp=await db.previewIssuanceCommand(delivered);await db.commitIssuanceCommand(dp.token,confirm);
+  const after=await db.readIssuanceStorage();
+  if(after.usedEvents!==documents+2||after.nextNumber!==documents+1||after.unresolvedOutputs!==0||after.usedBytes>limit)throw Error("64MiB completion mismatch");
+  db.close();return {documents,bytes:expectedBytes,files:fileCount,restoreMs,elapsedMs:Math.round(performance.now()-start),finalBytes:after.usedBytes}
+ });
+ console.log("PASS "+name+" 64MiB browser backup and boundary: "+JSON.stringify(byteResult));
+}finally{await capacityContext.close()}
+
 const printPage=await context.newPage({});await printPage.goto(origin+"/issuance-print-test");await printPage.waitForFunction(()=>Array.from(document.styleSheets).some(sheet=>sheet.href?.endsWith("/pos-dev/issuance-print.css")));await printPage.emulateMedia({media:"print"});
 const printResult=await printPage.evaluate(async()=>{
  const {renderIssuancePrint}=await import("/pos-dev/issuance-print.mjs"),{makeTaxCashSale}=await import("/pos-dev/core.mjs"),{emptyIssuanceSimulation,applyIssuanceSimulation}=await import("/pos-dev/issuance-simulation.mjs");

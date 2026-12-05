@@ -34,7 +34,6 @@ jobs:
       - run: node --check scripts/test_pos_annual.mjs
       - run: node --check scripts/test_pos_isolation.mjs
       - run: node --check pos-dev/core.mjs
-      - run: node scripts/test_pos_foundation.mjs
       - run: node --check pos-dev/journal.mjs
       - run: node --check pos-dev/issuance-simulation.mjs
       - run: node --check pos-dev/return-issuance-simulation.mjs
@@ -48,11 +47,12 @@ jobs:
       - run: node --check pos-dev/full-backup.mjs
       - run: node --check pos-dev/practice.mjs
       - run: node --check pos-dev/practice-sw.js
-      - run: node scripts/test_pos_manifest.mjs
       - run: node --check pos-dev/cashbook.mjs
       - run: node --check pos-dev/transfer.mjs
       - run: node --check tools/assets/pos-practice-receiver.mjs
       - run: node --check tools/assets/pos-practice-inventory.mjs
+      - run: node scripts/test_pos_manifest.mjs
+      - run: node scripts/test_pos_foundation.mjs
       - run: npm install --no-save --no-package-lock playwright
       - run: npx playwright install --with-deps chromium webkit
       - run: node scripts/test_pos_journal_browser.mjs

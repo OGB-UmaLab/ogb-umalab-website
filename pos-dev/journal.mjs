@@ -523,7 +523,7 @@ async function previewIssuanceCommand(command,{registrationEvidence}={}){
  const plan=await transact("readonly",(c,s)=>issuanceGate(c,s,()=>issuanceRead(c,s,input,proof,(ledger,resolve)=>{
   const preview=previewIssuanceSimulation(ledger,input,resolve,issuanceProfile);
   c.done({snapshot:issuancePreviewSnapshot(ledger),preview})
- }))));
+ })));
  if(revision!==issuanceRevision)throw error("Issuance preview superseded");
  const token=crypto.randomUUID();issuancePreview={token,input,proof,...plan};
  return structuredClone({token,...plan.preview})
