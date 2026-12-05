@@ -563,3 +563,26 @@ import {readIssuanceOverview} from '../pos-dev/issuance-search.mjs';
  combined.detail.chain[0].document.recipient="mutated";assert.equal(JSON.stringify(ledger),original);
  console.log("PASS issuance dashboard: one verified replay, exact search/storage/detail, invalid input and tamper refusal, detached output");
 }
+
+{
+ // Exact UTF-8 accounting across first append, multibyte characters,
+ // JSON escaping, number digit boundaries, correction and output resolution.
+ const at="2026-12-03T01:00:00.000Z",registrationEvidence={environment:"issuance-simulation",status:"registered",registrationNumber:invoiceIssuer.registrationNumber,validFrom:"2026-01-01",validThrough:null,checkedAt:at,reference:"synthetic fixture only"},contexts=new Map(),confirm="issuance-simulation-verified",resolve=id=>contexts.get(id);
+ const encoder=new TextEncoder(),actual=v=>encoder.encode(JSON.stringify(v)).length;
+ let ledger=emptyIssuanceSimulation(registerId),last;
+ const check=()=>{const a=readIssuanceStorageSummary(ledger,resolve);assert.equal(a.usedBytes,actual(ledger));assert.equal(a.remainingBytes,a.byteLimit-actual(ledger));assert.equal(a.availableBytes,Math.max(0,a.remainingBytes-a.reservedBytes));assert.equal(readIssuanceOverview(ledger,resolve).storage.usedBytes,a.usedBytes)};
+ const append=command=>{const original=JSON.stringify(ledger),p=previewIssuanceSimulation(ledger,command,resolve),r=applyIssuanceSimulation(ledger,command,confirm,resolve);assert.deepEqual(p.event,r.event);assert.equal(JSON.stringify(ledger),original);ledger=r.ledger;check()};
+ check();
+ for(let i=1;i<=101;i++){
+  const sale=makeTaxCashSale({...args,id:crypto.randomUUID(),priceBasis:"tax-inclusive",lines:[taxLine("T1",7,1,"standard"),taxLine("T2",7,1,"standard")],received:1000});
+  contexts.set(sale.id,{entry:{sequence:i,event:sale},issuerHistory:[issuerFirst],registrationEvidence});
+  const issue={requestId:crypto.randomUUID(),type:"issue",at,transactionId:sale.id,mode:"standard",recipient:'日本語😀"\\宛名 '+i};
+  append(issue);last=issue.requestId;
+ }
+ const correction={requestId:crypto.randomUUID(),type:"correct",at,documentId:last,recipient:"修正・𠮷田",reason:"宛名訂正"};append(correction);
+ const out={requestId:crypto.randomUUID(),type:"output",at,documentId:correction.requestId,medium:"paper-simulation"};append(out);
+ const before=readIssuanceStorageSummary(ledger,resolve);assert.equal(before.reservedBytes,512);
+ const delivery={requestId:crypto.randomUUID(),type:"delivered",at,documentId:correction.requestId,outputRequestId:out.requestId,confirmation:"simulated-delivery-confirmed"};append(delivery);
+ const retry=applyIssuanceSimulation(ledger,delivery,confirm,resolve);assert.equal(retry.duplicate,true);assert.deepEqual(retry.ledger,ledger);check();
+ console.log("PASS issuance exact byte accounting: UTF-8, JSON escaping, number digit boundaries, reserve, duplicate and overview");
+}

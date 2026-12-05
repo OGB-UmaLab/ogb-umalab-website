@@ -446,6 +446,14 @@ function migrateIssuanceStorage(token,confirmation){
   })
  })))
 }
+// Both snapshots originate from independently checked reads. Compare their
+// exact ordered JSON fields and events without allocating two full JSON strings.
+function sameIssuanceLedger(a,b){
+ const keys=Object.keys(a);
+ if(keys.join(",")!==Object.keys(b).join(",")||keys.some(k=>k!=="events"&&!equal(a[k],b[k]))||a.events.length!==b.events.length)return false;
+ for(let i=0;i<a.events.length;i++)if(!equal(a.events[i],b.events[i]))return false;
+ return true
+}
 let issuancePreview=null,issuanceRevision=0;
 function issuanceRead(c,s,command,evidence,fn){
  if(!experimentalIssuance)throw error("Issuance simulation journal only");
@@ -519,7 +527,7 @@ function commitIssuanceCommand(token,confirmation){
  const plan=issuancePreview;issuancePreview=null;
  return transact("readwrite",(c,s)=>issuanceGate(c,s,()=>issuanceRead(c,s,plan.input,plan.proof,(ledger,resolve,layout)=>{
   const result=applyIssuanceSimulation(ledger,plan.input,"issuance-simulation-verified",resolve,issuanceProfile);
-  if((!equal(ledger,plan.ledger)&&!result.duplicate)||!equal(result.event,plan.preview.event))throw error("Issuance history changed after preview; preview again");
+  if((!result.duplicate&&!sameIssuanceLedger(ledger,plan.ledger))||!equal(result.event,plan.preview.event))throw error("Issuance history changed after preview; preview again");
   if(!result.duplicate)issuanceAppendPhysical(c,ledger,result.ledger,layout);
   c.done({event:result.event,duplicate:result.duplicate,nextNumber:result.ledger.nextNumber})
  })))
