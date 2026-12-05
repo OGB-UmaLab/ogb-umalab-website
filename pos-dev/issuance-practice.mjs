@@ -288,11 +288,26 @@ function clearPeriodDownloads(){for(const url of periodUrls)URL.revokeObjectURL(
 function backupNotice(v){$("issueBackupStatus").textContent=v;$("issueBackupQuickStatus").textContent=v}
 $("issueBackupJump").onclick=()=>{$("issueBackupPanel").scrollIntoView({block:"start"});$("issueBackupSave").focus()};
 function discardRestore(){restorePlan=null;migrationPlan=null;$("issueMigrationStatus").textContent="";sync()}
-function backupTask(fn){return task(async()=>{try{await fn()}catch(e){discardRestore();backupNotice("処理を中止しました："+e.message)}finally{$("issueBackupPassword").value="";$("issueBackupRepeat").value="";$("issueBackupReadPassword").value=""}})}
+function backupErrorMessage(error){
+ const message=String(error?.message??"");
+ if(/[ぁ-んァ-ヶ一-龯]/u.test(message))return message;
+ if(message==="Password required")return "暗号化されたバックアップです。保存時のパスワードを入力してください。";
+ if(message==="Incorrect password or damaged encrypted backup")return "パスワードが違うか、保存ファイルが破損しています。パスワードとファイルを確認してください。";
+ if(message==="Backup is not password protected")return "このファイルは暗号化されていません。読み込みパスワードを空欄にしてください。";
+ if(message.startsWith("Password must contain")||message==="Password too long")return "パスワードは12～128文字で設定してください。制御文字は使用できません。";
+ if(/pristine|overwrite refused/i.test(message))return "既存データがある台帳には復元できません。既存データは変更していません。";
+ if(/differs from current register/i.test(message))return "現在の台帳と保存ファイルの内容が一致しません。新しいバックアップを保存してください。";
+ if(/foreign|register mismatch/i.test(message))return "この台帳用のバックアップか、必要なファイルがそろっているかを確認してください。";
+ if(/limit|capacity|too large|size/i.test(message))return "保存ファイルの容量・件数が対応範囲内か確認してください。";
+ if(/checksum|length mismatch|signature|format|encoding|JSON|encrypted backup|unexpected|invalid issuance package/i.test(message))return "ファイルの形式または内容を確認できません。保存した元のバックアップを選び直してください。";
+ return "バックアップを確認できませんでした。保存ファイルと台帳の状態を確認し、再度操作してください。"
+}
+function backupTask(fn){return task(async()=>{try{await fn()}catch(e){discardRestore();backupNotice("処理を中止しました："+backupErrorMessage(e))}finally{$("issueBackupPassword").value="";$("issueBackupRepeat").value="";$("issueBackupReadPassword").value=""}})}
 const passwordOf=id=>$(id).value||undefined;
 const maxBackupFile=ISSUANCE_BACKUP_FILE_BYTES;
 async function readBackupFile(f){
- if(!f||!f.size||f.size>maxBackupFile)throw Error("保存ファイルの種類・容量を確認してください");
+ if(!f)throw Error("保存したバックアップファイルを選択してください");
+ if(!f.size||f.size>maxBackupFile)throw Error("保存ファイルの種類・容量を確認してください");
  return new TextDecoder("utf-8",{fatal:true}).decode(await f.arrayBuffer())
 }
 async function readBackup(){
@@ -355,7 +370,7 @@ $("issuePeriodSave").onclick=backupTask(async()=>{
  for(const {filename,label,blob} of blobs){const url=URL.createObjectURL(blob);periodUrls.push(url);const a=el("a",label+"（"+nf.format(blob.size)+"バイト）");a.href=url;a.download=filename;const row=el("p");row.append(a);$("issuePeriodDownloads").append(row)}
  backupNotice("管理ファイル1件・分割ファイル"+bundle.partTexts.length+"件、合計"+nf.format(info.totalBytes)+"バイトを作成しました。すべて保存してから完全一致を確認してください。")
 });
-function migrationTask(fn){return backupTask(async()=>{try{await fn()}catch(e){discardRestore();$("issueMigrationStatus").textContent="処理を中止しました："+e.message}})}
+function migrationTask(fn){return backupTask(async()=>{try{await fn()}catch(e){discardRestore();$("issueMigrationStatus").textContent="処理を中止しました："+backupErrorMessage(e)}})}
 $("issueMigrationCheck").onclick=migrationTask(async()=>{
  discard();discardRestore();
  if(!db||locked)throw Error("台帳が利用できません");
@@ -403,8 +418,25 @@ $("issueRestoreApply").onclick=backupTask(async()=>{
  for(const id of ["issueQuery","issueTxFrom","issueTxTo","issueFrom","issueTo","issueMin","issueMax","issueFilterMode","issueFilterStatus","issueFilterDelivery"])$(id).value="";
  await refresh();localStorage.setItem(marker,"initialized");locked=false;rememberBackupCheck(verified);backupNotice("復元完了：全取引・発行履歴の完全一致を確認しました。未確定の試験現金処理があれば確認してください。");notice("試験台帳の復元が完了しました。")
 });
-$("issueBackupMode").addEventListener("change",()=>{const period=$("issueBackupMode").value==="period";$("issueSingleFileLabel").hidden=period;$("issuePeriodControlLabel").hidden=!period;$("issuePeriodPartsLabel").hidden=!period;discardRestore();backupNotice("")});
-for(const id of ["issueBackupFile","issueBackupReadPassword","issuePeriodControlFile","issuePeriodPartFiles"])$(id).addEventListener("input",()=>{discardRestore();backupNotice("")});
+function renderBackupSelection(){
+ const status=$("issueBackupSelection"),period=$("issueBackupMode").value==="period";
+ if(!period){
+  const f=$("issueBackupFile").files[0];
+  status.textContent=f?"選択中："+f.name+"（"+nf.format(f.size)+"バイト）。内容はまだ確認していません。":"保存したバックアップを1つ選択してください。";
+  return
+ }
+ const control=$("issuePeriodControlFile").files[0],parts=Array.from($("issuePeriodPartFiles").files);
+ status.textContent="管理ファイル："+(control?control.name:"未選択")+" ／ 分割ファイル："+parts.length+"件 ／ 合計 "+nf.format((control?.size??0)+parts.reduce((n,f)=>n+f.size,0))+"バイト。内容はまだ確認していません。"
+}
+$("issueBackupMode").addEventListener("change",()=>{
+ const period=$("issueBackupMode").value==="period";
+ $("issueSingleFileLabel").hidden=period;$("issuePeriodControlLabel").hidden=!period;$("issuePeriodPartsLabel").hidden=!period;
+ for(const id of ["issueBackupFile","issuePeriodControlFile","issuePeriodPartFiles","issueBackupReadPassword"])$(id).value="";
+ discardRestore();backupNotice("");renderBackupSelection()
+});
+for(const id of ["issueBackupFile","issuePeriodControlFile","issuePeriodPartFiles"])$(id).addEventListener("input",()=>{discardRestore();backupNotice("");renderBackupSelection()});
+$("issueBackupReadPassword").addEventListener("input",()=>{discardRestore();backupNotice("")});
+renderBackupSelection();
 // Do not reuse an open journal or stale confirmation after page navigation.
 window.addEventListener("pagehide",()=>{clearBackupDownload();clearPeriodDownloads();locked=true;db?.close();db=null;plan=null;restorePlan=null;migrationPlan=null;storageInfo=null;clearPrint();clearTransfer();sync()});
 window.addEventListener("pageshow",e=>{if(e.persisted)location.reload()});
