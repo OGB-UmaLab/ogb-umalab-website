@@ -154,8 +154,8 @@ export function readVerifiedIssuanceSnapshot(ledger,resolve,profile){
  return {ledger:{...emptyIssuanceSimulation(s.registerId),nextNumber:s.nextNumber,events:s.events},view:viewFromReplay(s)}
 }
 
-export function readIssuanceStorageSummary(ledger,resolve,profile){
- const state=replay(ledger,resolve,profile),usedBytes=size(ledger),usedEvents=state.events.length,months=new Map(),transactionMonths=new Map();
+function storageFromReplay(state,ledger){
+ const usedBytes=size(ledger),usedEvents=state.events.length,months=new Map(),transactionMonths=new Map();
  const month=(map,key)=>{if(!map.has(key))map.set(key,{month:key,documents:0,events:0,unresolvedOutputs:0});return map.get(key)};
  for(const event of state.events){
   const row=month(months,jstDay(event.command.at).slice(0,7));row.events++;
@@ -170,6 +170,13 @@ export function readIssuanceStorageSummary(ledger,resolve,profile){
  return {environment:ENV,notice:NOTICE,usedEvents,remainingEvents,eventLimit:state.limits.events,usedBytes,remainingBytes,byteLimit:state.limits.bytes,reservedEvents,reservedBytes,availableEvents,availableBytes,reserveShortfall,documents:state.documents.size,unresolvedOutputs,nextNumber:state.nextNumber,level:remainingEvents===0||remainingBytes===0?"full":ratio>=0.9?"critical":ratio>=0.8?"warning":"normal",eventMonths:[...months.values()].sort((a,b)=>a.month.localeCompare(b.month)),transactionMonths:[...transactionMonths.values()].sort((a,b)=>a.month.localeCompare(b.month)),storageMode:"single-ledger",automaticDeletion:false}
 }
 
+
+export function readIssuanceStorageSummary(ledger,resolve,profile){return storageFromReplay(replay(ledger,resolve,profile),ledger)}
+// Ephemeral projection of one verified snapshot. No persistent trust or cache.
+export function readIssuanceOverviewSnapshot(ledger,resolve,profile){
+ const state=replay(ledger,resolve,profile);
+ return {ledger:{...emptyIssuanceSimulation(state.registerId),nextNumber:state.nextNumber,events:state.events},view:viewFromReplay(state),storage:storageFromReplay(state,ledger)}
+}
 
 // Phase 89: read-only, lossless period partition. No storage relocation.
 const PERIOD_FORMAT="ogb-pos-issuance-period-simulation";

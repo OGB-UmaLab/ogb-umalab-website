@@ -51,8 +51,9 @@ async function refresh(){
  const state=await db.recover(),cash=await db.readCash(),last=cash.book.days.at(-1);
  $("issueCashStatus").textContent=last?last.date+" ／ "+(last.close?"締め済み":"営業中")+" ／ 試験現金 "+yen(cash.totals.expected):"試験営業日未開始";
  $("issuePending").hidden=!state.pending;$("issuePendingInfo").textContent=state.pending?"未確定の試験取引："+state.pending.id:"";
- await transactions();await search(page);await showStorageSummary();
- if(selectedDoc){try{await detail(selectedDoc.selected.documentId)}catch{selectedDoc=null;$("issueDetail").hidden=true}}
+ await transactions();const active=db,overview=await active.readIssuanceDashboard(filters(),selectedDoc?.selected.documentId??null);if(db!==active)return;
+ renderSearch(overview.search);renderStorageSummary(overview.storage);
+ if(selectedDoc){if(overview.detail)renderDetail(overview.detail);else{selectedDoc=null;clearPrint();$("issueDetail").hidden=true}}
 }
 async function transactions(){
  const rows=await db.listEntries({after:txAfter,limit:21});txNext=rows.length>20;
@@ -91,11 +92,13 @@ async function preview(command,options={}){
 }
 $("issuePreview").onclick=task(async()=>{if(!selectedTx)throw Error("確定済み取引を選択してください");const mode=$("issueMode").value,command=req("issue",{transactionId:selectedTx.event.id,mode,recipient:$("issueRecipient").value,...(mode==="return"?{roundingConfirmation:$("issueRounding").checked?"simulated-return-rounding-reviewed":null}:{})});await preview(command,await evidence(command,selectedTx,mode))});
 function filters(){const f={page,pageSize:20};for(const [id,k] of [["issueQuery","query"],["issueTxFrom","transactionFrom"],["issueTxTo","transactionTo"],["issueFrom","issueFrom"],["issueTo","issueTo"],["issueFilterMode","mode"],["issueFilterStatus","status"],["issueFilterDelivery","delivery"]])if($(id).value)f[k]=$(id).value;for(const [id,k] of [["issueMin","minAmount"],["issueMax","maxAmount"]])if($(id).value){if(!/^\d+$/.test($(id).value))throw Error("金額は整数で指定してください");f[k]=Number($(id).value)}return f}
-async function search(nextPage=1){page=nextPage;const result=await db.searchIssuanceDocuments(filters());page=result.page;pages=result.pages;const rows=$("issueRows");rows.replaceChildren();$("issueSearchInfo").textContent=result.matches+"件 ／ "+page+" / "+pages+"ページ";
+async function search(nextPage=1){page=nextPage;const result=await db.searchIssuanceDocuments(filters());renderSearch(result)}
+function renderSearch(result){page=result.page;pages=result.pages;const rows=$("issueRows");rows.replaceChildren();$("issueSearchInfo").textContent=result.matches+"件 ／ "+page+" / "+pages+"ページ";
  for(const row of result.rows){const line=el("div");line.className="history-row";line.append(el("span",row.documentNumber+" ／ "+names[row.mode]+" ／ "+(row.recipient||"無記名")+" ／ "+yen(row.amount)+" ／ "+names[row.status]+" ／ "+names[row.delivery]),button("履歴を表示",async()=>{discard();await detail(row.documentId)}));rows.append(line)}
 }
 $("issueSearch").onclick=task(async()=>{discard();await search(1)});$("issuePrev").onclick=task(async()=>{discard();await search(page-1)});$("issueNext").onclick=task(async()=>{discard();await search(page+1)});
-async function detail(id){clearPrint();selectedDoc=await db.getIssuanceDocumentHistory(id);const box=$("issueHistory");box.replaceChildren(el("p","選択："+selectedDoc.selected.documentNumber));for(const row of selectedDoc.chain){const section=el("section");section.append(el("strong",names[row.status]));renderDocument(section,row.document);for(const o of row.outputs)section.append(el("p","出力要求："+o.requestId+" ／ "+names[o.resolution??"pending"]));box.append(section)}for(const e of selectedDoc.events)box.append(el("p",e.command.at+" ／ "+names[e.command.type]+(e.command.reason?" ／ "+e.command.reason:"")));$("issueDetail").hidden=false;sync()}
+async function detail(id){clearPrint();renderDetail(await db.getIssuanceDocumentHistory(id))}
+function renderDetail(value){clearPrint();selectedDoc=value;const box=$("issueHistory");box.replaceChildren(el("p","選択："+selectedDoc.selected.documentNumber));for(const row of selectedDoc.chain){const section=el("section");section.append(el("strong",names[row.status]));renderDocument(section,row.document);for(const o of row.outputs)section.append(el("p","出力要求："+o.requestId+" ／ "+names[o.resolution??"pending"]));box.append(section)}for(const e of selectedDoc.events)box.append(el("p",e.command.at+" ／ "+names[e.command.type]+(e.command.reason?" ／ "+e.command.reason:"")));$("issueDetail").hidden=false;sync()}
 $("issueActionPreview").onclick=task(async()=>{if(!selectedDoc||selectedDoc.selected.status!=="current")throw Error("現行帳票を選択してください");const type=$("issueAction").value,documentId=selectedDoc.selected.documentId;let command,options={};if(type==="correct"){command=req(type,{documentId,recipient:$("issueCorrectRecipient").value,reason:$("issueReason").value});options=await evidence(command,await db.getEntry(selectedDoc.selected.transactionId),selectedDoc.selected.mode)}else if(type==="cancel")command=req(type,{documentId,reason:$("issueReason").value});else if(type==="output")command=req(type,{documentId,medium:"paper-simulation"});else{const row=selectedDoc.chain.find(r=>r.document.documentId===documentId),pending=row.outputs.find(o=>o.resolution===null);if(!pending)throw Error("未確認の出力要求がありません");command=req(type,{documentId,outputRequestId:pending.requestId,confirmation:type==="delivered"?"simulated-delivery-confirmed":"simulated-delivery-unknown"})}await preview(command,options)});
 async function commitReview(showPrint){
  if(!db||locked||!plan||showPrint&&!plan.event.document)return;
@@ -178,7 +181,9 @@ $("issuePrintExecute").onclick=task(async()=>{
  notice("練習印刷の操作を終了しました。交付結果は未確認です。");
 });
 async function showStorageSummary(){
- if(!db)return;const active=db,s=await active.readIssuanceStorage();if(db!==active)return;
+ if(!db)return;const active=db,s=await active.readIssuanceStorage();if(db!==active)return;renderStorageSummary(s)
+}
+function renderStorageSummary(s){
  storageInfo=s;
  const a=s.areas,partitioned=s.storageMode==="partitioned-ledger",fmt=n=>nf.format(n);
  $("issueStorageLayout").textContent=partitioned?"期間別分割保管（"+s.partitions.length+"区画）":"単一台帳";

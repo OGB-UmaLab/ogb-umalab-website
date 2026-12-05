@@ -72,6 +72,11 @@ const issuanceResult=await p.evaluate(async()=>{
  const newOutput={...pendingOut,requestId:crypto.randomUUID(),at:resolveOutput.at},nop=await db.previewIssuanceCommand(newOutput);await db.commitIssuanceCommand(nop.token,confirm);
  const physicalNext=await inspect();if(physicalNext.keys.length!==physical.keys.length+1||JSON.stringify(physicalNext.head.parts[0])!==JSON.stringify(physical.head.parts[0]))throw Error("Old physical period changed");
  if((await db.getIssuanceDocumentHistory(retCommand.requestId)).selected.number!==3)throw Error("Archived search failed");
+ const dashboard=await db.readIssuanceDashboard({mode:"return"},retCommand.requestId);
+ if(JSON.stringify(dashboard.search)!==JSON.stringify(await db.searchIssuanceDocuments({mode:"return"}))||JSON.stringify(dashboard.storage)!==JSON.stringify(await db.readIssuanceStorage())||JSON.stringify(dashboard.detail)!==JSON.stringify(await db.getIssuanceDocumentHistory(retCommand.requestId)))throw Error("Combined dashboard mismatch");
+ if((await db.readIssuanceDashboard({},crypto.randomUUID())).detail!==null)throw Error("Missing dashboard document");
+ await reject(()=>db.readIssuanceDashboard({page:0}));
+ console.log("PASS issuance dashboard one snapshot: exact search, storage, selected history after physical migration");
  const areas=(await db.readIssuanceStorage()).areas;
  if(areas.sealedEvents!==beforeMigration.ledger.events.length||areas.currentEvents!==2||areas.sealedPartitions!==1||areas.serializedBytes!==areas.sealedBytes+areas.currentBytes+areas.headerBytes)throw Error("Partition area capacity mismatch");
  const pendingInput={...sale,id:crypto.randomUUID(),createdAt:"2027-01-01T02:00:00.000Z"};

@@ -1,6 +1,6 @@
 // Read-only search and history for the isolated issuance simulation.
 // Search the replay-validated documents, never a caller-supplied unchecked index.
-import {readIssuanceSimulation,readVerifiedIssuanceSnapshot} from "./issuance-simulation.mjs";
+import {readIssuanceSimulation,readVerifiedIssuanceSnapshot,readIssuanceOverviewSnapshot} from "./issuance-simulation.mjs";
 const NOTICE="練習用・発行不可",ENV="issuance-simulation",UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const FILTERS=["query","recipient","documentNumber","transactionId","mode","status","delivery","transactionFrom","transactionTo","issueFrom","issueTo","minAmount","maxAmount","page","pageSize"];
 function date(v){if(typeof v!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(v)||!Number.isFinite(Date.parse(v+"T00:00:00Z"))||new Date(v+"T00:00:00Z").toISOString().slice(0,10)!==v)throw Error("Invalid search date");return v}
@@ -25,8 +25,7 @@ function metadata(row){
  const d=row.document,draft=d.draft,outputs=row.outputs,latest=outputs.at(-1),gross=amount(d.mode==="return"?draft.refund:draft.total);
  return {documentId:d.documentId,documentNumber:d.documentNumber,number:d.number,transactionId:d.transactionId,transactionSequence:d.sequence,originalTransactionId:d.mode==="return"?draft.originalId:null,transactionDate:d.businessDate,originalTransactionDate:d.mode==="return"?draft.originalDate:null,issueDate:d.issueDate,recipient:d.recipient,issuerName:draft.issuerName,mode:d.mode,status:row.status,amount:gross,amountKind:d.mode==="return"?"refund":"sale",revisionOf:d.revisionOf,outputCount:outputs.length,deliveredCount:outputs.filter(o=>o.resolution==="delivered").length,unknownCount:outputs.filter(o=>o.resolution==="unknown").length,delivery:!latest?"not-requested":latest.resolution??"pending"}
 }
-export function searchIssuanceSimulation(ledger,resolve,input={},profile){
- const f=filters(input),view=readIssuanceSimulation(ledger,resolve,profile);
+function searchView(view,f){
  const all=view.documents.map(metadata),matching=all.filter(row=>{
   if(f.query&&![row.documentNumber,row.documentId,row.transactionId,row.originalTransactionId,row.transactionSequence,row.recipient,row.issuerName,row.transactionDate,row.originalTransactionDate,row.issueDate].some(v=>term(String(v??""),512).includes(f.query)))return false;
   if(f.recipient!==undefined&&!term(row.recipient).includes(f.recipient)||f.documentNumber!==undefined&&term(row.documentNumber)!==f.documentNumber)return false;
@@ -38,11 +37,24 @@ export function searchIssuanceSimulation(ledger,resolve,input={},profile){
  // Counts only. Documents and corrected copies must not be used to aggregate revenue.
  return {environment:ENV,notice:NOTICE,total:all.length,matches:matching.length,page,pages,pageSize:f.pageSize,rows:matching.slice(start,start+f.pageSize)}
 }
-export function readIssuanceDocumentHistory(ledger,resolve,documentId,profile){
+function historyView(clean,view,documentId,{allowMissing=false}={}){
  if(typeof documentId!=="string"||!UUID.test(documentId))throw Error("Invalid document ID");
- const {ledger:clean,view}=readVerifiedIssuanceSnapshot(ledger,resolve,profile),selected=view.documents.find(r=>r.document.documentId===documentId);
- if(!selected)throw Error("Issuance document not found");
+ const selected=view.documents.find(r=>r.document.documentId===documentId);
+ if(!selected){if(allowMissing)return null;throw Error("Issuance document not found")}
  const chain=view.documents.filter(r=>r.document.transactionId===selected.document.transactionId),ids=new Set(chain.map(r=>r.document.documentId));
  const events=clean.events.filter(e=>e.document?ids.has(e.document.documentId):ids.has(e.command.documentId));
  return structuredClone({environment:ENV,notice:NOTICE,selected:metadata(selected),chain,events})
+}
+
+export function searchIssuanceSimulation(ledger,resolve,input={},profile){
+ const f=filters(input);return searchView(readIssuanceSimulation(ledger,resolve,profile),f)
+}
+export function readIssuanceDocumentHistory(ledger,resolve,documentId,profile){
+ const {ledger:clean,view}=readVerifiedIssuanceSnapshot(ledger,resolve,profile);return historyView(clean,view,documentId)
+}
+export function readIssuanceOverview(ledger,resolve,input={},documentId=null,profile){
+ const f=filters(input);
+ if(documentId!==null&&(typeof documentId!=="string"||!UUID.test(documentId)))throw Error("Invalid document ID");
+ const {ledger:clean,view,storage}=readIssuanceOverviewSnapshot(ledger,resolve,profile);
+ return {search:searchView(view,f),storage,detail:documentId===null?null:historyView(clean,view,documentId,{allowMissing:true})}
 }

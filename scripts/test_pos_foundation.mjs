@@ -545,3 +545,21 @@ import {issuanceCapacity} from '../pos-dev/issuance-simulation.mjs';
  const decodeMs=performance.now()-decodeStart;
  console.log("PASS isolated issuance load100k: 10000 independent sales, 100000 events, correction/cancellation, encrypted 50-part backup and exact restoration; elapsed "+Math.round(performance.now()-start)+" ms, encode "+Math.round(encodeMs)+" ms, decode "+Math.round(decodeMs)+" ms, serialized bytes "+new TextEncoder().encode(JSON.stringify(complete)).length+", heap used "+process.memoryUsage().heapUsed);
 }
+
+import {readIssuanceOverview} from '../pos-dev/issuance-search.mjs';
+{
+ const at="2026-12-03T01:00:00.000Z",registrationEvidence={environment:"issuance-simulation",status:"registered",registrationNumber:invoiceIssuer.registrationNumber,validFrom:"2026-01-01",validThrough:null,checkedAt:at,reference:"synthetic fixture only"},entry={sequence:1,event:roundingSale};
+ let calls=0;const resolve=()=>{calls++;return {entry,issuerHistory:ih,registrationEvidence}};
+ const issue={requestId:crypto.randomUUID(),type:"issue",at,transactionId:roundingSale.id,mode:"standard",recipient:"一括表示試験"},confirm="issuance-simulation-verified";
+ let ledger=applyIssuanceSimulation(emptyIssuanceSimulation(registerId),issue,confirm,resolve).ledger;
+ const out={requestId:crypto.randomUUID(),type:"output",at,documentId:issue.requestId,medium:"paper-simulation"};
+ ledger=applyIssuanceSimulation(ledger,out,confirm,resolve).ledger;
+ const input={recipient:"一括表示",pageSize:20},original=JSON.stringify(ledger);
+ const separate={search:searchIssuanceSimulation(ledger,resolve,input),storage:readIssuanceStorageSummary(ledger,resolve),detail:readIssuanceDocumentHistory(ledger,resolve,issue.requestId)};
+ calls=0;const combined=readIssuanceOverview(ledger,resolve,input,issue.requestId);assert.equal(calls,1);assert.deepEqual(combined,separate);
+ assert.equal(readIssuanceOverview(ledger,resolve,{},crypto.randomUUID()).detail,null);
+ assert.throws(()=>readIssuanceOverview(ledger,resolve,{page:0}));assert.throws(()=>readIssuanceOverview(ledger,resolve,{},"invalid"));
+ const bad=structuredClone(ledger);bad.events[0].document.draft.total++;assert.throws(()=>readIssuanceOverview(bad,resolve,input,issue.requestId));
+ combined.detail.chain[0].document.recipient="mutated";assert.equal(JSON.stringify(ledger),original);
+ console.log("PASS issuance dashboard: one verified replay, exact search/storage/detail, invalid input and tamper refusal, detached output");
+}
