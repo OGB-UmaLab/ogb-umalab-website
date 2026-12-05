@@ -356,7 +356,9 @@ function issuancePhysicalParts(ledger){
  if(number!==ledger.nextNumber)throw error("Issuance physical numbering mismatch");
  return parts
 }
-function issuancePhysicalHeader(ledger,parts){return {version:2,registerId,storageMode:"partitioned-ledger",nextNumber:ledger.nextNumber,eventCount:ledger.events.length,ledgerBytes:bytes(ledger),parts:parts.map(p=>({index:p.index,month:p.month,startEvent:p.startEvent,nextEvent:p.nextEvent,firstNumber:p.firstNumber,nextNumber:p.nextNumber,bytes:bytes(p)}))}}
+function issuancePartMeta(p){return {index:p.index,month:p.month,startEvent:p.startEvent,nextEvent:p.nextEvent,firstNumber:p.firstNumber,nextNumber:p.nextNumber,bytes:bytes(p)}}
+function issuanceHeaderFields(nextNumber,eventCount,ledgerBytes,parts){return {version:2,registerId,storageMode:"partitioned-ledger",nextNumber,eventCount,ledgerBytes,parts}}
+function issuancePhysicalHeader(ledger,parts){return issuanceHeaderFields(ledger.nextNumber,ledger.events.length,bytes(ledger),parts.map(issuancePartMeta))}
 function issuanceRawRead(c,fn){
  c.request(c.s.get(ISSUANCE_STATE),raw=>c.request(c.s.getAllKeys(issuancePartRange()),keys=>{
   if(raw?.storageMode!=="partitioned-ledger"){
@@ -367,16 +369,29 @@ function issuanceRawRead(c,fn){
   }
   exact(raw,["version","registerId","storageMode","nextNumber","eventCount","ledgerBytes","parts"]);
   if(raw.version!==2||raw.registerId!==registerId||!Number.isSafeInteger(raw.eventCount)||raw.eventCount<0||raw.eventCount>issuanceLimits.events||!Array.isArray(raw.parts)||raw.parts.length>raw.eventCount||keys.length!==raw.parts.length||keys.some((k,i)=>k!==issuancePartKey(i+1)))throw error("Issuance partition header or keys mismatch");
-  const parts=[],events=[];
+  const parts=[],events=[],metadata=[];let number=1,previousMonth=null,previousCount=0,ledgerEventBytes=0;
   const next=()=>{
    if(parts.length===keys.length){
-    const ledger={...emptyIssuanceSimulation(registerId),nextNumber:raw.nextNumber,events};
-    if(events.length!==raw.eventCount||bytes(ledger)>issuanceLimits.bytes||!equal(parts,issuancePhysicalParts(ledger))||!equal(raw,issuancePhysicalHeader(ledger,parts)))throw error("Issuance partition integrity mismatch");
-    fn(ledger,{mode:"partitioned-ledger",parts});return
+    const ledger={...emptyIssuanceSimulation(registerId),nextNumber:number,events};
+    const ledgerBytes=bytes({...ledger,events:[]})+ledgerEventBytes+Math.max(0,events.length-1);
+    if(events.length!==raw.eventCount||ledgerBytes>issuanceLimits.bytes||!equal(raw,issuanceHeaderFields(number,events.length,ledgerBytes,metadata)))throw error("Issuance partition integrity mismatch");
+    fn(ledger,{mode:"partitioned-ledger",parts,header:raw});return
    }
    c.request(c.s.get(keys[parts.length]),part=>{
-    if(!part||!Array.isArray(part.events)||!part.events.length||part.events.length>ISSUANCE_PART_EVENTS||events.length+part.events.length>raw.eventCount)throw error("Invalid issuance storage partition");
-    parts.push(part);for(const event of part.events)events.push(event);next()
+    exact(part,["version","registerId","index","month","startEvent","nextEvent","firstNumber","nextNumber","events"]);
+    if(!Array.isArray(part.events)||!part.events.length||part.events.length>ISSUANCE_PART_EVENTS||events.length+part.events.length>raw.eventCount)throw error("Invalid issuance storage partition");
+    const month=issuanceMonth(part.events[0]),startEvent=events.length+1,firstNumber=number;
+    if(previousMonth===month&&previousCount!==ISSUANCE_PART_EVENTS||part.events.some(ev=>issuanceMonth(ev)!==month))throw error("Invalid issuance partition boundary");
+    number+=part.events.filter(ev=>ev.document!==null).length;
+    const canonical={version:1,registerId,index:parts.length+1,month,startEvent,nextEvent:startEvent+part.events.length,firstNumber,nextNumber:number,events:part.events};
+    // Compare metadata without serializing the entire accumulated history.
+    if(Object.keys(part).join(",")!==Object.keys(canonical).join(",")||Object.keys(canonical).some(k=>k!=="events"&&part[k]!==canonical[k]))throw error("Issuance partition metadata mismatch");
+    const meta=issuancePartMeta(part);
+    if(!equal(raw.parts[parts.length],meta))throw error("Issuance partition header mismatch");
+    ledgerEventBytes+=meta.bytes-bytes({...part,events:[]})-Math.max(0,part.events.length-1);
+    if(ledgerEventBytes>issuanceLimits.bytes)throw error("Issuance partition capacity exceeded");
+    metadata.push(meta);parts.push(part);for(const event of part.events)events.push(event);
+    previousMonth=month;previousCount=part.events.length;next()
    })
   };next()
  }))
@@ -392,6 +407,21 @@ function issuancePhysicalWrite(c,ledger,layout,{migrate=false}={}){
  // Only new records or an extended tail are written. Older sealed chunks are untouched.
  for(let i=0;i<parts.length;i++)if(!equal(parts[i],old[i]))c.s.put(parts[i],issuancePartKey(i+1));
  c.s.put(issuancePhysicalHeader(ledger,parts),ISSUANCE_STATE)
+}
+// Ordinary appends follow a fully checked replay inside the same write
+// transaction. Reuse validated sealed metadata, updating only the tail or a new
+// part; migration and restore still use the complete physical writer.
+function issuanceAppendPhysical(c,before,after,layout){
+ if(layout.mode!=="partitioned-ledger"){issuancePhysicalWrite(c,after,layout);return}
+ const event=after.events.at(-1),header=layout.header,old=layout.parts.at(-1);
+ if(after.events.length!==before.events.length+1||header.eventCount!==before.events.length||header.nextNumber!==before.nextNumber||after.nextNumber!==before.nextNumber+(event.document===null?0:1))throw error("Invalid issuance append boundary");
+ const month=issuanceMonth(event),extend=!!old&&old.month===month&&old.events.length<ISSUANCE_PART_EVENTS;
+ const part=extend?{...old,nextEvent:old.nextEvent+1,nextNumber:after.nextNumber,events:[...old.events,event]}:{version:1,registerId,index:layout.parts.length+1,month,startEvent:before.events.length+1,nextEvent:after.events.length+1,firstNumber:before.nextNumber,nextNumber:after.nextNumber,events:[event]};
+ const meta=issuancePartMeta(part),parts=extend?[...header.parts.slice(0,-1),meta]:[...header.parts,meta];
+ const ledgerBytes=header.ledgerBytes+bytes(event)+(before.events.length?1:0)+String(after.nextNumber).length-String(before.nextNumber).length;
+ if(ledgerBytes>issuanceLimits.bytes)throw error("Issuance append capacity exceeded");
+ c.s.put(part,issuancePartKey(part.index));
+ c.s.put(issuanceHeaderFields(after.nextNumber,after.events.length,ledgerBytes,parts),ISSUANCE_STATE)
 }
 let issuanceMigrationPlan=null,issuanceMigrationRevision=0;
 async function previewIssuanceStorageMigration(controlText,partTexts,{password}={}){
@@ -478,7 +508,7 @@ function commitIssuanceCommand(token,confirmation){
  return transact("readwrite",(c,s)=>issuanceGate(c,s,()=>issuanceRead(c,s,plan.input,plan.proof,(ledger,resolve,layout)=>{
   const result=applyIssuanceSimulation(ledger,plan.input,"issuance-simulation-verified",resolve,issuanceProfile);
   if((!equal(ledger,plan.ledger)&&!result.duplicate)||!equal(result.event,plan.preview.event))throw error("Issuance history changed after preview; preview again");
-  if(!result.duplicate)issuancePhysicalWrite(c,result.ledger,layout);
+  if(!result.duplicate)issuanceAppendPhysical(c,ledger,result.ledger,layout);
   c.done({event:result.event,duplicate:result.duplicate,nextNumber:result.ledger.nextNumber})
  })))
 }
@@ -546,9 +576,9 @@ function restoreIssuanceSimulationBackup(token,confirmation){
 // the existing transaction/catalog/cash snapshot to the transfer builder.
 function issuanceStorageAreas(ledger,layout,summary){
  const partitioned=layout.mode==="partitioned-ledger",tail=layout.parts.at(-1),sealed=layout.parts.slice(0,-1);
- const partitions=layout.parts.map((p,i)=>{const {events,...meta}=p;return {...meta,eventCount:events.length,bytes:bytes(events),recordBytes:bytes(p),sealed:i<layout.parts.length-1}});
- const currentEvents=partitioned?(tail?.events.length??0):summary.usedEvents,currentBytes=partitioned?(tail?bytes(tail):0):summary.usedBytes;
- const sealedEvents=sealed.reduce((n,p)=>n+p.events.length,0),sealedBytes=sealed.reduce((n,p)=>n+bytes(p),0),headerBytes=partitioned?bytes(issuancePhysicalHeader(ledger,layout.parts)):0;
+ const partitions=layout.parts.map((p,i)=>{const {events,...meta}=p,recordBytes=layout.header.parts[i].bytes;return {...meta,eventCount:events.length,bytes:recordBytes-bytes({...p,events:[]})+2,recordBytes,sealed:i<layout.parts.length-1}});
+ const currentEvents=partitioned?(tail?.events.length??0):summary.usedEvents,currentBytes=partitioned?(layout.header.parts.at(-1)?.bytes??0):summary.usedBytes;
+ const sealedEvents=sealed.reduce((n,p)=>n+p.events.length,0),sealedBytes=partitioned?layout.header.parts.slice(0,-1).reduce((n,p)=>n+p.bytes,0):0,headerBytes=partitioned?bytes(layout.header):0;
  return {...summary,storageMode:layout.mode,partitions,areas:{currentMonth:tail?.month??null,currentEvents,currentBytes,sealedEvents,sealedBytes,sealedPartitions:sealed.length,headerBytes,serializedBytes:currentBytes+sealedBytes+headerBytes},capacityReleased:false}
 }
 function readIssuanceStorage(){return transact("readonly",(c,s)=>issuanceRead(c,s,null,undefined,(ledger,resolve,layout)=>c.done(issuanceStorageAreas(ledger,layout,readIssuanceStorageSummary(ledger,resolve,issuanceProfile)))))}

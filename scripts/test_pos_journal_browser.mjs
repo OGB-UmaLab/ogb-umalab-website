@@ -79,6 +79,20 @@ const issuanceResult=await p.evaluate(async()=>{
  console.log("PASS issuance dashboard one snapshot: exact search, storage, selected history after physical migration");
  const areas=(await db.readIssuanceStorage()).areas;
  if(areas.sealedEvents!==beforeMigration.ledger.events.length||areas.currentEvents!==2||areas.sealedPartitions!==1||areas.serializedBytes!==areas.sealedBytes+areas.currentBytes+areas.headerBytes)throw Error("Partition area capacity mismatch");
+ // Deliberately damage only this synthetic fixture, then restore the exact
+ // original test records. Every public read/write must refuse damaged history.
+ const rawState=(mode,fn)=>new Promise((resolve,reject)=>{const r=indexedDB.open(name,5);r.onerror=()=>reject(r.error);r.onsuccess=()=>{const raw=r.result,tx=raw.transaction("state",mode),s=tx.objectStore("state");let value;try{value=fn(s)}catch(e){tx.abort();raw.close();reject(e);return}tx.oncomplete=()=>{raw.close();resolve(value?.result)};tx.onabort=()=>{raw.close();reject(tx.error)}}});
+ const oldKey=physicalNext.keys[0],oldRecord=await rawState("readonly",s=>s.get(oldKey)),oldHead=physicalNext.head;
+ const put=(key,value)=>rawState("readwrite",s=>s.put(value,key)),remove=key=>rawState("readwrite",s=>s.delete(key));
+ const refuse=async()=>{await reject(()=>db.readIssuanceLedger());await reject(()=>db.readIssuanceDashboard());await reject(()=>db.exportIssuancePeriods());await reject(()=>db.previewIssuanceCommand({...newOutput,requestId:crypto.randomUUID()}))};
+ await remove(oldKey);await refuse();await put(oldKey,oldRecord);
+ const orphan=physicalNext.keys.at(-1).replace(/\d+$/,"999999");await put(orphan,oldRecord);await refuse();await remove(orphan);
+ await put(oldKey,{...oldRecord,month:"2025-01"});await refuse();await put(oldKey,oldRecord);
+ const corrupt=structuredClone(oldRecord);corrupt.events[0].document.recipient="購入者Z";
+ await put(oldKey,corrupt);await refuse();await put(oldKey,oldRecord);
+ await put("issuance-simulation-ledger-v1",{...oldHead,ledgerBytes:oldHead.ledgerBytes+1});await refuse();await put("issuance-simulation-ledger-v1",oldHead);
+ if(JSON.stringify(await db.readIssuanceDashboard({mode:"return"},retCommand.requestId))!==JSON.stringify(dashboard))throw Error("Exact fixture repair mismatch");
+ console.log("PASS issuance partition integrity: missing/orphan/foreign-month/semantic corruption/byte metadata refusal and exact recovery");
  const pendingInput={...sale,id:crypto.randomUUID(),createdAt:"2027-01-01T02:00:00.000Z"};
  // Keep the original test's business day; the issue timestamp must follow the later history.
  pendingInput.createdAt=date+"T06:00:00.000Z";await db.prepareTaxSale(pendingInput);
