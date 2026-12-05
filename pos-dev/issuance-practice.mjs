@@ -6,7 +6,7 @@ import {buildTransfer,packetText} from "./transfer.mjs";
 import {issuancePrintPaper,layoutVerifiedIssuanceHistory,renderIssuancePrintModel,defaultIssuancePrintPreferences,validateIssuancePrintPreferences,updateIssuancePrintPreferences} from "./issuance-print.mjs";
 const $=id=>document.getElementById(id),registerId="eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",name="ogb-pos-development-tax-issuance-ui-v1",marker="ogb-pos-issuance-ui-v1",opts={registerId,name,experimentalTax:true,experimentalPartialReturn:true,experimentalIssuance:true},nf=new Intl.NumberFormat("ja-JP"),yen=n=>nf.format(n)+"円";
 const printPreferenceKey="ogb-pos-issuance-print-settings-v1",backupCheckKey="ogb-pos-issuance-last-backup-check-v1",backupCountsKey="ogb-pos-issuance-last-backup-counts-v1";
-let closedDay=false,currentCounts=null,currentFingerprint=null,backupContentFailed=false,backupRecordFailed=false;
+let closedDay=false,currentCounts=null,currentFingerprint=null,backupContentFailed=false,backupRecordFailed=false,recoveryItems=null;
 const validFingerprint=v=>typeof v==="string"&&/^[0-9a-f]{64}$/.test(v);
 function backupCounts(at){
  try{const v=JSON.parse(localStorage.getItem(backupCountsKey));
@@ -59,7 +59,7 @@ let db=null,busy=false,locked=true,restorePlan=null,migrationPlan=null,storageIn
 const el=(tag,content)=>{const x=document.createElement(tag);if(content!==undefined)x.textContent=content;return x};
 function button(label,fn){const b=el("button",label);b.type="button";b.onclick=task(fn);return b}
 function notice(s){$("issueStatus").textContent=s}
-function sync(){ const blocked=busy||!db||locked;$("issueWorkspace").disabled=blocked;$("issueInitialize").disabled=busy||!!restorePlan;
+function sync(){ const blocked=busy||!db||locked;renderRecoveryItems();$("issueWorkspace").disabled=blocked;$("issueInitialize").disabled=busy||!!restorePlan;
  for(const id of ["issueSample","issueCashConfirm","issueCashAbandon","issueCloseDay","issueRefresh","issuePreview","issueSearch","issueDiscard"])$(id).disabled=blocked;
  $("issueStorageControls").disabled=blocked;$("issueTransferControls").disabled=blocked;$("issueTransferSales").disabled=blocked||!transferPlan;$("issueTransferStock").disabled=blocked||!transferPlan;
  $("issueCommitPrint").disabled=blocked||!plan?.event?.document;
@@ -97,6 +97,7 @@ async function start(){
 }
 $("issueInitialize").onclick=task(async()=>{if(db||restorePlan||localStorage.getItem(marker)!==null)throw Error("初期化済み、または復旧が必要です");if(!confirm("架空取引専用の新規台帳を作成しますか？"))return;localStorage.setItem(marker,"initializing");$("issueSetup").hidden=true;db=await openJournal(opts);await configure();await refresh();localStorage.setItem(marker,"initialized");locked=false;notice("試験台帳を作成しました。")});
 async function refresh(){
+ recoveryItems=null;renderRecoveryItems();
  clearBackupDownload();clearPeriodDownloads();$("issueBackupQuickStatus").textContent="";currentFingerprint=null;
  const state=await db.recover(),cash=await db.readCash(),last=cash.book.days.at(-1);
  closedDay=!!last?.close;
@@ -104,6 +105,7 @@ async function refresh(){
  $("issuePending").hidden=!state.pending;$("issuePendingInfo").textContent=state.pending?"未確定の試験取引："+state.pending.id:"";
  await transactions();const active=db,overview=await active.readIssuanceDashboard(filters(),selectedDoc?.selected.documentId??null);if(db!==active)return;
  currentCounts={transactions:state.nextSequence-1,issuanceEvents:overview.storage.usedEvents};
+ recoveryItems={transaction:!!state.pending,cash:!!cash.book.pending,outputs:overview.storage.unresolvedOutputs};renderRecoveryItems();
  renderSearch(overview.search);renderStorageSummary(overview.storage);renderBackupReminder();
  if(selectedDoc){if(overview.detail)renderDetail(overview.detail);else{selectedDoc=null;clearPrint();$("issueDetail").hidden=true}}
 }
@@ -148,6 +150,28 @@ async function search(nextPage=1){page=nextPage;const result=await db.searchIssu
 function renderSearch(result){page=result.page;pages=result.pages;const rows=$("issueRows");rows.replaceChildren();$("issueSearchInfo").textContent=result.matches+"件 ／ "+page+" / "+pages+"ページ";
  for(const row of result.rows){const line=el("div");line.className="history-row";line.append(el("span",row.documentNumber+" ／ "+names[row.mode]+" ／ "+(row.recipient||"無記名")+" ／ "+yen(row.amount)+" ／ "+names[row.status]+" ／ "+names[row.delivery]),button("履歴を表示",async()=>{discard();await detail(row.documentId)}));rows.append(line)}
 }
+function renderRecoveryItems(){
+ const items=recoveryItems,visible=!!(db&&!locked&&items&&(items.transaction||items.cash||items.outputs));
+ $("issueFollowupPanel").hidden=!visible;
+ $("issueFollowupCash").hidden=!items?.transaction;
+ $("issueFollowupCashMovement").hidden=!items?.cash;
+ $("issueFollowupOutputs").hidden=!items?.outputs;
+ $("issueFollowupCashJump").disabled=busy||!visible||!items?.transaction;
+ $("issueFollowupOutputJump").disabled=busy||!visible||!items?.outputs;
+ $("issueFollowupOutputCount").textContent=items?.outputs?"交付結果が未確認の帳票出力："+nf.format(items.outputs)+"件。実際の結果を確認してください。":"";
+}
+$("issueFollowupCashJump").onclick=()=>{
+ if(busy||locked||!recoveryItems?.transaction)return;
+ $("issuePending").scrollIntoView({block:"start"});$("issueCashConfirm").focus()
+};
+$("issueFollowupOutputJump").onclick=task(async()=>{
+ if(!db||locked||!recoveryItems?.outputs)return;
+ discard();selectedDoc=null;$("issueDetail").hidden=true;
+ for(const id of ["issueQuery","issueTxFrom","issueTxTo","issueFrom","issueTo","issueMin","issueMax","issueFilterMode","issueFilterStatus"])$(id).value="";
+ $("issueFilterDelivery").value="pending";await search(1);
+ $("issueSearchPanel").scrollIntoView({block:"start"});$("issueSearch").focus();
+ notice("交付結果が未確認の帳票を表示しました。履歴から結果を確認してください。")
+});
 $("issueSearch").onclick=task(async()=>{discard();await search(1)});$("issuePrev").onclick=task(async()=>{discard();await search(page-1)});$("issueNext").onclick=task(async()=>{discard();await search(page+1)});
 async function detail(id){clearPrint();renderDetail(await db.getIssuanceDocumentHistory(id))}
 function renderDetail(value){clearPrint();selectedDoc=value;const box=$("issueHistory");box.replaceChildren(el("p","選択："+selectedDoc.selected.documentNumber));for(const row of selectedDoc.chain){const section=el("section");section.append(el("strong",names[row.status]));renderDocument(section,row.document);for(const o of row.outputs)section.append(el("p","出力要求："+o.requestId+" ／ "+names[o.resolution??"pending"]));box.append(section)}for(const e of selectedDoc.events)box.append(el("p",e.command.at+" ／ "+names[e.command.type]+(e.command.reason?" ／ "+e.command.reason:"")));$("issueDetail").hidden=false;sync()}
@@ -233,7 +257,7 @@ $("issuePrintExecute").onclick=task(async()=>{
  notice("練習印刷の操作を終了しました。交付結果は未確認です。");
 });
 async function showStorageSummary(){
- if(!db)return;const active=db,s=await active.readIssuanceStorage();if(db!==active)return;renderStorageSummary(s)
+ if(!db)return;const active=db,s=await active.readIssuanceStorage();if(db!==active)return;if(recoveryItems)recoveryItems.outputs=s.unresolvedOutputs;renderRecoveryItems();renderStorageSummary(s)
 }
 function renderStorageSummary(s){
  storageInfo=s;
@@ -443,7 +467,7 @@ $("issueRestoreApply").onclick=backupTask(async()=>{
  }
  selectedTx=null;selectedDoc=null;txAfter=0;page=1;$("issueDetail").hidden=true;$("issueSelectedTx").textContent="取引未選択";
  for(const id of ["issueQuery","issueTxFrom","issueTxTo","issueFrom","issueTo","issueMin","issueMax","issueFilterMode","issueFilterStatus","issueFilterDelivery"])$(id).value="";
- await refresh();localStorage.setItem(marker,"initialized");locked=false;rememberBackupCheck(verified);backupNotice("復元完了：全取引・発行履歴の完全一致を確認しました。未確定の試験現金処理があれば確認してください。");notice("試験台帳の復元が完了しました。")
+ await refresh();localStorage.setItem(marker,"initialized");locked=false;rememberBackupCheck(verified);renderRecoveryItems();backupNotice("復元完了：全取引・発行履歴の完全一致を確認しました。"+(verified.pendingId||verified.cashPendingId||verified.unresolvedOutputs?"確認が必要な処理があります。画面上部の案内を確認してください。":"確認待ちの現金処理・帳票出力はありません。"));notice("試験台帳の復元が完了しました。")
 });
 function renderBackupSelection(){
  const status=$("issueBackupSelection"),period=$("issueBackupMode").value==="period";
@@ -465,7 +489,7 @@ for(const id of ["issueBackupFile","issuePeriodControlFile","issuePeriodPartFile
 $("issueBackupReadPassword").addEventListener("input",()=>{discardRestore();backupNotice("")});
 renderBackupSelection();
 // Do not reuse an open journal or stale confirmation after page navigation.
-window.addEventListener("pagehide",()=>{clearRestoreSummary();clearBackupDownload();clearPeriodDownloads();locked=true;db?.close();db=null;plan=null;restorePlan=null;migrationPlan=null;storageInfo=null;clearPrint();clearTransfer();sync()});
+window.addEventListener("pagehide",()=>{recoveryItems=null;clearRestoreSummary();clearBackupDownload();clearPeriodDownloads();locked=true;db?.close();db=null;plan=null;restorePlan=null;migrationPlan=null;storageInfo=null;clearPrint();clearTransfer();sync()});
 window.addEventListener("pageshow",e=>{if(e.persisted)location.reload()});
 window.addEventListener("storage",e=>{if(e.key===marker&&e.newValue!=="initialized"){clearBackupDownload();clearPeriodDownloads();locked=true;db?.close();db=null;discardRestore();discard();$("issueSetup").hidden=true;notice("別画面で台帳状態が変更されました。再読み込みしてください。");sync()}});
 window.addEventListener("storage",e=>{if(e.key===printPreferenceKey&&!busy){discard();loadPrintPreferences()}if(e.key===backupCheckKey||e.key===backupCountsKey){currentFingerprint=null;renderBackupReminder()}});
