@@ -160,6 +160,64 @@ const issuanceResult=await p.evaluate(async()=>{
  await high.restoreIssuanceSimulationBackup(hp.token,"issuance-simulation-restore-verified");
  const hs=await high.readIssuanceStorage();if(hs.eventLimit!==100000||hs.usedEvents!==3000||hs.storageMode!=="partitioned-ledger")throw Error("100k profile isolation or restore mismatch");
  high.close();console.log("PASS isolated 100k profile IndexedDB: profile gate, 3000-event restore and physical layout");
+ // Phase 101: real IndexedDB load benchmark, same semantics and source
+ // validation as ordinary operations, no persistent cache. Timings are
+ // observational, not hardware-independent pass/fail thresholds.
+ const benchmark=[],mem=()=>Number.isFinite(performance.memory?.usedJSHeapSize)?performance.memory.usedJSHeapSize:null;
+ const timed=async(label,operation)=>{const start=performance.now(),heapBefore=mem(),result=await operation();benchmark.push({label,ms:Math.round((performance.now()-start)*10)/10,heapBefore,heapAfter:mem()});return result};
+ const bigLedger=emptyIssuanceSimulation(registerId),bigEntries=[];
+ let lastDoc,unusedTx;
+ await timed("generate-10001-sales",async()=>{
+  for(let i=1;i<=10001;i++){
+   const tx=makeTaxCashSale({...sale,id:crypto.randomUUID()}),entry={sequence:i,event:tx};bigEntries.push(entry);
+   if(i===10001){unusedTx=tx.id;continue}
+   const cmd={...issue,requestId:crypto.randomUUID(),transactionId:tx.id,recipient:"長期負荷帳票 "+i};
+   const ev=applyIssuanceSimulation(emptyIssuanceSimulation(registerId),cmd,"issuance-simulation-verified",()=>({entry,issuerHistory:expanded.full.catalog.issuerHistory,registrationEvidence:evidence})).event;
+   ev.document.number=i;ev.document.documentNumber="SIM-"+registerId+"-"+String(i).padStart(8,"0");bigLedger.events.push(ev);lastDoc=cmd.requestId;
+   for(let k=0;k<(i<=4998?5:4);k++){
+    const o={requestId:crypto.randomUUID(),type:"output",at,documentId:cmd.requestId,medium:"paper-simulation"};
+    bigLedger.events.push({command:o,document:null},{command:{requestId:crypto.randomUUID(),type:k%2?"unknown":"delivered",at,documentId:cmd.requestId,outputRequestId:o.requestId,confirmation:k%2?"simulated-delivery-unknown":"simulated-delivery-confirmed"},document:null})
+   }
+  }
+  bigLedger.nextNumber=10001;
+ });
+ if(bigLedger.events.length!==99996||bigEntries.length!==10001)throw Error("Benchmark fixture mismatch");
+ const bigFull={version:2,journal:{version:1,registerId,nextSequence:10002,pending:null,entries:bigEntries,abandoned:[]},catalog:expanded.full.catalog,cashbook:emptyCashBook(registerId)};
+ const bigPacked=await timed("encode-initial-99996",()=>encodeIssuancePeriodBackup(bigFull,bigLedger,registerId,{profile:highest}));
+ const benchOpts={...highestOpts,name:highestOpts.name+"-full-benchmark"};
+ let bench=await openJournal(benchOpts);
+ const bp=await timed("restore-preview-99996",()=>bench.previewIssuancePeriodsRestore(bigPacked.controlText,bigPacked.partTexts));
+ if(bp.issuanceEvents!==99996||bp.documents!==10000)throw Error("Full load preview counts mismatch");
+ await timed("restore-commit-99996",()=>bench.restoreIssuanceSimulationBackup(bp.token,"issuance-simulation-restore-verified"));
+ bench.close();bench=await timed("restart",()=>openJournal({...benchOpts,allowCreate:false}));
+ const searchFilter={recipient:"長期負荷帳票 10000"};
+ const bs=await timed("search",()=>bench.searchIssuanceDocuments(searchFilter));
+ const bh=await timed("history",()=>bench.getIssuanceDocumentHistory(lastDoc));
+ const bc=await timed("storage",()=>bench.readIssuanceStorage());
+ const bd=await timed("dashboard",()=>bench.readIssuanceDashboard(searchFilter,lastDoc));
+ if(bs.matches!==1||bh.selected.number!==10000||bc.usedEvents!==99996||bc.partitions.length!==200||JSON.stringify(bd)!==JSON.stringify({search:bs,storage:bc,detail:bh}))throw Error("Full load dashboard mismatch");
+ const newIssue={...issue,requestId:crypto.randomUUID(),transactionId:unusedTx,recipient:"容量境界新規"};
+ const newPlan=await timed("issue-preview",()=>bench.previewIssuanceCommand(newIssue,eo));
+ const newResult=await timed("issue-commit",()=>bench.commitIssuanceCommand(newPlan.token,confirm));
+ if(newResult.event.document.number!==10001)throw Error("Full load issuance numbering");
+ const change={requestId:crypto.randomUUID(),type:"correct",at,documentId:lastDoc,recipient:"容量境界訂正",reason:"試験訂正"};
+ const cp=await timed("correction-preview",()=>bench.previewIssuanceCommand(change,eo));
+ const cr=await timed("correction-commit",()=>bench.commitIssuanceCommand(cp.token,confirm));
+ if(cr.event.document.number!==10002)throw Error("Full load correction numbering");
+ const out={requestId:crypto.randomUUID(),type:"output",at,documentId:change.requestId,medium:"paper-simulation"};
+ const outPlan=await timed("output-preview",()=>bench.previewIssuanceCommand(out));
+ await timed("output-commit",()=>bench.commitIssuanceCommand(outPlan.token,confirm));
+ const reserved=await bench.readIssuanceStorage();if(reserved.usedEvents!==99999||reserved.reservedEvents!==1||reserved.availableEvents!==0)throw Error("Full load reserve mismatch");
+ const delivery={requestId:crypto.randomUUID(),type:"delivered",at,documentId:change.requestId,outputRequestId:out.requestId,confirmation:"simulated-delivery-confirmed"};
+ const dp=await timed("delivery-preview",()=>bench.previewIssuanceCommand(delivery));
+ await timed("delivery-commit",()=>bench.commitIssuanceCommand(dp.token,confirm));
+ const finalSummary=await timed("storage-100000",()=>bench.readIssuanceStorage());
+ if(finalSummary.usedEvents!==100000||finalSummary.remainingEvents!==0||finalSummary.unresolvedOutputs!==0||finalSummary.nextNumber!==10003)throw Error("Full load final counts mismatch");
+ await reject(()=>bench.previewIssuanceCommand({...delivery,requestId:crypto.randomUUID()}));
+ const bigBackup=await timed("export-100000",()=>bench.exportIssuancePeriods());
+ if(!(await timed("verify-100000",()=>bench.verifyIssuancePeriods(bigBackup.controlText,bigBackup.partTexts))).identical)throw Error("Full load final backup mismatch");
+ bench.close();
+ console.log("PASS full 100k IndexedDB benchmark: "+JSON.stringify({events:100000,transactions:10001,documents:10002,partitions:finalSummary.partitions.length,serializedBytes:finalSummary.usedBytes,heapMeasurement:mem()===null?"unavailable":"nonstandard browser estimate",measurements:benchmark}));
  db.close();return retView.ledger.events.length
 });assert.equal(issuanceResult,5);console.log("PASS "+name+" isolated issuance journal committed-sale gate, atomic numbering, competing preview refusal, request retry, pending cash rejection, restart recovery, search/history, encrypted atomic backup/restore, stale target refusal and restored number continuation");
 
