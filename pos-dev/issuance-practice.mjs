@@ -1,7 +1,7 @@
 // Isolated synthetic issuance UI. Only explicitly marked practice printing.
 import {openJournal} from "./journal.mjs";
 import {issuerAtDate} from "./core.mjs";
-import {decodeIssuanceBackup,issuanceBackupSummary,decodeIssuancePeriodBackup,ISSUANCE_BACKUP_FILE_BYTES,validateIssuancePeriodTransport} from "./issuance-backup.mjs";
+import {decodeIssuanceBackup,issuanceBackupSummary,decodeIssuancePeriodBackup,ISSUANCE_BACKUP_FILE_BYTES,validateIssuancePeriodTransport,packIssuancePeriods,unpackIssuancePeriods,isIssuancePackage} from "./issuance-backup.mjs";
 import {buildTransfer,packetText} from "./transfer.mjs";
 import {issuancePrintPaper,layoutVerifiedIssuanceHistory,renderIssuancePrintModel,defaultIssuancePrintPreferences,validateIssuancePrintPreferences,updateIssuancePrintPreferences} from "./issuance-print.mjs";
 const $=id=>document.getElementById(id),registerId="eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",name="ogb-pos-development-tax-issuance-ui-v1",marker="ogb-pos-issuance-ui-v1",opts={registerId,name,experimentalTax:true,experimentalPartialReturn:true,experimentalIssuance:true},nf=new Intl.NumberFormat("ja-JP"),yen=n=>nf.format(n)+"円";
@@ -18,7 +18,7 @@ function sync(){ const blocked=busy||!db||locked;$("issueWorkspace").disabled=bl
  $("issueCommitPrint").disabled=blocked||!plan?.event?.document;
  $("issueBackupControls").disabled=busy||!db||locked;$("issueRestoreControls").disabled=busy;
  $("issueBackupVerify").disabled=!db||locked;$("issueRestoreApply").disabled=!restorePlan;
- $("issueMigrationCheck").disabled=blocked||$("issueBackupMode").value!=="period"||storageInfo?.storageMode!=="single-ledger"||!storageInfo?.usedEvents;$("issueMigrationApply").disabled=blocked||!migrationPlan;
+ $("issueMigrationCheck").disabled=blocked||storageInfo?.storageMode!=="single-ledger"||!storageInfo?.usedEvents;$("issueMigrationApply").disabled=blocked||!migrationPlan;
  $("issuePrintReset").disabled=blocked;$("issuePrintPreview").disabled=blocked||!selectedDoc;$("issuePrintClear").disabled=blocked||$("issuePrintPreviewBody").hidden;
  $("issuePrintExecute").disabled=blocked||!printModel||printModel.status!=="current"||!!selectedDoc?.chain.find(r=>r.document.documentId===printModel?.documentId)?.outputs.some(o=>o.resolution===null);
  $("issueRecoveryNotice").textContent=locked?"台帳は未作成、または復旧が必要です。保存ファイルを確認して復元してください。":"現在の台帳に対する完全一致確認が可能です。復元は空の初期台帳に限ります。";$("issueTxPrev").disabled=blocked||txAfter===0;$("issueTxNext").disabled=blocked||!txNext;$("issuePrev").disabled=blocked||page<=1;$("issueNext").disabled=blocked||page>=pages;$("issueCommit").disabled=blocked||!plan;$("issueActionPreview").disabled=blocked||!selectedDoc||selectedDoc.selected.status!=="current";$("issueRefund").disabled=blocked||selectedTx?.event.kind!=="sale"}
@@ -237,7 +237,14 @@ async function readBackupFile(f){
 }
 async function readBackup(){
  const password=passwordOf("issueBackupReadPassword");
- if($("issueBackupMode").value!=="period")return {mode:"single",text:await readBackupFile($("issueBackupFile").files[0]),password};
+ if($("issueBackupMode").value!=="period"){
+  const file=$("issueBackupFile").files[0];
+  if(file&&await isIssuancePackage(file)){
+   backupNotice("バックアップを確認しています。");
+   return {mode:"period",...await unpackIssuancePeriods(file),password}
+  }
+  return {mode:"single",text:await readBackupFile(file),password}
+ }
  const control=$("issuePeriodControlFile").files[0],files=Array.from($("issuePeriodPartFiles").files);
  if(!control)throw Error("管理ファイルを選択してください");
  let info;try{info=validateIssuancePeriodTransport(control.size,files.map(f=>f.size))}catch{throw Error("管理ファイルと全分割ファイルの容量・件数を確認してください")}
@@ -255,15 +262,15 @@ const decodeSelected=f=>f.mode==="period"?decodeIssuancePeriodBackup(f.controlTe
 const verifySelected=f=>f.mode==="period"?db.verifyIssuancePeriods(f.controlText,f.partTexts,{password:f.password}):db.verifyIssuanceSimulationBackup(f.text,{password:f.password});
 const previewSelected=f=>f.mode==="period"?db.previewIssuancePeriodsRestore(f.controlText,f.partTexts,{password:f.password}):db.previewIssuanceSimulationRestore(f.text,{password:f.password});
 function describe(s){return "取引 "+s.transactions+"件 ／ 帳票 "+s.documents+"件 ／ 発行履歴 "+s.issuanceEvents+"件 ／ 次回発行番号 "+s.nextNumber+" ／ 未確認出力 "+s.unresolvedOutputs+"件"+(s.pendingId||s.cashPendingId?" ／ 未確定現金処理あり":"")}
-function downloadBackup(text){
- const url=URL.createObjectURL(new Blob([text],{type:"application/json"})),a=el("a");
- a.href=url;a.download="OGB-POS-ISSUANCE-PRACTICE-"+day()+"-"+crypto.randomUUID()+".json";document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)
+function downloadBackup(blob){
+ const url=URL.createObjectURL(blob),a=el("a");
+ a.href=url;a.download="OGB-POS-ISSUANCE-PRACTICE-"+day()+"-"+crypto.randomUUID()+".ogbpos";document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)
 }
 $("issueBackupSave").onclick=backupTask(async()=>{
  discard();discardRestore();if(!db||locked)throw Error("台帳が利用できません");
  const password=passwordOf("issueBackupPassword");if((password??"")!==$("issueBackupRepeat").value)throw Error("保存パスワードが一致しません");
  if(!password&&!confirm("暗号化なしで試験バックアップを保存しますか？"))return;
- const text=await db.exportIssuanceSimulationBackup({password});downloadBackup(text);backupNotice("保存操作を実行しました。実際の保存先を確認し、保存したファイルで照合してください。")
+ const bundle=await db.exportIssuancePeriods({password}),blob=packIssuancePeriods(bundle);downloadBackup(blob);backupNotice("バックアップファイル1件（"+nf.format(blob.size)+"バイト）の保存操作を実行しました。実際の保存先を確認し、保存したファイルで照合してください。")
 });
 $("issuePeriodSave").onclick=backupTask(async()=>{
  discard();discardRestore();clearPeriodDownloads();if(!db||locked)throw Error("台帳が利用できません");
@@ -279,8 +286,9 @@ $("issuePeriodSave").onclick=backupTask(async()=>{
 function migrationTask(fn){return backupTask(async()=>{try{await fn()}catch(e){discardRestore();$("issueMigrationStatus").textContent="処理を中止しました："+e.message}})}
 $("issueMigrationCheck").onclick=migrationTask(async()=>{
  discard();discardRestore();
- if(!db||locked||$("issueBackupMode").value!=="period")throw Error("期間別バックアップを選択してください");
- const f=await readBackup(),p=await db.previewIssuanceStorageMigration(f.controlText,f.partTexts,{password:f.password});
+ if(!db||locked)throw Error("台帳が利用できません");
+ const f=await readBackup();if(f.mode!=="period")throw Error("新しいバックアップファイルまたは期間別バックアップを選択してください");
+ const p=await db.previewIssuanceStorageMigration(f.controlText,f.partTexts,{password:f.password});
  migrationPlan={token:p.token};
  $("issueMigrationStatus").textContent="移行前確認：発行履歴 "+p.events+"件 ／ 分割 "+p.partitions+"区画 ／ 次回発行番号 "+p.nextNumber+"。現行台帳との完全一致を確認しました。まだ台帳を書き換えていません。"
 });

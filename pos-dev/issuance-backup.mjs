@@ -125,3 +125,38 @@ export async function verifyIssuancePeriodBackup(full,ledger,registerId,controlT
  if(!same(current,incoming))throw Error("Issuance period backup differs from current register");
  return {identical:true,...issuanceBackupSummary(incoming,registerId,profile)}
 }
+
+// One portable file containing the existing independently verified period files.
+// Length framing avoids JSON string escaping, ZIP dependencies and filename
+// matching. It never replaces the underlying checksum/semantic validation.
+const PACKAGE_MAGIC="OGBIPK1\n",PACKAGE_HEADER_MAX=2*1024*1024;
+export async function isIssuancePackage(blob){
+ return blob instanceof Blob&&blob.size>=8&&await blob.slice(0,8).text()===PACKAGE_MAGIC
+}
+export function packIssuancePeriods(bundle,profile="standard"){
+ exact(bundle,["controlText","partTexts"]);
+ if(!Array.isArray(bundle.partTexts)||bundle.partTexts.length>issuanceCapacity(profile).events)throw Error("Invalid issuance package count");
+ const controlBytes=periodTextBytes(bundle.controlText),partBytes=bundle.partTexts.map(periodTextBytes);
+ validateIssuancePeriodTransport(controlBytes,partBytes,profile);
+ const header=JSON.stringify({format:"ogb-pos-issuance-package",version:1,controlBytes,partBytes}),headerBytes=encoder.encode(header);
+ if(headerBytes.length>PACKAGE_HEADER_MAX)throw Error("Issuance package header too large");
+ const length=new Uint8Array(4);new DataView(length.buffer).setUint32(0,headerBytes.length);
+ return new Blob([PACKAGE_MAGIC,length,headerBytes,bundle.controlText,...bundle.partTexts],{type:"application/octet-stream"})
+}
+export async function unpackIssuancePeriods(blob,profile="standard"){
+ if(!(await isIssuancePackage(blob))||blob.size<12)throw Error("Invalid issuance package signature");
+ const max=issuancePeriodTransportLimits(profile,issuanceCapacity(profile).events);
+ if(blob.size>12+PACKAGE_HEADER_MAX+max.controlBytes+max.aggregatePartBytes)throw Error("Issuance package exceeds transport limit");
+ const length=new DataView(await blob.slice(8,12).arrayBuffer()).getUint32(0);
+ if(length<1||length>PACKAGE_HEADER_MAX||12+length>blob.size)throw Error("Invalid issuance package header length");
+ const decoder=new TextDecoder("utf-8",{fatal:true}),raw=decoder.decode(await blob.slice(12,12+length).arrayBuffer()),header=JSON.parse(raw);
+ exact(header,["format","version","controlBytes","partBytes"]);
+ if(header.format!=="ogb-pos-issuance-package"||header.version!==1||raw!==JSON.stringify({format:header.format,version:1,controlBytes:header.controlBytes,partBytes:header.partBytes}))throw Error("Invalid issuance package header");
+ const info=validateIssuancePeriodTransport(header.controlBytes,header.partBytes,profile);
+ if(blob.size!==12+length+info.totalBytes)throw Error("Issuance package length mismatch");
+ let offset=12+length;
+ const read=async n=>{const result=decoder.decode(await blob.slice(offset,offset+n).arrayBuffer());offset+=n;return result};
+ const controlText=await read(header.controlBytes),partTexts=[];
+ for(const n of header.partBytes)partTexts.push(await read(n));
+ return {controlText,partTexts}
+}

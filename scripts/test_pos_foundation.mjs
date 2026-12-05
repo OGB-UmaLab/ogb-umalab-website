@@ -236,7 +236,7 @@ import {makeReturnIssuanceCandidate,validateReturnIssuanceCandidate} from '../po
  console.log("PASS return issuance lifecycle: separate return IDs, duplicate prevention, confirmed rounding, correction and replay");
 }
 
-import {encodeIssuanceBackup,decodeIssuanceBackup,issuanceBackupSummary,encodeIssuancePeriodBackup,decodeIssuancePeriodBackup,verifyIssuancePeriodBackup,issuancePeriodTransportLimits,validateIssuancePeriodTransport,ISSUANCE_BACKUP_FILE_BYTES} from '../pos-dev/issuance-backup.mjs';
+import {encodeIssuanceBackup,decodeIssuanceBackup,issuanceBackupSummary,encodeIssuancePeriodBackup,decodeIssuancePeriodBackup,verifyIssuancePeriodBackup,issuancePeriodTransportLimits,validateIssuancePeriodTransport,ISSUANCE_BACKUP_FILE_BYTES,packIssuancePeriods,unpackIssuancePeriods,isIssuancePackage} from '../pos-dev/issuance-backup.mjs';
 import {emptyCatalog,promoteTaxCatalog,appendCatalogIssuer} from '../pos-dev/catalog.mjs';
 import {emptyCashBook} from '../pos-dev/cashbook.mjs';
 {
@@ -661,4 +661,18 @@ import {readIssuanceOverview} from '../pos-dev/issuance-search.mjs';
  assert.throws(()=>validateIssuancePeriodTransport(1,Array(2001).fill(1)));
  assert.equal(validateIssuancePeriodTransport(1,Array(2001).fill(1),"load100k").files,2002);
  console.log("PASS issuance period transport: shared encode/decode/UI budgets, exact aggregate boundary and profile refusal");
+}
+
+{
+ const bundle={controlText:'管理😀"\\',partTexts:["分割1","分割2𠮷"]},blob=packIssuancePeriods(bundle);
+ assert.equal(await isIssuancePackage(blob),true);assert.deepEqual(await unpackIssuancePeriods(blob),bundle);
+ assert.equal(await isIssuancePackage(new Blob(["{}"])),false);
+ await assert.rejects(()=>unpackIssuancePeriods(blob.slice(0,blob.size-1)));
+ await assert.rejects(()=>unpackIssuancePeriods(new Blob([blob,"x"])));
+ const badHeader=new Uint8Array(await blob.slice(0,12).arrayBuffer());new DataView(badHeader.buffer).setUint32(8,0xffffffff);
+ await assert.rejects(()=>unpackIssuancePeriods(new Blob([badHeader,blob.slice(12)])));
+ await assert.rejects(()=>unpackIssuancePeriods(new Blob(["BAD",blob])));
+ const largeCount=packIssuancePeriods({controlText:"x",partTexts:Array(2001).fill("y")},"load100k");
+ await assert.rejects(()=>unpackIssuancePeriods(largeCount));assert.equal((await unpackIssuancePeriods(largeCount,"load100k")).partTexts.length,2001);
+ console.log("PASS issuance single package framing: Unicode, exact roundtrip, truncated/trailing/invalid header and profile refusal");
 }
