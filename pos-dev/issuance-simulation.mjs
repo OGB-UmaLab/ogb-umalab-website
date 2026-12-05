@@ -142,3 +142,48 @@ export function readIssuanceStorageSummary(ledger,resolve){
  const remainingEvents=MAX_EVENTS-usedEvents,remainingBytes=MAX_BYTES-usedBytes,ratio=Math.max(usedEvents/MAX_EVENTS,usedBytes/MAX_BYTES);
  return {environment:ENV,notice:NOTICE,usedEvents,remainingEvents,eventLimit:MAX_EVENTS,usedBytes,remainingBytes,byteLimit:MAX_BYTES,documents:state.documents.size,unresolvedOutputs,nextNumber:state.nextNumber,level:remainingEvents===0||remainingBytes===0?"full":ratio>=0.9?"critical":ratio>=0.8?"warning":"normal",eventMonths:[...months.values()].sort((a,b)=>a.month.localeCompare(b.month)),transactionMonths:[...transactionMonths.values()].sort((a,b)=>a.month.localeCompare(b.month)),storageMode:"single-ledger",automaticDeletion:false}
 }
+
+
+// Phase 89: read-only, lossless period partition. No storage relocation.
+const PERIOD_FORMAT="ogb-pos-issuance-period-simulation";
+async function periodDigest(value){
+ return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(value)))),b=>b.toString(16).padStart(2,"0")).join("")
+}
+export async function splitIssuancePeriods(ledger,resolve,{maxEvents=500}={}){
+ if(!Number.isSafeInteger(maxEvents)||maxEvents<1||maxEvents>MAX_EVENTS)throw Error("Invalid issuance period size");
+ const clean=validateIssuanceSimulation(ledger,resolve),parts=[];
+ let start=0,number=1,previous=null;
+ while(start<clean.events.length){
+  const month=jstDay(clean.events[start].command.at).slice(0,7);
+  let end=start+1;
+  while(end<clean.events.length&&end-start<maxEvents&&jstDay(clean.events[end].command.at).slice(0,7)===month)end++;
+  const events=clean.events.slice(start,end),firstNumber=number;
+  number+=events.filter(e=>e.document!==null).length;
+  const payload={format:PERIOD_FORMAT,version:1,registerId:clean.registerId,index:parts.length+1,month,startEvent:start+1,nextEvent:end+1,firstNumber,nextNumber:number,previous,events};
+  const checksum=await periodDigest(payload);
+  parts.push({payload,checksum});previous=checksum;start=end;
+ }
+ const payload={format:PERIOD_FORMAT,version:1,registerId:clean.registerId,maxEvents,totalEvents:clean.events.length,nextNumber:clean.nextNumber,ledgerChecksum:await periodDigest(clean),parts:parts.map(({payload:p,checksum})=>({index:p.index,month:p.month,startEvent:p.startEvent,nextEvent:p.nextEvent,firstNumber:p.firstNumber,nextNumber:p.nextNumber,checksum}))};
+ return {manifest:{payload,checksum:await periodDigest(payload)},parts}
+}
+export async function joinIssuancePeriods(bundle,registerId,resolve){
+ exact(bundle,["manifest","parts"]);exact(bundle.manifest,["payload","checksum"]);
+ const m=bundle.manifest.payload;
+ exact(m,["format","version","registerId","maxEvents","totalEvents","nextNumber","ledgerChecksum","parts"]);
+ if(m.format!==PERIOD_FORMAT||m.version!==1||m.registerId!==id(registerId)||!Number.isSafeInteger(m.maxEvents)||m.maxEvents<1||m.maxEvents>MAX_EVENTS||!Number.isSafeInteger(m.totalEvents)||m.totalEvents<0||m.totalEvents>MAX_EVENTS||!Array.isArray(m.parts)||!Array.isArray(bundle.parts)||m.parts.length!==bundle.parts.length||m.parts.length>m.totalEvents||await periodDigest(m)!==bundle.manifest.checksum)throw Error("Invalid issuance period manifest");
+ let events=[],number=1,previous=null;
+ for(let i=0;i<bundle.parts.length;i++){
+  const part=bundle.parts[i];exact(part,["payload","checksum"]);const p=part.payload;
+  exact(p,["format","version","registerId","index","month","startEvent","nextEvent","firstNumber","nextNumber","previous","events"]);
+  if(p.format!==PERIOD_FORMAT||p.version!==1||p.registerId!==registerId||p.index!==i+1||p.startEvent!==events.length+1||p.firstNumber!==number||p.previous!==previous||!Array.isArray(p.events)||p.events.length<1||p.events.length>m.maxEvents||p.nextEvent!==p.startEvent+p.events.length||p.nextEvent-1>m.totalEvents||size(p.events)>MAX_BYTES||p.events.some(e=>jstDay(e.command.at).slice(0,7)!==p.month)||await periodDigest(p)!==part.checksum)throw Error("Invalid issuance period or boundary");
+  number+=p.events.filter(e=>e.document!==null).length;
+  if(p.nextNumber!==number||!same(m.parts[i],{index:p.index,month:p.month,startEvent:p.startEvent,nextEvent:p.nextEvent,firstNumber:p.firstNumber,nextNumber:p.nextNumber,checksum:part.checksum}))throw Error("Issuance period sequence mismatch");
+  events.push(...p.events);previous=part.checksum;
+ }
+ if(events.length!==m.totalEvents||number!==m.nextNumber)throw Error("Incomplete issuance period history");
+ const ledger=validateIssuanceSimulation({...emptyIssuanceSimulation(registerId),nextNumber:number,events},resolve);
+ if(await periodDigest(ledger)!==m.ledgerChecksum)throw Error("Issuance period ledger checksum mismatch");
+ const expected=await splitIssuancePeriods(ledger,resolve,{maxEvents:m.maxEvents});
+ if(!same(expected,bundle))throw Error("Noncanonical issuance period partition");
+ return ledger
+}

@@ -336,3 +336,34 @@ import {readIssuanceStorageSummary} from '../pos-dev/issuance-simulation.mjs';
  const forged=JSON.parse(old);forged.nextNumber++;assert.throws(()=>readIssuanceStorageSummary(forged,resolve));
  console.log("PASS issuance storage summary: exact UTF-8 capacity, independent transaction/event months, unresolved output and tamper refusal");
 }
+
+
+import {splitIssuancePeriods,joinIssuancePeriods} from '../pos-dev/issuance-simulation.mjs';
+{
+ const at="2026-12-31T14:59:00.000Z",later="2026-12-31T15:00:00.000Z",last="2027-02-01T01:00:00.000Z",registrationEvidence={environment:"issuance-simulation",status:"registered",registrationNumber:invoiceIssuer.registrationNumber,validFrom:"2026-01-01",validThrough:null,checkedAt:at,reference:"synthetic fixture only"};
+ const originalEntry={sequence:1,event:roundingSale},resolve=()=>({entry:originalEntry,issuerHistory:ih,registrationEvidence});
+ const issue={requestId:crypto.randomUUID(),type:"issue",at,transactionId:roundingSale.id,mode:"standard",recipient:"架空購入者"};
+ let ledger=emptyIssuanceSimulation(registerId);
+ const empty=await splitIssuancePeriods(ledger,resolve);assert.deepEqual(await joinIssuancePeriods(empty,registerId,resolve),ledger);
+ const apply=command=>{ledger=applyIssuanceSimulation(ledger,command,"issuance-simulation-verified",resolve).ledger};
+ apply(issue);
+ const output={requestId:crypto.randomUUID(),type:"output",at:later,documentId:issue.requestId,medium:"paper-simulation"};apply(output);
+ apply({requestId:crypto.randomUUID(),type:"delivered",at:last,documentId:issue.requestId,outputRequestId:output.requestId,confirmation:"simulated-delivery-confirmed"});
+ const correction={requestId:crypto.randomUUID(),type:"correct",at:last,documentId:issue.requestId,recipient:"訂正購入者",reason:"宛名訂正"};apply(correction);
+ const old=JSON.stringify(ledger),bundle=await splitIssuancePeriods(ledger,resolve,{maxEvents:1});
+ assert.deepEqual(bundle.parts.map(p=>p.payload.month),["2026-12","2027-01","2027-02","2027-02"]);
+ assert.deepEqual(bundle.parts.map(p=>p.payload.firstNumber),[1,2,2,2]);
+ const restored=await joinIssuancePeriods(JSON.parse(JSON.stringify(bundle)),registerId,resolve);assert.deepEqual(restored,ledger);
+ assert.equal(readIssuanceSimulation(restored,resolve).documents[1].document.revisionOf,issue.requestId);
+ assert.equal(readIssuanceStorageSummary(restored,resolve).unresolvedOutputs,0);assert.equal(JSON.stringify(ledger),old);
+ const grouped=await splitIssuancePeriods(ledger,resolve);assert.equal(grouped.parts.length,3);assert.deepEqual(await joinIssuancePeriods(grouped,registerId,resolve),ledger);
+ for(const mutate of [b=>b.parts.pop(),b=>b.parts.push(b.parts[0]),b=>b.parts.reverse(),b=>b.parts[1]=b.parts[0],b=>b.parts[0].payload.events[0].document.recipient="改変",b=>b.manifest.payload.nextNumber++,b=>b.parts[1].payload.previous=null]){
+  const copy=structuredClone(bundle);mutate(copy);await assert.rejects(()=>joinIssuancePeriods(copy,registerId,resolve));
+ }
+ await assert.rejects(()=>joinIssuancePeriods(bundle,crypto.randomUUID(),resolve));
+ await assert.rejects(()=>joinIssuancePeriods(bundle,registerId,()=>null));
+ await assert.rejects(()=>splitIssuancePeriods(ledger,resolve,{maxEvents:0}));
+ const pending=applyIssuanceSimulation(ledger,{requestId:crypto.randomUUID(),type:"output",at:last,documentId:correction.requestId,medium:"paper-simulation"},"issuance-simulation-verified",resolve).ledger;
+ assert.equal(readIssuanceStorageSummary(await joinIssuancePeriods(await splitIssuancePeriods(pending,resolve),registerId,resolve),resolve).unresolvedOutputs,1);
+ console.log("PASS issuance period codec: JST boundary, month and event chunks, sequential numbering, cross-period correction/output, lossless replay and missing/duplicate/reordered/tampered/foreign rejection");
+}
