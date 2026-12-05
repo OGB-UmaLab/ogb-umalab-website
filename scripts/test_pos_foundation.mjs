@@ -388,3 +388,28 @@ import {splitIssuancePeriods,joinIssuancePeriods} from '../pos-dev/issuance-simu
  assert.equal(readIssuanceStorageSummary(await joinIssuancePeriods(await splitIssuancePeriods(pending,resolve),registerId,resolve),resolve).unresolvedOutputs,1);
  console.log("PASS issuance period codec: JST boundary, month and event chunks, sequential numbering, cross-period correction/output, lossless replay and missing/duplicate/reordered/tampered/foreign rejection");
 }
+
+import {readVerifiedIssuanceSnapshot} from '../pos-dev/issuance-simulation.mjs';
+{
+ const at="2026-12-03T01:00:00.000Z",registrationEvidence={environment:"issuance-simulation",status:"registered",registrationNumber:invoiceIssuer.registrationNumber,validFrom:"2026-01-01",validThrough:null,checkedAt:at,reference:"synthetic fixture only"};
+ const entry={sequence:1,event:roundingSale};let calls=0;const resolve=()=>{calls++;return {entry,issuerHistory:ih,registrationEvidence}};
+ const confirm="issuance-simulation-verified",issue={requestId:crypto.randomUUID(),type:"issue",at,transactionId:roundingSale.id,mode:"standard",recipient:"架空購入者"};
+ const ledger=applyIssuanceSimulation(emptyIssuanceSimulation(registerId),issue,confirm,resolve).ledger;
+ for(let i=0;i<999;i++){
+  const output={requestId:crypto.randomUUID(),type:"output",at,documentId:issue.requestId,medium:"paper-simulation"};
+  ledger.events.push({command:output,document:null},{command:{requestId:crypto.randomUUID(),type:i%2?"unknown":"delivered",at,documentId:issue.requestId,outputRequestId:output.requestId,confirmation:i%2?"simulated-delivery-unknown":"simulated-delivery-confirmed"},document:null});
+ }
+ const pending={requestId:crypto.randomUUID(),type:"output",at,documentId:issue.requestId,medium:"paper-simulation"};ledger.events.push({command:pending,document:null});
+ assert.equal(ledger.events.length,2000);
+ const old=JSON.stringify(ledger),start=performance.now();calls=0;
+ const snap=readVerifiedIssuanceSnapshot(ledger,resolve);assert.equal(calls,1);assert.deepEqual(snap.ledger,ledger);assert.equal(snap.view.documents[0].outputs.length,1000);assert.equal(snap.view.documents[0].outputs.at(-1).resolution,null);
+ calls=0;const history=readIssuanceDocumentHistory(ledger,resolve,issue.requestId);assert.equal(calls,1);assert.equal(history.events.length,2000);assert.equal(history.selected.outputCount,1000);
+ calls=0;const retry=applyIssuanceSimulation(ledger,pending,confirm,resolve);assert.equal(calls,1);assert.equal(retry.duplicate,true);assert.deepEqual(retry.ledger,ledger);
+ const summary=readIssuanceStorageSummary(ledger,resolve);assert.equal(summary.level,"full");assert.equal(summary.remainingEvents,0);assert.equal(summary.unresolvedOutputs,1);
+ assert.throws(()=>previewIssuanceSimulation(ledger,{...pending,requestId:crypto.randomUUID()},resolve),/capacity/);
+ assert.throws(()=>applyIssuanceSimulation(ledger,{...pending,at:"2026-12-04T01:00:00.000Z"},confirm,resolve),/conflict/);
+ const invalid=structuredClone(ledger);invalid.events[2].command.outputRequestId=crypto.randomUUID();assert.throws(()=>readVerifiedIssuanceSnapshot(invalid,resolve));
+ const bad=structuredClone(ledger);bad.events[2].command.documentId=crypto.randomUUID();assert.throws(()=>readIssuanceDocumentHistory(bad,resolve,issue.requestId));
+ assert.equal(JSON.stringify(ledger),old);
+ console.log("PASS issuance replay 2000 events: one candidate resolution per read/history/retry, output ordering, pending, capacity and corruption; elapsed "+Math.round(performance.now()-start)+" ms");
+}

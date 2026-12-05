@@ -1,6 +1,6 @@
 // Read-only search and history for the isolated issuance simulation.
 // Search the replay-validated documents, never a caller-supplied unchecked index.
-import {readIssuanceSimulation,validateIssuanceSimulation} from "./issuance-simulation.mjs";
+import {readIssuanceSimulation,readVerifiedIssuanceSnapshot} from "./issuance-simulation.mjs";
 const NOTICE="練習用・発行不可",ENV="issuance-simulation",UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const FILTERS=["query","recipient","documentNumber","transactionId","mode","status","delivery","transactionFrom","transactionTo","issueFrom","issueTo","minAmount","maxAmount","page","pageSize"];
 function date(v){if(typeof v!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(v)||!Number.isFinite(Date.parse(v+"T00:00:00Z"))||new Date(v+"T00:00:00Z").toISOString().slice(0,10)!==v)throw Error("Invalid search date");return v}
@@ -40,7 +40,7 @@ export function searchIssuanceSimulation(ledger,resolve,input={}){
 }
 export function readIssuanceDocumentHistory(ledger,resolve,documentId){
  if(typeof documentId!=="string"||!UUID.test(documentId))throw Error("Invalid document ID");
- const clean=validateIssuanceSimulation(ledger,resolve),view=readIssuanceSimulation(clean,resolve),selected=view.documents.find(r=>r.document.documentId===documentId);
+ const {ledger:clean,view}=readVerifiedIssuanceSnapshot(ledger,resolve),selected=view.documents.find(r=>r.document.documentId===documentId);
  if(!selected)throw Error("Issuance document not found");
  const chain=view.documents.filter(r=>r.document.transactionId===selected.document.transactionId),ids=new Set(chain.map(r=>r.document.documentId));
  const events=clean.events.filter(e=>e.document?ids.has(e.document.documentId):ids.has(e.command.documentId));

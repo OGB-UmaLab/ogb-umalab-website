@@ -51,7 +51,7 @@ function cleanCommand(v){
  return out
 }
 export function emptyIssuanceSimulation(registerId){return {version:1,environment:ENV,notice:NOTICE,registerId:id(registerId),nextNumber:1,events:[]}}
-function buildState(registerId){return {registerId,nextNumber:1,documents:new Map(),latest:new Map(),requests:new Map(),outputs:new Map(),events:[],lastAt:null}}
+function buildState(registerId){return {registerId,nextNumber:1,documents:new Map(),latest:new Map(),requests:new Map(),outputs:new Map(),outputsByDocument:new Map(),pendingByDocument:new Map(),events:[],lastAt:null}}
 function requireCurrent(state,docId){
  const row=state.documents.get(docId);
  if(!row||row.cancelled||state.latest.get(row.document.transactionId)!==docId)throw Error("Document is not current");
@@ -74,7 +74,7 @@ function execute(state,command,resolve){
  }else if(c.type==="correct"){
   const row=requireCurrent(state,c.documentId),old=row.document;
   if(c.recipient===old.recipient)throw Error("Correction must change recipient");
-  if(Array.from(state.outputs.values()).some(o=>o.documentId===c.documentId&&!o.resolution))throw Error("Resolve pending output before correction");
+  if(state.pendingByDocument.has(c.documentId))throw Error("Resolve pending output before correction");
   const candidate=makeCandidate({...c,transactionId:old.transactionId,mode:old.mode,...(old.mode==="return"?{roundingConfirmation:old.draft.roundingConfirmation}:{})},state.registerId,resolve);
   // Corrections must retain the original financial and issuer snapshot. A change
   // of issuer or any original transaction amount requires a separate reviewed flow.
@@ -83,15 +83,19 @@ function execute(state,command,resolve){
   document=addDocument(state,c,candidate,c.documentId)
  }else if(c.type==="output"){
   requireCurrent(state,c.documentId);
-  if(Array.from(state.outputs.values()).some(o=>o.documentId===c.documentId&&!o.resolution))throw Error("Resolve pending output before retry");
-  state.outputs.set(c.requestId,{documentId:c.documentId,resolution:null})
+  if(state.pendingByDocument.has(c.documentId))throw Error("Resolve pending output before retry");
+  const output={documentId:c.documentId,resolution:null};
+  state.outputs.set(c.requestId,output);
+  if(!state.outputsByDocument.has(c.documentId))state.outputsByDocument.set(c.documentId,[]);
+  state.outputsByDocument.get(c.documentId).push([c.requestId,output]);
+  state.pendingByDocument.set(c.documentId,c.requestId)
  }else if(c.type==="delivered"||c.type==="unknown"){
   requireCurrent(state,c.documentId);const output=state.outputs.get(c.outputRequestId);
-  if(!output||output.documentId!==c.documentId||output.resolution)throw Error("No unresolved matching output request");
-  output.resolution=c.type
+  if(!output||output.documentId!==c.documentId||output.resolution||state.pendingByDocument.get(c.documentId)!==c.outputRequestId)throw Error("No unresolved matching output request");
+  output.resolution=c.type;state.pendingByDocument.delete(c.documentId)
  }else if(c.type==="cancel"){
   const row=requireCurrent(state,c.documentId);
-  if(Array.from(state.outputs.values()).some(o=>o.documentId===c.documentId&&(!o.resolution||o.resolution==="delivered"||o.resolution==="unknown")))throw Error("Output history requires reviewed cancellation");
+  if(state.outputsByDocument.has(c.documentId))throw Error("Output history requires reviewed cancellation");
   row.cancelled=true // latest is deliberately retained; number and transaction cannot be reused.
  }
  const event={command:c,document};state.events.push(event);state.requests.set(c.requestId,event);state.lastAt=c.at;return event
@@ -119,13 +123,18 @@ export function previewIssuanceSimulation(ledger,command,resolve){
 export function applyIssuanceSimulation(ledger,command,confirmation,resolve){
  if(confirmation!=="issuance-simulation-verified")throw Error("Explicit simulation confirmation required");
  const state=replay(ledger,resolve),c=cleanCommand(command),prior=state.requests.get(c.requestId);
- if(prior){if(!same(prior.command,c))throw Error("Issuance request ID conflict");return {ledger:validateIssuanceSimulation(ledger,resolve),event:prior,duplicate:true}}
+ if(prior){if(!same(prior.command,c))throw Error("Issuance request ID conflict");return {ledger:checkedNextLedger(state),event:prior,duplicate:true}}
  if(state.events.length>=MAX_EVENTS)throw Error("Issuance event capacity reached");
  const event=execute(state,c,resolve),next=checkedNextLedger(state);return {ledger:next,event,duplicate:false}
 }
-export function readIssuanceSimulation(ledger,resolve){
+function viewFromReplay(s){
+ return {environment:ENV,notice:NOTICE,nextNumber:s.nextNumber,documents:Array.from(s.documents.values(),r=>({document:r.document,status:r.cancelled?"cancelled":s.latest.get(r.document.transactionId)!==r.document.documentId?"superseded":"current",outputs:(s.outputsByDocument.get(r.document.documentId)??[]).map(([requestId,o])=>({requestId,resolution:o.resolution}))}))}
+}
+export function readIssuanceSimulation(ledger,resolve){return viewFromReplay(replay(ledger,resolve))}
+// The raw ledger and view are produced by one semantic replay, not an unchecked cache.
+export function readVerifiedIssuanceSnapshot(ledger,resolve){
  const s=replay(ledger,resolve);
- return {environment:ENV,notice:NOTICE,nextNumber:s.nextNumber,documents:Array.from(s.documents.values(),r=>({document:r.document,status:r.cancelled?"cancelled":s.latest.get(r.document.transactionId)!==r.document.documentId?"superseded":"current",outputs:Array.from(s.outputs.entries()).filter(([,o])=>o.documentId===r.document.documentId).map(([requestId,o])=>({requestId,resolution:o.resolution}))}))}
+ return {ledger:{...emptyIssuanceSimulation(s.registerId),nextNumber:s.nextNumber,events:s.events},view:viewFromReplay(s)}
 }
 
 export function readIssuanceStorageSummary(ledger,resolve){

@@ -1,7 +1,7 @@
 // Development-only transactional journal. Do not deploy for actual sales.
 // One register, one pending cash operation, no remote or card/QR payment.
 import {makeCashSale,validateSale,makeCashReversal,makeCashPartialReversal,validateCashPartialReversal,readReturnBalance,makeTaxCashSale,validateTaxCashSale,makeTaxCashPartialReversal,validateTaxCashPartialReversal,readTaxReturnBalance,validatePracticeDocumentRecord,practiceArchiveShape,practiceStorageArchiveShape,PRACTICE_STORAGE_LIMITS,practiceLongStorageArchiveShape,PRACTICE_LONG_STORAGE_LIMITS,mergePracticeArchive,encodePracticeArchive,decodePracticeArchive,searchPracticeArchive,PRACTICE_ARCHIVE_LIMITS,PRACTICE_PART_LIMITS,encodePracticeArchiveParts,decodePracticeArchiveParts,PRACTICE_VOLUME_LIMITS,encodePracticeArchiveVolumes,decodePracticeArchiveVolumes} from "./core.mjs";
-import {emptyIssuanceSimulation,validateIssuanceSimulation,previewIssuanceSimulation,applyIssuanceSimulation,readIssuanceSimulation,readIssuanceStorageSummary} from "./issuance-simulation.mjs";
+import {emptyIssuanceSimulation,previewIssuanceSimulation,applyIssuanceSimulation,readVerifiedIssuanceSnapshot,readIssuanceStorageSummary} from "./issuance-simulation.mjs";
 import {encodeIssuanceBackup,decodeIssuanceBackup,validateIssuanceBackupPayload,issuanceBackupSummary,encodeIssuancePeriodBackup,decodeIssuancePeriodBackup} from "./issuance-backup.mjs";
 import {searchIssuanceSimulation,readIssuanceDocumentHistory} from "./issuance-search.mjs";
 import {BACKUP_LIMITS,validateSnapshot,planRestore} from "./backup.mjs";
@@ -435,7 +435,8 @@ function issuanceRead(c,s,command,evidence,fn){
    if(!queue.length){
     catalogRead(c,cat=>{
      const resolve=(transactionId,at)=>({...contexts.get(transactionId),issuerHistory:cat.issuerHistory??[],registrationEvidence:proofs.get(key(transactionId,at))??null});
-     fn(validateIssuanceSimulation(ledger,resolve),resolve,layout)
+     // Every consumer below performs its own full semantic replay exactly once.
+     fn(ledger,resolve,layout)
     });return
    }
    const transactionId=queue.shift();c.request(c.e.get(transactionId),row=>{
@@ -460,7 +461,7 @@ function issuanceGate(c,s,fn){
  if(!experimentalIssuance||s.pending)throw error("Issuance simulation unavailable or cash operation pending");
  cashRead(c,book=>{if(book.pending)throw error("Pending cash movement");fn()})
 }
-function readIssuanceLedger(){return transact("readonly",(c,s)=>issuanceRead(c,s,null,undefined,(ledger,resolve)=>c.done({ledger,view:readIssuanceSimulation(ledger,resolve)})))}
+function readIssuanceLedger(){return transact("readonly",(c,s)=>issuanceRead(c,s,null,undefined,(ledger,resolve)=>c.done(readVerifiedIssuanceSnapshot(ledger,resolve))))}
 async function previewIssuanceCommand(command,{registrationEvidence}={}){
  issuancePreview=null;const revision=++issuanceRevision,input=structuredClone(command),proof=registrationEvidence===undefined?undefined:structuredClone(registrationEvidence);
  const plan=await transact("readonly",(c,s)=>issuanceGate(c,s,()=>issuanceRead(c,s,input,proof,(ledger,resolve)=>c.done({ledger,preview:previewIssuanceSimulation(ledger,input,resolve)}))));
