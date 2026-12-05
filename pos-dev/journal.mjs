@@ -464,29 +464,41 @@ function issuanceRead(c,s,command,evidence,fn){
    if(proofs.has(k)&&evidence!==undefined&&!equal(proofs.get(k),evidence))throw error("Simulated registration evidence conflict");
    if(!proofs.has(k))proofs.set(k,evidence??null)
   }
-  const queue=[...ids];let cursor=0;const next=()=>{
+  // Queue a bounded number of primary-key reads at once, rather than round
+  // trips for each individual sale. Keep the same transaction and validators;
+  // do not cache source records or read unrelated entries.
+  const queue=[...ids],SOURCE_BATCH=128;let cursor=0;
+  const next=()=>{
    if(cursor===queue.length){
+    if(contexts.size!==queue.length)throw error("Incomplete issuance source lookup");
     catalogRead(c,cat=>{
      const resolve=(transactionId,at)=>({...contexts.get(transactionId),issuerHistory:cat.issuerHistory??[],registrationEvidence:proofs.get(key(transactionId,at))??null});
      // Every consumer below performs its own full semantic replay exactly once.
      fn(ledger,resolve,layout)
     });return
    }
-   const transactionId=queue[cursor++];c.request(c.e.get(transactionId),row=>{
-    if(!row)throw error("Original committed transaction missing");
-    stored(c,registerId,row,entry=>{
-     if(entry.event.id!==transactionId||entry.sequence>=s.nextSequence)throw error("Invalid committed transaction for issuance");
-     if(entry.event.kind==="sale"){contexts.set(transactionId,{entry});next();return}
-     returnHistory(c,registerId,entry.event.originalId,(sale,rows)=>{
-      c.request(c.e.get(sale.id),originalRow=>{
-       const originalEntry=envelope(originalRow,registerId);
-       if(originalEntry.sequence>=entry.sequence||!rows.some(r=>r.sequence===entry.sequence&&equal(r.event,entry.event)))throw error("Return issuance history mismatch");
-       const priorReturnEntries=rows.filter(r=>r.sequence<entry.sequence);
-       contexts.set(transactionId,{entry,originalEntry:{sequence:originalEntry.sequence,event:sale},priorReturnEntries});next()
+   const end=Math.min(cursor+SOURCE_BATCH,queue.length);let remaining=end-cursor;
+   const complete=(transactionId,context)=>{
+    if(contexts.has(transactionId))throw error("Duplicate issuance source context");
+    contexts.set(transactionId,context);if(--remaining===0)next()
+   };
+   while(cursor<end){
+    const transactionId=queue[cursor++];c.request(c.e.get(transactionId),row=>{
+     if(!row)throw error("Original committed transaction missing");
+     stored(c,registerId,row,entry=>{
+      if(entry.event.id!==transactionId||entry.sequence>=s.nextSequence)throw error("Invalid committed transaction for issuance");
+      if(entry.event.kind==="sale"){complete(transactionId,{entry});return}
+      returnHistory(c,registerId,entry.event.originalId,(sale,rows)=>{
+       c.request(c.e.get(sale.id),originalRow=>{
+        const originalEntry=envelope(originalRow,registerId);
+        if(originalEntry.sequence>=entry.sequence||!rows.some(r=>r.sequence===entry.sequence&&equal(r.event,entry.event)))throw error("Return issuance history mismatch");
+        const priorReturnEntries=rows.filter(r=>r.sequence<entry.sequence);
+        complete(transactionId,{entry,originalEntry:{sequence:originalEntry.sequence,event:sale},priorReturnEntries})
+       })
       })
      })
     })
-   })
+   }
   };next()
  })
 }

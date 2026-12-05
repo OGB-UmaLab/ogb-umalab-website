@@ -153,7 +153,25 @@ const issuanceResult=await p.evaluate(async()=>{
  if(!(await independent.verifyIssuancePeriods(distinctPacked.controlText,distinctPacked.partTexts)).identical)throw Error("Independent documents restore mismatch");
  const ss=await independent.readIssuanceStorage(),found=await independent.searchIssuanceDocuments({recipient:"独立帳票 1000"});
  if(ss.eventLimit!==50000||ss.documents!==1000||ss.usedEvents!==3000||found.matches!==1||found.rows[0].number!==1000)throw Error("Independent source lookup mismatch");
- independent.close();console.log("PASS isolated 50k profile IndexedDB: 1000 independent committed sales, 3000 events, exact restore and search");
+ // A missing or invalid source in the middle of a later batch must reject
+ // the whole result. This modifies only the isolated synthetic test database.
+ const sourceRow=distinctEntries[511],sourceKey=sourceRow.event.id;
+ const alterSource=(operation)=>new Promise((resolve,reject)=>{
+  const r=indexedDB.open(independentOpts.name,5);r.onerror=()=>reject(r.error);r.onsuccess=()=>{
+   const raw=r.result,tx=raw.transaction("events","readwrite"),store=tx.objectStore("events");operation(store);
+   tx.oncomplete=()=>{raw.close();resolve()};tx.onabort=()=>{raw.close();reject(tx.error)}
+  }
+ });
+ await alterSource(store=>store.delete(sourceKey));
+ await reject(()=>independent.readIssuanceDashboard({recipient:"独立帳票 1000"}));
+ await reject(()=>independent.previewIssuanceCommand({requestId:crypto.randomUUID(),type:"correct",at,documentId:found.rows[0].documentId,recipient:"不正検出",reason:"試験"},eo));
+ await alterSource(store=>store.put(sourceRow));
+ const badSource=structuredClone(sourceRow);badSource.event.cart.total++;
+ await alterSource(store=>store.put(badSource));
+ await reject(()=>independent.readIssuanceDashboard({recipient:"独立帳票 1000"}));
+ await alterSource(store=>store.put(sourceRow));
+ if(!(await independent.verifyIssuancePeriods(distinctPacked.controlText,distinctPacked.partTexts)).identical)throw Error("Source batch repair mismatch");
+ independent.close();console.log("PASS isolated 50k profile IndexedDB: 1000 independent committed sales, 3000 events, exact restore and search, missing and corrupted later-batch source rejection");
  const highest="load100k",highestOpts={...opts,name:"ogb-pos-development-tax-issuance-load100k-browser",experimentalIssuanceCapacity:highest};
  await reject(()=>openJournal({...highestOpts,experimentalIssuanceCapacity:"load50k"}));
  await reject(()=>openJournal({...independentOpts,experimentalIssuanceCapacity:highest}));
