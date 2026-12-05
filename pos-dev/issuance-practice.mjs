@@ -95,7 +95,7 @@ async function start(){
 }
 $("issueInitialize").onclick=task(async()=>{if(db||restorePlan||localStorage.getItem(marker)!==null)throw Error("初期化済み、または復旧が必要です");if(!confirm("架空取引専用の新規台帳を作成しますか？"))return;localStorage.setItem(marker,"initializing");$("issueSetup").hidden=true;db=await openJournal(opts);await configure();await refresh();localStorage.setItem(marker,"initialized");locked=false;notice("試験台帳を作成しました。")});
 async function refresh(){
- currentFingerprint=null;
+ clearBackupDownload();currentFingerprint=null;
  const state=await db.recover(),cash=await db.readCash(),last=cash.book.days.at(-1);
  closedDay=!!last?.close;
  $("issueCashStatus").textContent=last?last.date+" ／ "+(last.close?"締め済み":"営業中")+" ／ 試験現金 "+yen(cash.totals.expected):"試験営業日未開始";
@@ -275,7 +275,11 @@ async function downloadTransfer(kind){
 $("issueTransferSales").onclick=task(()=>downloadTransfer("sales"));$("issueTransferStock").onclick=task(()=>downloadTransfer("stock"));
 // Restore plan is UI-local; input changes discard it. The backend also
 // revalidates the complete payload and pristine target in its write transaction.
-let periodUrls=[];
+let periodUrls=[],singleBackupUrl=null;
+function clearBackupDownload(){
+ if(singleBackupUrl)URL.revokeObjectURL(singleBackupUrl);
+ singleBackupUrl=null;const a=$("issueBackupRetry");a.removeAttribute("href");a.removeAttribute("download");a.hidden=true
+}
 function clearPeriodDownloads(){for(const url of periodUrls)URL.revokeObjectURL(url);periodUrls=[];$("issuePeriodDownloads").replaceChildren()}
 function backupNotice(v){$("issueBackupStatus").textContent=v}
 $("issueBackupJump").onclick=()=>{$("issueBackupPanel").scrollIntoView({block:"start"});$("issueBackupSave").focus()};
@@ -315,19 +319,28 @@ const verifySelected=f=>f.mode==="period"?db.verifyIssuancePeriods(f.controlText
 const previewSelected=f=>f.mode==="period"?db.previewIssuancePeriodsRestore(f.controlText,f.partTexts,{password:f.password}):db.previewIssuanceSimulationRestore(f.text,{password:f.password});
 function describe(s){return "取引 "+s.transactions+"件 ／ 帳票 "+s.documents+"件 ／ 発行履歴 "+s.issuanceEvents+"件 ／ 次回発行番号 "+s.nextNumber+" ／ 未確認出力 "+s.unresolvedOutputs+"件"+(s.pendingId||s.cashPendingId?" ／ 未確定現金処理あり":"")}
 function downloadBackup(blob){
- const url=URL.createObjectURL(blob),a=el("a");
- a.href=url;a.download="OGB-POS-ISSUANCE-PRACTICE-"+day()+"-"+crypto.randomUUID()+".ogbpos";document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)
+ clearBackupDownload();
+ const a=$("issueBackupRetry");
+ singleBackupUrl=URL.createObjectURL(blob);
+ a.href=singleBackupUrl;a.download="OGB-POS-ISSUANCE-PRACTICE-"+day()+"-"+crypto.randomUUID()+".ogbpos";
+ a.hidden=false;
+ a.click()
 }
 const saveBackup=backupTask(async()=>{
+ clearBackupDownload();clearPeriodDownloads();backupNotice("");
  discard();discardRestore();if(!db||locked)throw Error("台帳が利用できません");
+ const active=db;
  const password=passwordOf("issueBackupPassword");if((password??"")!==$("issueBackupRepeat").value)throw Error("保存パスワードが一致しません");
  if(!password&&!confirm("暗号化なしで試験バックアップを保存しますか？"))return;
- const bundle=await db.exportIssuancePeriods({password}),blob=packIssuancePeriods(bundle);downloadBackup(blob);backupNotice("バックアップファイル1件（"+nf.format(blob.size)+"バイト）の保存操作を実行しました。実際の保存先を確認し、保存したファイルで照合してください。")
+ backupNotice("バックアップファイルを作成しています。");
+ const bundle=await active.exportIssuancePeriods({password}),blob=packIssuancePeriods(bundle);
+ if(db!==active||locked)throw Error("台帳の状態が変わりました。再読込してください");
+ downloadBackup(blob);backupNotice("バックアップファイル1件（"+nf.format(blob.size)+"バイト）の保存操作を実行しました。実際の保存先を確認し、保存したファイルで照合してください。受け取れなかった場合は、同じファイルを再保存できます。")
 });
 $("issueBackupSave").onclick=saveBackup;
 $("issueBackupQuickSave").onclick=saveBackup;
 $("issuePeriodSave").onclick=backupTask(async()=>{
- discard();discardRestore();clearPeriodDownloads();if(!db||locked)throw Error("台帳が利用できません");
+ clearBackupDownload();discard();discardRestore();clearPeriodDownloads();if(!db||locked)throw Error("台帳が利用できません");
  const password=passwordOf("issueBackupPassword");if((password??"")!==$("issueBackupRepeat").value)throw Error("保存パスワードが一致しません");
  if(!password&&!confirm("暗号化なしで期間別試験バックアップを作成しますか？"))return;
  const bundle=await db.exportIssuancePeriods({password}),prefix="OGB-POS-ISSUANCE-PERIOD-"+day()+"-"+crypto.randomUUID();
@@ -388,9 +401,9 @@ $("issueRestoreApply").onclick=backupTask(async()=>{
 $("issueBackupMode").addEventListener("change",()=>{const period=$("issueBackupMode").value==="period";$("issueSingleFileLabel").hidden=period;$("issuePeriodControlLabel").hidden=!period;$("issuePeriodPartsLabel").hidden=!period;discardRestore();backupNotice("")});
 for(const id of ["issueBackupFile","issueBackupReadPassword","issuePeriodControlFile","issuePeriodPartFiles"])$(id).addEventListener("input",()=>{discardRestore();backupNotice("")});
 // Do not reuse an open journal or stale confirmation after page navigation.
-window.addEventListener("pagehide",()=>{clearPeriodDownloads();locked=true;db?.close();db=null;plan=null;restorePlan=null;migrationPlan=null;storageInfo=null;clearPrint();clearTransfer();sync()});
+window.addEventListener("pagehide",()=>{clearBackupDownload();clearPeriodDownloads();locked=true;db?.close();db=null;plan=null;restorePlan=null;migrationPlan=null;storageInfo=null;clearPrint();clearTransfer();sync()});
 window.addEventListener("pageshow",e=>{if(e.persisted)location.reload()});
-window.addEventListener("storage",e=>{if(e.key===marker&&e.newValue!=="initialized"){locked=true;db?.close();db=null;discardRestore();discard();$("issueSetup").hidden=true;notice("別画面で台帳状態が変更されました。再読み込みしてください。");sync()}});
+window.addEventListener("storage",e=>{if(e.key===marker&&e.newValue!=="initialized"){clearBackupDownload();clearPeriodDownloads();locked=true;db?.close();db=null;discardRestore();discard();$("issueSetup").hidden=true;notice("別画面で台帳状態が変更されました。再読み込みしてください。");sync()}});
 window.addEventListener("storage",e=>{if(e.key===printPreferenceKey&&!busy){discard();loadPrintPreferences()}if(e.key===backupCheckKey||e.key===backupCountsKey){currentFingerprint=null;renderBackupReminder()}});
 loadPrintPreferences();
 await task(start)();

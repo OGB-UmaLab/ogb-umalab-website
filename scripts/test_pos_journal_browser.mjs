@@ -457,6 +457,14 @@ console.log("PASS "+name+" issuance storage summary: counts, bytes, event/transa
 const ipw="issuance-ui-backup-password";await iu.locator("#issueBackupPassword").fill(ipw);await iu.locator("#issueBackupRepeat").fill("mismatch-password");await iu.locator("#issueBackupSave").click();await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("一致しません"));
 await iu.locator("#issueBackupPassword").fill(ipw);await iu.locator("#issueBackupRepeat").fill(ipw);const iDownload=iu.waitForEvent("download");await iu.locator("#issueBackupSave").click();const iFile=await iDownload,iBytes=await fs.readFile(await iFile.path()),iInput={name:iFile.suggestedFilename(),mimeType:"application/octet-stream",buffer:iBytes};
 assert.match(iInput.name,/\.ogbpos$/);assert.equal(iBytes.subarray(0,8).toString(),"OGBIPK1\n");
+await iu.locator("#issueBackupRetry").waitFor({state:"visible"});
+const retryDownload=iu.waitForEvent("download");await iu.locator("#issueBackupRetry").click();const retryFile=await retryDownload;
+assert.equal(retryFile.suggestedFilename(),iInput.name);assert.deepEqual(await fs.readFile(await retryFile.path()),iBytes);
+assert.equal(await iu.locator("#issueBackupPassword").inputValue(),"");
+await iu.locator("#issueRefresh").click();await iu.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("保存状態を再確認しました"));
+assert.equal(await iu.locator("#issueBackupRetry").isHidden(),true);
+assert.equal(await iu.locator("#issueBackupRetry").getAttribute("href"),null);
+console.log("PASS "+name+" backup retry: same encrypted bytes, cleared password, invalidated on refresh");
 async function issueBackupInput(page,password=ipw){await page.locator("#issueBackupFile").setInputFiles(iInput);await page.locator("#issueBackupReadPassword").fill(password)}
 await issueBackupInput(iu);await iu.locator("#issueBackupVerify").click();await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("完全一致を確認"));await issueBackupInput(iu);await iu.locator("#issueRestoreCheck").click();await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("処理を中止"));assert.equal(await iu.locator("#issueRestoreApply").isDisabled(),true);
 const freshIssueContext=await b.newContext(),fi=await freshIssueContext.newPage();fi.on("dialog",dialog=>dialog.accept());await fi.goto(origin+"/pos-dev/issuance-practice.html");await fi.locator("#issueInitialize").waitFor({state:"visible"});
