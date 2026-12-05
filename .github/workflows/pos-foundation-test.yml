@@ -28,6 +28,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - run: node --check scripts/test_pos_foundation.mjs
+      - run: node --check scripts/test_pos_journal_browser.mjs
+      - run: node --check scripts/test_pos_load.mjs
+      - run: node --check scripts/test_pos_annual.mjs
+      - run: node --check scripts/test_pos_isolation.mjs
       - run: node --check pos-dev/core.mjs
       - run: node scripts/test_pos_foundation.mjs
       - run: node --check pos-dev/journal.mjs

@@ -7,6 +7,7 @@ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const origin='h
 try{for(const [name,engine] of [['Chromium',chromium],['WebKit',webkit]]){const b=await engine.launch();try{const context=await b.newContext(),p=await context.newPage(),q=await context.newPage();await p.goto(origin);await q.goto(origin);
 const setup=async page=>page.evaluate(async()=>{const {openJournal}=await import('/pos-dev/journal.mjs');globalThis.reg='22222222-2222-4222-8222-222222222222';globalThis.j=await openJournal({registerId:reg,name:'ogb-pos-development-browser-test'});globalThis.sale=(id,received=1000)=>({id,registerId:reg,businessDate:'2026-12-02',createdAt:'2026-12-02T01:00:00.000Z',lines:[{sku:'A',name:'商品A',unitPrice:108,quantity:2,rate:8,discount:0}],received});globalThis.a='11111111-1111-4111-8111-111111111111';globalThis.b='33333333-3333-4333-8333-333333333333';globalThis.c='44444444-4444-4444-8444-444444444444';globalThis.d='55555555-5555-4555-8555-555555555555';globalThis.rev=id=>({id,registerId:reg,businessDate:'2026-12-02',createdAt:'2026-12-02T01:01:00.000Z',reason:'entry-error'})});
 await setup(p);await setup(q);
+p.on("console",message=>{if(message.text().startsWith("ISSUANCE BENCHMARK STEP ")||message.text().startsWith("PASS full 100k IndexedDB benchmark:"))console.log(name+" "+message.text())});
 const issuanceResult=await p.evaluate(async()=>{
  const {openJournal}=await import("/pos-dev/journal.mjs"),registerId="eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",name="ogb-pos-development-tax-issuance-browser",opts={registerId,name,experimentalTax:true,experimentalPartialReturn:true,experimentalIssuance:true};
  const reject=async f=>{try{await f()}catch{return}throw Error("Invalid issuance operation accepted")};
@@ -160,12 +161,13 @@ const issuanceResult=await p.evaluate(async()=>{
  await high.restoreIssuanceSimulationBackup(hp.token,"issuance-simulation-restore-verified");
  const hs=await high.readIssuanceStorage();if(hs.eventLimit!==100000||hs.usedEvents!==3000||hs.storageMode!=="partitioned-ledger")throw Error("100k profile isolation or restore mismatch");
  high.close();console.log("PASS isolated 100k profile IndexedDB: profile gate, 3000-event restore and physical layout");
+ {
  // Phase 101: real IndexedDB load benchmark, same semantics and source
  // validation as ordinary operations, no persistent cache. Timings are
  // observational, not hardware-independent pass/fail thresholds.
  const benchmark=[],mem=()=>Number.isFinite(performance.memory?.usedJSHeapSize)?performance.memory.usedJSHeapSize:null;
- const timed=async(label,operation)=>{const start=performance.now(),heapBefore=mem(),result=await operation();benchmark.push({label,ms:Math.round((performance.now()-start)*10)/10,heapBefore,heapAfter:mem()});return result};
- const bigLedger=emptyIssuanceSimulation(registerId),bigEntries=[];
+ const timed=async(label,operation)=>{const start=performance.now(),heapBefore=mem(),result=await operation();const row={label,ms:Math.round((performance.now()-start)*10)/10,heapBefore,heapAfter:mem()};benchmark.push(row);console.log("ISSUANCE BENCHMARK STEP "+JSON.stringify(row));return result};
+ let bigLedger=emptyIssuanceSimulation(registerId),bigEntries=[];
  let lastDoc,unusedTx;
  await timed("generate-10001-sales",async()=>{
   for(let i=1;i<=10001;i++){
@@ -182,13 +184,15 @@ const issuanceResult=await p.evaluate(async()=>{
   bigLedger.nextNumber=10001;
  });
  if(bigLedger.events.length!==99996||bigEntries.length!==10001)throw Error("Benchmark fixture mismatch");
- const bigFull={version:2,journal:{version:1,registerId,nextSequence:10002,pending:null,entries:bigEntries,abandoned:[]},catalog:expanded.full.catalog,cashbook:emptyCashBook(registerId)};
- const bigPacked=await timed("encode-initial-99996",()=>encodeIssuancePeriodBackup(bigFull,bigLedger,registerId,{profile:highest}));
+ let bigFull={version:2,journal:{version:1,registerId,nextSequence:10002,pending:null,entries:bigEntries,abandoned:[]},catalog:expanded.full.catalog,cashbook:emptyCashBook(registerId)};
+ let bigPacked=await timed("encode-initial-99996",()=>encodeIssuancePeriodBackup(bigFull,bigLedger,registerId,{profile:highest}));
+ bigLedger=null;bigEntries=null;bigFull=null;
  const benchOpts={...highestOpts,name:highestOpts.name+"-full-benchmark"};
  let bench=await openJournal(benchOpts);
  const bp=await timed("restore-preview-99996",()=>bench.previewIssuancePeriodsRestore(bigPacked.controlText,bigPacked.partTexts));
  if(bp.issuanceEvents!==99996||bp.documents!==10000)throw Error("Full load preview counts mismatch");
  await timed("restore-commit-99996",()=>bench.restoreIssuanceSimulationBackup(bp.token,"issuance-simulation-restore-verified"));
+ bigPacked=null;
  bench.close();bench=await timed("restart",()=>openJournal({...benchOpts,allowCreate:false}));
  const searchFilter={recipient:"長期負荷帳票 10000"};
  const bs=await timed("search",()=>bench.searchIssuanceDocuments(searchFilter));
@@ -201,8 +205,8 @@ const issuanceResult=await p.evaluate(async()=>{
  const newResult=await timed("issue-commit",()=>bench.commitIssuanceCommand(newPlan.token,confirm));
  if(newResult.event.document.number!==10001)throw Error("Full load issuance numbering");
  const change={requestId:crypto.randomUUID(),type:"correct",at,documentId:lastDoc,recipient:"容量境界訂正",reason:"試験訂正"};
- const cp=await timed("correction-preview",()=>bench.previewIssuanceCommand(change,eo));
- const cr=await timed("correction-commit",()=>bench.commitIssuanceCommand(cp.token,confirm));
+ const benchmarkCorrectionPlan=await timed("correction-preview",()=>bench.previewIssuanceCommand(change,eo));
+ const cr=await timed("correction-commit",()=>bench.commitIssuanceCommand(benchmarkCorrectionPlan.token,confirm));
  if(cr.event.document.number!==10002)throw Error("Full load correction numbering");
  const out={requestId:crypto.randomUUID(),type:"output",at,documentId:change.requestId,medium:"paper-simulation"};
  const outPlan=await timed("output-preview",()=>bench.previewIssuanceCommand(out));
@@ -218,6 +222,7 @@ const issuanceResult=await p.evaluate(async()=>{
  if(!(await timed("verify-100000",()=>bench.verifyIssuancePeriods(bigBackup.controlText,bigBackup.partTexts))).identical)throw Error("Full load final backup mismatch");
  bench.close();
  console.log("PASS full 100k IndexedDB benchmark: "+JSON.stringify({events:100000,transactions:10001,documents:10002,partitions:finalSummary.partitions.length,serializedBytes:finalSummary.usedBytes,heapMeasurement:mem()===null?"unavailable":"nonstandard browser estimate",measurements:benchmark}));
+ }
  db.close();return retView.ledger.events.length
 });assert.equal(issuanceResult,5);console.log("PASS "+name+" isolated issuance journal committed-sale gate, atomic numbering, competing preview refusal, request retry, pending cash rejection, restart recovery, search/history, encrypted atomic backup/restore, stale target refusal and restored number continuation");
 
