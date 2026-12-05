@@ -1,8 +1,7 @@
 // Isolated synthetic issuance UI. Only explicitly marked practice printing.
 import {openJournal} from "./journal.mjs";
 import {issuerAtDate} from "./core.mjs";
-import {decodeIssuanceBackup,issuanceBackupSummary,decodeIssuancePeriodBackup} from "./issuance-backup.mjs";
-import {BACKUP_LIMITS} from "./backup.mjs";
+import {decodeIssuanceBackup,issuanceBackupSummary,decodeIssuancePeriodBackup,ISSUANCE_BACKUP_FILE_BYTES,validateIssuancePeriodTransport} from "./issuance-backup.mjs";
 import {buildTransfer,packetText} from "./transfer.mjs";
 import {issuancePrintPaper,layoutVerifiedIssuanceHistory,renderIssuancePrintModel,defaultIssuancePrintPreferences,validateIssuancePrintPreferences,updateIssuancePrintPreferences} from "./issuance-print.mjs";
 const $=id=>document.getElementById(id),registerId="eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",name="ogb-pos-development-tax-issuance-ui-v1",marker="ogb-pos-issuance-ui-v1",opts={registerId,name,experimentalTax:true,experimentalPartialReturn:true,experimentalIssuance:true},nf=new Intl.NumberFormat("ja-JP"),yen=n=>nf.format(n)+"円";
@@ -231,7 +230,7 @@ function backupNotice(v){$("issueBackupStatus").textContent=v}
 function discardRestore(){restorePlan=null;migrationPlan=null;$("issueMigrationStatus").textContent="";sync()}
 function backupTask(fn){return task(async()=>{try{await fn()}catch(e){discardRestore();backupNotice("処理を中止しました："+e.message)}finally{$("issueBackupPassword").value="";$("issueBackupRepeat").value="";$("issueBackupReadPassword").value=""}})}
 const passwordOf=id=>$(id).value||undefined;
-const maxBackupFile=4*Math.ceil((BACKUP_LIMITS.bytes+16)/3)+1024;
+const maxBackupFile=ISSUANCE_BACKUP_FILE_BYTES;
 async function readBackupFile(f){
  if(!f||!f.size||f.size>maxBackupFile)throw Error("保存ファイルの種類・容量を確認してください");
  return new TextDecoder("utf-8",{fatal:true}).decode(await f.arrayBuffer())
@@ -240,7 +239,9 @@ async function readBackup(){
  const password=passwordOf("issueBackupReadPassword");
  if($("issueBackupMode").value!=="period")return {mode:"single",text:await readBackupFile($("issueBackupFile").files[0]),password};
  const control=$("issuePeriodControlFile").files[0],files=Array.from($("issuePeriodPartFiles").files);
- if(!control||files.length>2000||files.reduce((sum,f)=>sum+f.size,0)>40*1024*1024)throw Error("管理ファイルと全分割ファイルの容量・件数を確認してください");
+ if(!control)throw Error("管理ファイルを選択してください");
+ let info;try{info=validateIssuancePeriodTransport(control.size,files.map(f=>f.size))}catch{throw Error("管理ファイルと全分割ファイルの容量・件数を確認してください")}
+ backupNotice("読込対象：管理1件・分割"+files.length+"件 ／ "+nf.format(info.totalBytes)+"バイト。内容を照合しています。");
  // Generated file names contain a zero-padded sequence. Contents are still strictly verified.
  const numbered=files.map(f=>({f,index:Number(f.name.match(/-part-(\d{4})(?: \(\d+\))?\.json$/i)?.[1])}));
  if(numbered.some(x=>!Number.isSafeInteger(x.index)||x.index<1)||new Set(numbered.map(x=>x.index)).size!==numbered.length)throw Error("分割ファイルの番号を確認してください。保存時のファイル名を使用してください");
@@ -270,8 +271,10 @@ $("issuePeriodSave").onclick=backupTask(async()=>{
  if(!password&&!confirm("暗号化なしで期間別試験バックアップを作成しますか？"))return;
  const bundle=await db.exportIssuancePeriods({password}),prefix="OGB-POS-ISSUANCE-PERIOD-"+day()+"-"+crypto.randomUUID();
  const files=[[prefix+"-control.json",bundle.controlText,"管理ファイルを保存"],...bundle.partTexts.map((text,i)=>[prefix+"-part-"+String(i+1).padStart(4,"0")+".json",text,"分割 "+(i+1)+" を保存"])];
- for(const [filename,text,label] of files){const url=URL.createObjectURL(new Blob([text],{type:"application/json"}));periodUrls.push(url);const a=el("a",label);a.href=url;a.download=filename;const row=el("p");row.append(a);$("issuePeriodDownloads").append(row)}
- backupNotice("管理ファイル1件・分割ファイル"+bundle.partTexts.length+"件を作成しました。すべて保存してから完全一致を確認してください。")
+ const blobs=files.map(([filename,text,label])=>({filename,label,blob:new Blob([text],{type:"application/json"})}));
+ const info=validateIssuancePeriodTransport(blobs[0].blob.size,blobs.slice(1).map(x=>x.blob.size));
+ for(const {filename,label,blob} of blobs){const url=URL.createObjectURL(blob);periodUrls.push(url);const a=el("a",label+"（"+nf.format(blob.size)+"バイト）");a.href=url;a.download=filename;const row=el("p");row.append(a);$("issuePeriodDownloads").append(row)}
+ backupNotice("管理ファイル1件・分割ファイル"+bundle.partTexts.length+"件、合計"+nf.format(info.totalBytes)+"バイトを作成しました。すべて保存してから完全一致を確認してください。")
 });
 function migrationTask(fn){return backupTask(async()=>{try{await fn()}catch(e){discardRestore();$("issueMigrationStatus").textContent="処理を中止しました："+e.message}})}
 $("issueMigrationCheck").onclick=migrationTask(async()=>{

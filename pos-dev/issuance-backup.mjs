@@ -55,6 +55,29 @@ export function issuanceBackupSummary(input,registerId,profile){
 // Control file contains the original transaction snapshot and period manifest.
 // No writes, relocation, or change to the existing v1 backup.
 const PERIOD_CONTROL="ogb-pos-issuance-period-control",PERIOD_PART="ogb-pos-issuance-period-part";
+// Transport limits include JSON wrappers, AES-GCM tags and base64 expansion.
+// The independent decoded ledger and transaction budgets remain authoritative.
+export const ISSUANCE_BACKUP_FILE_BYTES=4*Math.ceil((BACKUP_LIMITS.bytes+16)/3)+1024;
+export function issuancePeriodTransportLimits(profile="standard",partCount=0){
+ const cap=issuanceCapacity(profile);
+ if(!Number.isSafeInteger(partCount)||partCount<0||partCount>cap.events)throw Error("Invalid issuance period file count");
+ return {controlBytes:ISSUANCE_BACKUP_FILE_BYTES,partBytes:ISSUANCE_BACKUP_FILE_BYTES,partCount:cap.events,aggregatePartBytes:4*Math.ceil((cap.bytes+2048*partCount)/3)+1028*partCount}
+}
+export function validateIssuancePeriodTransport(controlBytes,partBytes,profile="standard"){
+ if(!Array.isArray(partBytes))throw Error("Invalid issuance period file sizes");
+ const limits=issuancePeriodTransportLimits(profile,partBytes.length);
+ if(!Number.isSafeInteger(controlBytes)||controlBytes<1||controlBytes>limits.controlBytes)throw Error("Invalid issuance control file size");
+ let total=0;
+ for(const n of partBytes){
+  if(!Number.isSafeInteger(n)||n<1||n>limits.partBytes)throw Error("Invalid issuance part file size");
+  total+=n;if(total>limits.aggregatePartBytes)throw Error("Issuance period transport exceeds aggregate limit")
+ }
+ return {controlBytes,partBytes:total,files:partBytes.length+1,totalBytes:controlBytes+total}
+}
+function periodTextBytes(text){
+ if(typeof text!=="string"||text.length>ISSUANCE_BACKUP_FILE_BYTES)throw Error("Invalid issuance backup file size");
+ return encoder.encode(text).length
+}
 async function encodePeriodFile(format,payload,password){
  const text=JSON.stringify({format,version:1,payload,checksum:await digest(payload)});
  size(text);return encryptBackupText(text,password)
@@ -71,10 +94,14 @@ export async function encodeIssuancePeriodBackup(full,ledger,registerId,{passwor
  const controlText=await encodePeriodFile(PERIOD_CONTROL,{environment:ENV,notice:NOTICE,full:clean.full,manifest:bundle.manifest},password);
  const partTexts=[];
  for(const part of bundle.parts)partTexts.push(await encodePeriodFile(PERIOD_PART,part,password));
+ validateIssuancePeriodTransport(periodTextBytes(controlText),partTexts.map(periodTextBytes),profile);
  return {controlText,partTexts}
 }
 export async function decodeIssuancePeriodBackup(controlText,partTexts,registerId,{password,profile}={}){
- const limits=issuanceCapacity(profile),control=await decodePeriodFile(controlText,PERIOD_CONTROL,password);
+ const limits=issuanceCapacity(profile);
+ if(!Array.isArray(partTexts)||partTexts.length>limits.events)throw Error("Invalid issuance period file count");
+ validateIssuancePeriodTransport(periodTextBytes(controlText),partTexts.map(periodTextBytes),profile);
+ const control=await decodePeriodFile(controlText,PERIOD_CONTROL,password);
  exact(control,["environment","notice","full","manifest"]);exact(control.manifest,["payload","checksum"]);
  if(control.environment!==ENV||control.notice!==NOTICE||control.full?.version!==2)throw Error("Invalid issuance period environment");
  const full=validateFull(control.full),m=control.manifest.payload;

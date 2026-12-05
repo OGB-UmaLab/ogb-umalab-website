@@ -236,7 +236,7 @@ import {makeReturnIssuanceCandidate,validateReturnIssuanceCandidate} from '../po
  console.log("PASS return issuance lifecycle: separate return IDs, duplicate prevention, confirmed rounding, correction and replay");
 }
 
-import {encodeIssuanceBackup,decodeIssuanceBackup,issuanceBackupSummary,encodeIssuancePeriodBackup,decodeIssuancePeriodBackup,verifyIssuancePeriodBackup} from '../pos-dev/issuance-backup.mjs';
+import {encodeIssuanceBackup,decodeIssuanceBackup,issuanceBackupSummary,encodeIssuancePeriodBackup,decodeIssuancePeriodBackup,verifyIssuancePeriodBackup,issuancePeriodTransportLimits,validateIssuancePeriodTransport,ISSUANCE_BACKUP_FILE_BYTES} from '../pos-dev/issuance-backup.mjs';
 import {emptyCatalog,promoteTaxCatalog,appendCatalogIssuer} from '../pos-dev/catalog.mjs';
 import {emptyCashBook} from '../pos-dev/cashbook.mjs';
 {
@@ -643,4 +643,22 @@ import {readIssuanceOverview} from '../pos-dev/issuance-search.mjs';
  assert.throws(()=>validateIssuanceSimulation(oversized,resolve,profile),/Invalid issuance simulation ledger/);
  assert.equal(readIssuanceStorageSummary(ledger,resolve,profile).usedBytes,summary.usedBytes);
  console.log("PASS issuance 64MiB byte-limit boundary: valid "+ledger.events.length+" large documents, "+summary.usedBytes+" bytes, refused next canonical document and oversized read, immutable source ledger");
+}
+
+{
+ const standard=issuancePeriodTransportLimits("standard",2000),expanded=issuancePeriodTransportLimits("load100k",200);
+ assert.equal(standard.partCount,2000);assert.equal(expanded.partCount,100000);
+ assert.ok(standard.aggregatePartBytes>=Math.ceil(16*1024*1024*4/3));
+ assert.ok(expanded.aggregatePartBytes>=Math.ceil(64*1024*1024*4/3));
+ assert.equal(validateIssuancePeriodTransport(ISSUANCE_BACKUP_FILE_BYTES,[]).files,1);
+ const exact=issuancePeriodTransportLimits("standard",1).aggregatePartBytes;
+ assert.equal(validateIssuancePeriodTransport(1,[exact]).partBytes,exact);
+ assert.throws(()=>validateIssuancePeriodTransport(1,[exact+1]));
+ assert.throws(()=>validateIssuancePeriodTransport(0,[]));
+ assert.throws(()=>validateIssuancePeriodTransport(ISSUANCE_BACKUP_FILE_BYTES+1,[]));
+ assert.throws(()=>validateIssuancePeriodTransport(1,[0]));
+ assert.throws(()=>validateIssuancePeriodTransport(1,[NaN]));
+ assert.throws(()=>validateIssuancePeriodTransport(1,Array(2001).fill(1)));
+ assert.equal(validateIssuancePeriodTransport(1,Array(2001).fill(1),"load100k").files,2002);
+ console.log("PASS issuance period transport: shared encode/decode/UI budgets, exact aggregate boundary and profile refusal");
 }
