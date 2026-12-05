@@ -2,7 +2,7 @@
 // One register, one pending cash operation, no remote or card/QR payment.
 import {makeCashSale,validateSale,makeCashReversal,makeCashPartialReversal,validateCashPartialReversal,readReturnBalance,makeTaxCashSale,validateTaxCashSale,makeTaxCashPartialReversal,validateTaxCashPartialReversal,readTaxReturnBalance,validatePracticeDocumentRecord,practiceArchiveShape,practiceStorageArchiveShape,PRACTICE_STORAGE_LIMITS,practiceLongStorageArchiveShape,PRACTICE_LONG_STORAGE_LIMITS,mergePracticeArchive,encodePracticeArchive,decodePracticeArchive,searchPracticeArchive,PRACTICE_ARCHIVE_LIMITS,PRACTICE_PART_LIMITS,encodePracticeArchiveParts,decodePracticeArchiveParts,PRACTICE_VOLUME_LIMITS,encodePracticeArchiveVolumes,decodePracticeArchiveVolumes} from "./core.mjs";
 import {emptyIssuanceSimulation,validateIssuanceSimulation,previewIssuanceSimulation,applyIssuanceSimulation,readIssuanceSimulation,readIssuanceStorageSummary} from "./issuance-simulation.mjs";
-import {encodeIssuanceBackup,decodeIssuanceBackup,validateIssuanceBackupPayload,issuanceBackupSummary} from "./issuance-backup.mjs";
+import {encodeIssuanceBackup,decodeIssuanceBackup,validateIssuanceBackupPayload,issuanceBackupSummary,encodeIssuancePeriodBackup,decodeIssuancePeriodBackup} from "./issuance-backup.mjs";
 import {searchIssuanceSimulation,readIssuanceDocumentHistory} from "./issuance-search.mjs";
 import {BACKUP_LIMITS,validateSnapshot,planRestore} from "./backup.mjs";
 import {encodePortableBackup,decodePortableBackup,encryptBackupText,decryptBackupText} from "./backup-crypto.mjs";
@@ -429,8 +429,24 @@ async function verifyIssuanceSimulationBackup(text,{password}={}){
  if(!equal(incoming,current))throw error("Issuance backup differs from current register");
  return {identical:true,...issuanceBackupSummary(current,registerId)}
 }
+async function exportIssuancePeriods({password,maxEvents}={}){
+ const {full,ledger}=await readIssuanceBackupPayload();return encodeIssuancePeriodBackup(full,ledger,registerId,{password,maxEvents})
+}
+async function verifyIssuancePeriods(controlText,partTexts,{password}={}){
+ const incoming=await decodeIssuancePeriodBackup(controlText,partTexts,registerId,{password}),current=await readIssuanceBackupPayload();
+ if(!equal(incoming,current))throw error("Issuance period backup differs from current register");
+ return {identical:true,...issuanceBackupSummary(current,registerId)}
+}
+async function previewIssuancePeriodsRestore(controlText,partTexts,{password}={}){
+ issuanceRestorePlan=null;const revision=++issuanceRestoreRevision;
+ const incoming=await decodeIssuancePeriodBackup(controlText,partTexts,registerId,{password});
+ return prepareIssuanceRestore(incoming,revision)
+}
 async function previewIssuanceSimulationRestore(text,{password}={}){
  issuanceRestorePlan=null;const revision=++issuanceRestoreRevision,incoming=await decodeIssuanceBackup(text,registerId,{password});
+ return prepareIssuanceRestore(incoming,revision)
+}
+async function prepareIssuanceRestore(incoming,revision){
  checkPartialImport(incoming.full.journal);checkedCatalog(incoming.full.catalog);
  // Check the destination budget before any write; applyFullRestore rechecks it.
  const f=incoming.full,ns={version:1,registerId,nextSequence:f.journal.nextSequence,pending:f.journal.pending},cap=measureCapacity(f.journal.entries,f.journal.abandoned);
@@ -975,6 +991,6 @@ function prepareCashMovement(input){return mutateCash((b,entries,head,roll)=>{if
 function confirmCashMovement(key,confirmation){return mutateCash(b=>finishMovement(b,key,confirmation))}
 function closeDay(date,actual,expected,confirmation){if(confirmation!=="closing-cash-verified")throw error("Explicit closing confirmation required");return mutateCash((b,entries)=>{const d=b.days.at(-1);if(!d||d.date!==date||!equal(dailyTotals(date,d.opening,d.movements,entries),expected))throw error("Cash totals changed; recount and refresh");return closeCashDay(b,date,actual,new Date().toISOString(),entries)})}
 // Exclude legacy backup/restore and rollover APIs: they do not include issuance records.
-if(experimentalIssuance)return Object.freeze({registerId,readCatalog,migrateTaxCatalog,saveIssuerProfile,prepareTaxSale,prepareSale,prepareReversal,preparePartialReversal,confirmCash,abandon,recover,getEntry,listEntries,readCash,openDay,closeDay,readIssuanceLedger,previewIssuanceCommand,commitIssuanceCommand,exportIssuanceSimulationBackup,verifyIssuanceSimulationBackup,previewIssuanceSimulationRestore,restoreIssuanceSimulationBackup,searchIssuanceDocuments,getIssuanceDocumentHistory,readIssuanceTransferSnapshot,readIssuanceStorage,close:()=>{issuancePreview=null;issuanceRevision++;issuanceRestorePlan=null;issuanceRestoreRevision++;db.close()}});
+if(experimentalIssuance)return Object.freeze({registerId,readCatalog,migrateTaxCatalog,saveIssuerProfile,prepareTaxSale,prepareSale,prepareReversal,preparePartialReversal,confirmCash,abandon,recover,getEntry,listEntries,readCash,openDay,closeDay,readIssuanceLedger,previewIssuanceCommand,commitIssuanceCommand,exportIssuanceSimulationBackup,verifyIssuanceSimulationBackup,previewIssuanceSimulationRestore,restoreIssuanceSimulationBackup,exportIssuancePeriods,verifyIssuancePeriods,previewIssuancePeriodsRestore,searchIssuanceDocuments,getIssuanceDocumentHistory,readIssuanceTransferSnapshot,readIssuanceStorage,close:()=>{issuancePreview=null;issuanceRevision++;issuanceRestorePlan=null;issuanceRestoreRevision++;db.close()}});
 return Object.freeze({readReportingSnapshot,sealCurrentPeriod,exportRollingBackup,previewRollingRestore,restoreRollingBackup,activateNextPeriod,readActiveSnapshot,readRolloverArchive,readPeriodHead,previewPeriodBoundary,recordPeriodBoundary,readCapacity,auditJournal,readCash,openDay,prepareCashMovement,confirmCashMovement,closeDay,registerId,prepareSale,prepareTaxSale,prepareReversal,preparePartialReversal,confirmCash,abandon,recover,getEntry,listEntries,searchEntries,getTransactionDetail,readSnapshot,exportBackup,previewRestore,restoreBackup,readCatalog,saveCatalog,migrateTaxCatalog,saveIssuerProfile,readDocumentArchive,searchDocumentArchive,getDocumentRecord,saveDocumentRecord,exportDocumentArchive,exportDocumentArchiveParts,exportDocumentArchiveVolumes,verifyDocumentArchiveVolumes,previewDocumentArchiveVolumes,listDocumentPeriods,listDocumentPeriodStorage,previewDocumentPeriodStorageMigration,migrateDocumentPeriodStorage,exportDocumentPeriod,verifyDocumentPeriod,exportDocumentPeriodVolumes,verifyDocumentPeriodVolumes,listDocumentPeriodReceipts,previewDocumentPeriodReceipt,previewDocumentPeriodVolumeReceipt,recordDocumentPeriodReceipt,relocateDocumentPeriod,readDocumentStorageLayout,readDocumentCapacitySummary,previewDocumentArchive,previewDocumentArchiveParts,restoreDocumentArchive,exportCombinedPracticeBackup,previewCombinedPracticeRestore,restoreCombinedPracticeBackup,exportRollingCombinedPracticeBackup,verifyRollingCombinedPracticeBackup,previewRollingCombinedPracticeRestore,restoreRollingCombinedPracticeBackup,exportRollingSeparatedPracticeBackup,verifyRollingSeparatedPracticeBackup,previewRollingSeparatedPracticeRestore,restoreRollingSeparatedPracticeBackup,readFull,exportFullBackup,previewFullRestore,restoreFullBackup,close:()=>{restorePreview=null;previewRevision++;fullPreview=null;fullRevision++;periodPreview=null;periodRevision++;rollingPreview=null;rollingRevision++;documentRestorePlan=null;documentRestoreRevision++;documentPeriodReceiptPlan=null;documentPeriodReceiptRevision++;combinedPreview=null;combinedRevision++;rollingCombinedPreview=null;rollingCombinedRevision++;separatedPreview=null;separatedRevision++;periodStoragePlan=null;periodStorageRevision++;db.close()}})
 }
