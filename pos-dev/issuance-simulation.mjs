@@ -201,7 +201,7 @@ export async function joinIssuancePeriods(bundle,registerId,resolve,profile){
  for(let i=0;i<bundle.parts.length;i++){
   const part=bundle.parts[i];exact(part,["payload","checksum"]);const p=part.payload;
   exact(p,["format","version","registerId","index","month","startEvent","nextEvent","firstNumber","nextNumber","previous","events"]);
-  if(p.format!==PERIOD_FORMAT||p.version!==1||p.registerId!==registerId||p.index!==i+1||p.startEvent!==events.length+1||p.firstNumber!==number||p.previous!==previous||!Array.isArray(p.events)||p.events.length<1||p.events.length>m.maxEvents||p.nextEvent!==p.startEvent+p.events.length||p.nextEvent-1>m.totalEvents||size(p.events)>MAX_BYTES||p.events.some(e=>jstDay(e.command.at).slice(0,7)!==p.month)||await periodDigest(p)!==part.checksum)throw Error("Invalid issuance period or boundary");
+  if(p.format!==PERIOD_FORMAT||p.version!==1||p.registerId!==registerId||p.index!==i+1||p.startEvent!==events.length+1||p.firstNumber!==number||p.previous!==previous||!Array.isArray(p.events)||p.events.length<1||p.events.length>m.maxEvents||p.nextEvent!==p.startEvent+p.events.length||p.nextEvent-1>m.totalEvents||size(p.events)>limits.bytes||p.events.some(e=>jstDay(e.command.at).slice(0,7)!==p.month)||await periodDigest(p)!==part.checksum)throw Error("Invalid issuance period or boundary");
   number+=p.events.filter(e=>e.document!==null).length;
   if(p.nextNumber!==number||!same(m.parts[i],{index:p.index,month:p.month,startEvent:p.startEvent,nextEvent:p.nextEvent,firstNumber:p.firstNumber,nextNumber:p.nextNumber,checksum:part.checksum}))throw Error("Issuance period sequence mismatch");
   aggregateBytes+=size(p.events);if(aggregateBytes>limits.bytes+limits.events)throw Error("Issuance period aggregate capacity reached");

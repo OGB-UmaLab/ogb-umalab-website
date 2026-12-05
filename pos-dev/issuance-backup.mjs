@@ -89,7 +89,7 @@ export async function decodeIssuancePeriodBackup(controlText,partTexts,registerI
   parts.push(part)
  }
  const ledger=await joinIssuancePeriods({manifest:control.manifest,parts},registerId,issuanceResolver(full,events),profile);
- return validateIssuanceBackupPayload({environment:ENV,notice:NOTICE,full,ledger},registerId)
+ return validateIssuanceBackupPayload({environment:ENV,notice:NOTICE,full,ledger},registerId,profile)
 }
 export async function verifyIssuancePeriodBackup(full,ledger,registerId,controlText,partTexts,options={}){
  const profile=options.profile;
