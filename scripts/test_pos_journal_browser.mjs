@@ -403,6 +403,14 @@ await iu.locator("#issueQuery").fill("検索に一致しない架空の宛名");
 await iu.locator("#issueSearch").click();await iu.waitForFunction(()=>document.getElementById("issueSearchInfo").textContent.startsWith("0件"));assert.equal(await iu.locator("#issueRows button").count(),0);
 await iu.locator("#issueQuery").fill("");await iu.locator("#issueSearch").click();await iu.waitForFunction(()=>document.getElementById("issueSearchInfo").textContent.startsWith("2件"));assert.equal(await iu.locator("#issueRows").textContent(),phase121Rows);assert.equal(await iu.locator("#issueDetail").isHidden(),true);
 console.log("PASS "+name+" document selection reset on filter and search, cleared action fields, no stale actions and unchanged list");
+await iu.locator("#issueMin").fill("不正な金額");
+assert.equal(await iu.locator("#issueRows button").count(),0);assert.match(await iu.locator("#issueSearchInfo").textContent(),/検索条件が変更/);
+assert.equal(await iu.locator("#issuePrev").isDisabled(),true);assert.equal(await iu.locator("#issueNext").isDisabled(),true);
+await iu.locator("#issueSearch").click();await iu.waitForFunction(()=>document.getElementById("issueSearchInfo").textContent.includes("検索できませんでした"));assert.equal(await iu.locator("#issueRows button").count(),0);
+await iu.locator("#issueRefresh").click();await iu.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("保存状態を再確認しました"));
+assert.equal(await iu.locator("#issueRows button").count(),0);assert.match(await iu.locator("#issueSearchInfo").textContent(),/検索できませんでした/);
+await iu.locator("#issueMin").fill("");await iu.locator("#issueSearch").click();await iu.waitForFunction(()=>document.getElementById("issueSearchInfo").textContent.startsWith("2件"));assert.equal(await iu.locator("#issueRows").textContent(),phase121Rows);
+console.log("PASS "+name+" stale search rows removed, invalid filter isolated from dashboard refresh and valid search recovery");
 await iu.locator("#issueTransactions button").first().click();await iu.locator("#issueRefund").click();await iu.locator("#issuePending").waitFor({state:"visible"});await iu.locator("#issueCashConfirm").click();await iu.locator("#issueTransactions button").nth(1).click();await iu.locator("#issueEvidence").check();await iu.locator("#issuePreview").click();await iu.locator("#issueCommitPrint").click();await iu.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("試験確定完了"));assert.match(await iu.locator("#issueRows").textContent(),/適格返還請求書/);
 
 await iu.locator("#issuePrintPreviewBody").waitFor({state:"visible"});assert.match(await iu.locator("#issuePrintPreviewBody").textContent(),/返還額/);
