@@ -105,21 +105,40 @@ function replay(ledger,resolve){
  return state
 }
 export function validateIssuanceSimulation(ledger,resolve){const s=replay(ledger,resolve);return {...emptyIssuanceSimulation(s.registerId),nextNumber:s.nextNumber,events:s.events}}
+function checkedNextLedger(state){
+ const next={...emptyIssuanceSimulation(state.registerId),nextNumber:state.nextNumber,events:state.events};
+ if(state.events.length>MAX_EVENTS||size(next)>MAX_BYTES)throw Error("Issuance ledger capacity reached");
+ return next
+}
 export function previewIssuanceSimulation(ledger,command,resolve){
  const state=replay(ledger,resolve),c=cleanCommand(command),prior=state.requests.get(c.requestId);
  if(prior){if(!same(prior.command,c))throw Error("Issuance request ID conflict");return {duplicate:true,event:prior}}
  if(state.events.length>=MAX_EVENTS)throw Error("Issuance event capacity reached");
- return {duplicate:false,event:execute(state,c,resolve)}
+ const event=execute(state,c,resolve);checkedNextLedger(state);return {duplicate:false,event}
 }
 export function applyIssuanceSimulation(ledger,command,confirmation,resolve){
  if(confirmation!=="issuance-simulation-verified")throw Error("Explicit simulation confirmation required");
  const state=replay(ledger,resolve),c=cleanCommand(command),prior=state.requests.get(c.requestId);
  if(prior){if(!same(prior.command,c))throw Error("Issuance request ID conflict");return {ledger:validateIssuanceSimulation(ledger,resolve),event:prior,duplicate:true}}
  if(state.events.length>=MAX_EVENTS)throw Error("Issuance event capacity reached");
- const event=execute(state,c,resolve),next={...emptyIssuanceSimulation(state.registerId),nextNumber:state.nextNumber,events:state.events};
- if(size(next)>MAX_BYTES)throw Error("Issuance ledger byte capacity reached");return {ledger:next,event,duplicate:false}
+ const event=execute(state,c,resolve),next=checkedNextLedger(state);return {ledger:next,event,duplicate:false}
 }
 export function readIssuanceSimulation(ledger,resolve){
  const s=replay(ledger,resolve);
  return {environment:ENV,notice:NOTICE,nextNumber:s.nextNumber,documents:Array.from(s.documents.values(),r=>({document:r.document,status:r.cancelled?"cancelled":s.latest.get(r.document.transactionId)!==r.document.documentId?"superseded":"current",outputs:Array.from(s.outputs.entries()).filter(([,o])=>o.documentId===r.document.documentId).map(([requestId,o])=>({requestId,resolution:o.resolution}))}))}
+}
+
+export function readIssuanceStorageSummary(ledger,resolve){
+ const state=replay(ledger,resolve),usedBytes=size(ledger),usedEvents=state.events.length,months=new Map(),transactionMonths=new Map();
+ const month=(map,key)=>{if(!map.has(key))map.set(key,{month:key,documents:0,events:0,unresolvedOutputs:0});return map.get(key)};
+ for(const event of state.events){
+  const row=month(months,jstDay(event.command.at).slice(0,7));row.events++;
+  if(event.document){row.documents++;month(transactionMonths,event.document.businessDate.slice(0,7)).documents++}
+ }
+ let unresolvedOutputs=0;
+ for(const [requestId,out] of state.outputs)if(out.resolution===null){
+  unresolvedOutputs++;const event=state.requests.get(requestId),row=month(months,jstDay(event.command.at).slice(0,7));row.unresolvedOutputs++;
+ }
+ const remainingEvents=MAX_EVENTS-usedEvents,remainingBytes=MAX_BYTES-usedBytes,ratio=Math.max(usedEvents/MAX_EVENTS,usedBytes/MAX_BYTES);
+ return {environment:ENV,notice:NOTICE,usedEvents,remainingEvents,eventLimit:MAX_EVENTS,usedBytes,remainingBytes,byteLimit:MAX_BYTES,documents:state.documents.size,unresolvedOutputs,nextNumber:state.nextNumber,level:remainingEvents===0||remainingBytes===0?"full":ratio>=0.9?"critical":ratio>=0.8?"warning":"normal",eventMonths:[...months.values()].sort((a,b)=>a.month.localeCompare(b.month)),transactionMonths:[...transactionMonths.values()].sort((a,b)=>a.month.localeCompare(b.month)),storageMode:"single-ledger",automaticDeletion:false}
 }

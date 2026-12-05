@@ -134,6 +134,7 @@ const prefsLedger=await iu.evaluate(async()=>{const {openJournal}=await import("
 console.log("PASS "+name+" device-local print preferences: per-paper memory, reload, invalid width refusal, reset, corrupt preference fallback and unchanged ledger");
 
 
+{
 await iu.locator("#issueTransferCheck").click();await iu.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("締め済み営業日"));
 assert.equal(await iu.locator("#issueTransferSales").isDisabled(),true);
 await iu.locator("#issueCloseDay").click();await iu.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("試験営業日を締めました"));
@@ -144,6 +145,13 @@ const transferCheck=await p.evaluate(async({salesText,stockText})=>{const {decod
 assert.equal(transferCheck.days.length,1);assert.equal(transferCheck.days[0].sales,110);assert.equal(transferCheck.days[0].refunds,110);assert.equal(transferCheck.days[0].net,0);assert.equal(transferCheck.days[0].transactions.length,2);assert.equal(transferCheck.added,1);assert.equal(transferCheck.duplicates,1);assert.equal(transferCheck.stock.days[0].events.length,2);
 await iu.locator("#issueTransferTo").fill("2020-01-01");assert.equal(await iu.locator("#issueTransferSales").isDisabled(),true);
 console.log("PASS "+name+" issuance closed-day Data Lab transfer: original transactions only, correction/print exclusion, receiver duplicate refusal, stock transfer and stale preview invalidation");
+}
+await iu.locator("#issueStorageRefresh").click();await iu.waitForFunction(()=>document.getElementById("issueStorageStatus").textContent.includes("帳票 3件"));
+assert.match(await iu.locator("#issueStorageStatus").textContent,/未確認出力 1件/);
+assert.match(await iu.locator("#issueStorageMonths").textContent(),/帳票 3件/);
+assert.match(await iu.locator("#issueStorageTransactionMonths").textContent(),/帳票 3件/);
+console.log("PASS "+name+" issuance storage summary: counts, bytes, event/transaction periods, unresolved output");
+
 
 const ipw="issuance-ui-backup-password";await iu.locator("#issueBackupPassword").fill(ipw);await iu.locator("#issueBackupRepeat").fill("mismatch-password");await iu.locator("#issueBackupSave").click();await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("一致しません"));
 await iu.locator("#issueBackupPassword").fill(ipw);await iu.locator("#issueBackupRepeat").fill(ipw);const iDownload=iu.waitForEvent("download");await iu.locator("#issueBackupSave").click();const iFile=await iDownload,iBytes=await fs.readFile(await iFile.path()),iInput={name:iFile.suggestedFilename(),mimeType:"application/json",buffer:iBytes};

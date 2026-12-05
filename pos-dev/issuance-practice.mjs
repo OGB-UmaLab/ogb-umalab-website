@@ -15,7 +15,7 @@ function button(label,fn){const b=el("button",label);b.type="button";b.onclick=t
 function notice(s){$("issueStatus").textContent=s}
 function sync(){ const blocked=busy||!db||locked;$("issueWorkspace").disabled=blocked;$("issueInitialize").disabled=busy||!!restorePlan;
  for(const id of ["issueSample","issueCashConfirm","issueCashAbandon","issueCloseDay","issueRefresh","issuePreview","issueSearch","issueDiscard"])$(id).disabled=blocked;
- $("issueTransferControls").disabled=blocked;$("issueTransferSales").disabled=blocked||!transferPlan;$("issueTransferStock").disabled=blocked||!transferPlan;
+ $("issueStorageControls").disabled=blocked;$("issueTransferControls").disabled=blocked;$("issueTransferSales").disabled=blocked||!transferPlan;$("issueTransferStock").disabled=blocked||!transferPlan;
  $("issueCommitPrint").disabled=blocked||!plan?.event?.document;
  $("issueBackupControls").disabled=busy||!db||locked;$("issueRestoreControls").disabled=busy;
  $("issueBackupVerify").disabled=!db||locked;$("issueRestoreApply").disabled=!restorePlan;
@@ -50,7 +50,7 @@ async function refresh(){
  const state=await db.recover(),cash=await db.readCash(),last=cash.book.days.at(-1);
  $("issueCashStatus").textContent=last?last.date+" ／ "+(last.close?"締め済み":"営業中")+" ／ 試験現金 "+yen(cash.totals.expected):"試験営業日未開始";
  $("issuePending").hidden=!state.pending;$("issuePendingInfo").textContent=state.pending?"未確定の試験取引："+state.pending.id:"";
- await transactions();await search(page);
+ await transactions();await search(page);await showStorageSummary();
  if(selectedDoc){try{await detail(selectedDoc.selected.documentId)}catch{selectedDoc=null;$("issueDetail").hidden=true}}
 }
 async function transactions(){
@@ -176,6 +176,16 @@ $("issuePrintExecute").onclick=task(async()=>{
  $("issuePrintStatus").textContent="出力要求を保存しました。印刷結果は自動判定しません。交付確認または結果不明を記録してください。";
  notice("練習印刷の操作を終了しました。交付結果は未確認です。");
 });
+async function showStorageSummary(){
+ if(!db)return;const active=db,s=await active.readIssuanceStorage();if(db!==active)return;
+ const label={normal:"通常",warning:"注意",critical:"上限接近",full:"上限到達"}[s.level];
+ $("issueStorageStatus").textContent=label+" ／ 発行履歴 "+s.usedEvents+" / "+s.eventLimit+"件（残り "+s.remainingEvents+"件） ／ "+s.usedBytes.toLocaleString("ja-JP")+" / "+s.byteLimit.toLocaleString("ja-JP")+"バイト ／ 帳票 "+s.documents+"件 ／ 未確認出力 "+s.unresolvedOutputs+"件"+(s.level==="normal"?"":"。保存・照合を行い、容量上限に達する前に運用を停止してください。保存だけでは空き容量は増えません。");
+ const monthList=$("issueStorageMonths");monthList.replaceChildren();for(const row of s.eventMonths)monthList.append(el("p",row.month+" ／ 帳票 "+row.documents+"件 ／ 操作 "+row.events+"件 ／ 未確認出力 "+row.unresolvedOutputs+"件"));
+ if(!s.eventMonths.length)monthList.append(el("p","発行履歴はありません。"));
+ const txList=$("issueStorageTransactionMonths");txList.replaceChildren();for(const row of s.transactionMonths)txList.append(el("p",row.month+" ／ 帳票 "+row.documents+"件"));
+ if(!s.transactionMonths.length)txList.append(el("p","発行帳票はありません。"))
+}
+$("issueStorageRefresh").onclick=task(async()=>{if(locked||!db)return;await showStorageSummary()});
 // Only a validated transaction snapshot, not issued documents, feeds Data Lab.
 function transferNotice(s){$("issueTransferStatus").textContent=s}
 function transferRange(){const from=$("issueTransferFrom").value,to=$("issueTransferTo").value;if(!from||!to||from>to)throw Error("対象営業日を確認してください");return {from,to}}

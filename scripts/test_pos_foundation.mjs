@@ -319,3 +319,20 @@ import {defaultIssuancePrintPreferences,validateIssuancePrintPreferences,updateI
  assert.throws(()=>updateIssuancePrintPreferences(c,"80",77));assert.throws(()=>updateIssuancePrintPreferences(c,"58",42.5));
  console.log("PASS issuance device print preferences: independent paper widths, defaults, strict validation and no mutation");
 }
+
+import {readIssuanceStorageSummary} from '../pos-dev/issuance-simulation.mjs';
+{
+ const at="2026-12-03T01:00:00.000Z",later="2027-01-04T01:00:00.000Z",registrationEvidence={environment:"issuance-simulation",status:"registered",registrationNumber:invoiceIssuer.registrationNumber,validFrom:"2026-01-01",validThrough:null,checkedAt:at,reference:"synthetic fixture only"};
+ const originalEntry={sequence:1,event:roundingSale},resolve=()=>({entry:originalEntry,issuerHistory:ih,registrationEvidence});
+ const command={requestId:crypto.randomUUID(),type:"issue",at,transactionId:roundingSale.id,mode:"standard",recipient:"架空購入者"};
+ let ledger=emptyIssuanceSimulation(registerId);const empty=readIssuanceStorageSummary(ledger,resolve);assert.equal(empty.remainingEvents,2000);assert.equal(empty.documents,0);assert.equal(empty.storageMode,"single-ledger");assert.equal(empty.automaticDeletion,false);
+ ledger=applyIssuanceSimulation(ledger,command,"issuance-simulation-verified",resolve).ledger;
+ const output={requestId:crypto.randomUUID(),type:"output",at:later,documentId:command.requestId,medium:"paper-simulation"};
+ ledger=applyIssuanceSimulation(ledger,output,"issuance-simulation-verified",resolve).ledger;
+ const old=JSON.stringify(ledger),s=readIssuanceStorageSummary(ledger,resolve);
+ assert.equal(s.usedEvents,2);assert.equal(s.remainingEvents,1998);assert.equal(s.usedBytes,new TextEncoder().encode(old).length);assert.equal(s.unresolvedOutputs,1);assert.equal(s.documents,1);
+ assert.deepEqual(s.eventMonths,[{month:"2026-12",documents:1,events:1,unresolvedOutputs:0},{month:"2027-01",documents:0,events:1,unresolvedOutputs:1}]);
+ assert.equal(s.transactionMonths[0].month,roundingSale.businessDate.slice(0,7));assert.equal(JSON.stringify(ledger),old);
+ const forged=JSON.parse(old);forged.nextNumber++;assert.throws(()=>readIssuanceStorageSummary(forged,resolve));
+ console.log("PASS issuance storage summary: exact UTF-8 capacity, independent transaction/event months, unresolved output and tamper refusal");
+}
