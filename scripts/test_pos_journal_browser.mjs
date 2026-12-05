@@ -147,7 +147,7 @@ await iu.locator("#issueTransferTo").fill("2020-01-01");assert.equal(await iu.lo
 console.log("PASS "+name+" issuance closed-day Data Lab transfer: original transactions only, correction/print exclusion, receiver duplicate refusal, stock transfer and stale preview invalidation");
 }
 await iu.locator("#issueStorageRefresh").click();await iu.waitForFunction(()=>document.getElementById("issueStorageStatus").textContent.includes("帳票 3件"));
-assert.match(await iu.locator("#issueStorageStatus").textContent,/未確認出力 1件/);
+assert.match(await iu.locator("#issueStorageStatus").textContent(),/未確認出力 1件/);
 assert.match(await iu.locator("#issueStorageMonths").textContent(),/帳票 3件/);
 assert.match(await iu.locator("#issueStorageTransactionMonths").textContent(),/帳票 3件/);
 console.log("PASS "+name+" issuance storage summary: counts, bytes, event/transaction periods, unresolved output");
