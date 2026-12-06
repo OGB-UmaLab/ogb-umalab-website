@@ -148,7 +148,23 @@ async function preview(command,options={}){
  discard();const p=await db.previewIssuanceCommand(command,options);plan=p;const box=$("issueReviewBody");if(p.event.document)renderDocument(box,p.event.document);else{box.append(el("p","対象帳票："+selectedDoc.selected.documentNumber+" ／ 操作："+names[command.type]));if(command.type==="delivered"||command.type==="unknown")box.append(el("p",command.type==="delivered"?"交付済みとして記録します。実際に交付したことを確認してください。":"交付結果不明として記録します。自動で再印刷・再交付は行いません。"))}$("issueReview").hidden=false;notice("確定前の内容を確認してください。");sync()
 }
 $("issuePreview").onclick=task(async()=>{if(!selectedTx)throw Error("確定済み取引を選択してください");const mode=$("issueMode").value,command=req("issue",{transactionId:selectedTx.event.id,mode,recipient:$("issueRecipient").value,...(mode==="return"?{roundingConfirmation:$("issueRounding").checked?"simulated-return-rounding-reviewed":null}:{})});await preview(command,await evidence(command,selectedTx,mode))});
-function filters(nextPage=1){const f={page:nextPage,pageSize:20};for(const [id,k] of [["issueQuery","query"],["issueTxFrom","transactionFrom"],["issueTxTo","transactionTo"],["issueFrom","issueFrom"],["issueTo","issueTo"],["issueFilterMode","mode"],["issueFilterStatus","status"],["issueFilterDelivery","delivery"]])if($(id).value)f[k]=$(id).value;for(const [id,k] of [["issueMin","minAmount"],["issueMax","maxAmount"]])if($(id).value){if(!/^\d+$/.test($(id).value))throw Error("金額は整数で指定してください");f[k]=Number($(id).value)}return f}
+function searchAmount(value,label){
+ const normalized=value.trim().replace(/[０-９]/g,c=>String(c.charCodeAt(0)-0xff10)).replace(/，/g,",");
+ if(!normalized)return undefined;
+ if(!/^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(normalized))throw Error(label+"は0以上の整数で指定してください。");
+ const digits=normalized.replace(/,/g,"");
+ if(digits.length>15||!Number.isSafeInteger(Number(digits)))throw Error(label+"は15桁以内で指定してください。");
+ return Number(digits)
+}
+function filters(nextPage=1){
+ const f={page:nextPage,pageSize:20};
+ for(const [id,k] of [["issueQuery","query"],["issueTxFrom","transactionFrom"],["issueTxTo","transactionTo"],["issueFrom","issueFrom"],["issueTo","issueTo"],["issueFilterMode","mode"],["issueFilterStatus","status"],["issueFilterDelivery","delivery"]])if($(id).value)f[k]=$(id).value;
+ for(const [id,k,label] of [["issueMin","minAmount","金額下限"],["issueMax","maxAmount","金額上限"]]){
+  const amount=searchAmount($(id).value,label);if(amount!==undefined)f[k]=amount
+ }
+ for(const [a,b,message] of [["transactionFrom","transactionTo","取引日の開始日は終了日以前にしてください。"],["issueFrom","issueTo","発行日の開始日は終了日以前にしてください。"],["minAmount","maxAmount","金額下限は金額上限以下にしてください。"]])if(f[a]!==undefined&&f[b]!==undefined&&f[a]>f[b])throw Error(message);
+ return f
+}
 function closeDocumentSelection(){
  selectedDoc=null;$("issueDetail").hidden=true;$("issueHistory").replaceChildren();
  $("issueAction").value="correct";$("issueCorrectRecipient").value="";$("issueReason").value="";
@@ -171,7 +187,7 @@ async function search(nextPage=1){
   invalidateSearch("検索できませんでした。"+(messages[e.message]??e.message));throw Error(messages[e.message]??e.message)
  }
 }
-function renderSearch(result){page=result.page;pages=result.pages;$("issueAllDocuments").hidden=$("issueFilterDelivery").value!=="pending";const rows=$("issueRows");rows.replaceChildren();$("issueSearchInfo").textContent=result.matches+"件 ／ "+page+" / "+pages+"ページ";
+function renderSearch(result){page=result.page;pages=result.pages;$("issueAllDocuments").hidden=$("issueFilterDelivery").value!=="pending";const rows=$("issueRows");rows.replaceChildren();$("issueSearchInfo").textContent=result.matches+"件 ／ "+page+" / "+pages+"ページ"+(result.matches===0?(result.total===0?"。保存済みの帳票はまだありません。":"。条件に一致する帳票がありません。検索条件を見直すか、すべて解除してください。"):"");
  for(const row of result.rows){const line=el("div");line.className="history-row";line.append(el("span",row.documentNumber+" ／ "+names[row.mode]+" ／ "+(row.recipient||"無記名")+" ／ "+yen(row.amount)+" ／ "+names[row.status]+" ／ "+names[row.delivery]),button("履歴を表示",async()=>{discard();await detail(row.documentId)}));rows.append(line)}
 }
 function renderRecoveryItems(){
@@ -239,6 +255,10 @@ $("issueCommit").onclick=task(()=>commitReview(false));$("issueCommitPrint").onc
 $("issueDiscard").onclick=()=>{discard();notice("確定前確認を取り消しました。")};
 for(const id of ["issueMode","issueRecipient","issueEvidence","issueRounding","issueAction","issueCorrectRecipient","issueReason"])$(id).addEventListener("input",discard);
 for(const id of searchFieldIds)$(id).addEventListener("input",()=>invalidateSearch());
+for(const id of ["issueQuery","issueMin","issueMax"])$(id).addEventListener("keydown",event=>{
+ if(event.key!=="Enter"||event.isComposing||event.keyCode===229||event.repeat)return;
+ event.preventDefault();if(!busy&&!locked&&db)$("issueSearch").click()
+});
 // Preview is read-only and rebuilt from the current persisted, verified history.
 function preferenceNotice(s){$("issuePrintPreferenceStatus").textContent=s}
 function applyPrintPreferences(){
