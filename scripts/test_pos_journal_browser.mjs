@@ -620,6 +620,30 @@ assert.equal(await iu.locator("#issueBackupRetry").getAttribute("href"),null);
 console.log("PASS "+name+" backup retry: same encrypted bytes, cleared password, invalidated on refresh");
 async function issueBackupInput(page,password=ipw){await page.locator("#issueBackupFile").setInputFiles(iInput);await page.locator("#issueBackupReadPassword").fill(password)}
 await issueBackupInput(iu);await iu.locator("#issueBackupVerify").click();await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("完全一致を確認"));await issueBackupInput(iu);await iu.locator("#issueRestoreCheck").click();await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("処理を中止"));assert.equal(await iu.locator("#issueRestoreApply").isDisabled(),true);
+// Separate fixture: two tabs share one isolated issuance journal.
+{
+ const ctx=await b.newContext(),a=await ctx.newPage(),other=await ctx.newPage(),url=origin+"/pos-dev/issuance-practice.html";
+ for(const tab of [a,other])tab.on("dialog",d=>d.accept());
+ await a.goto(url);await a.locator("#issueInitialize").click();await a.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("試験台帳を作成")&&!document.getElementById("issueWorkspace").disabled);
+ await a.locator("#issueSample").click();await a.waitForFunction(()=>!document.getElementById("issuePending").hidden&&!document.getElementById("issueWorkspace").disabled);
+ await other.goto(url);await other.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("試験専用台帳を確認")&&!document.getElementById("issueWorkspace").disabled);
+ const first=await a.locator("#issuePendingInfo").textContent();
+ await other.locator("#issueCashAbandon").click();await other.waitForFunction(()=>document.getElementById("issuePending").hidden&&!document.getElementById("issueWorkspace").disabled);
+ await other.locator("#issueSample").click();await other.waitForFunction(()=>!document.getElementById("issuePending").hidden&&!document.getElementById("issueWorkspace").disabled);
+ const second=await other.locator("#issuePendingInfo").textContent();assert.notEqual(first,second);
+ await a.locator("#issueCashConfirm").click();await a.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("確定・中止は行っていません")&&!document.getElementById("issueWorkspace").disabled);
+ assert.equal(await a.locator("#issuePendingInfo").textContent(),second);assert.equal(await a.locator("#issueTransactions button").count(),0);
+ await other.locator("#issueCashAbandon").click();await other.waitForFunction(()=>document.getElementById("issuePending").hidden&&!document.getElementById("issueWorkspace").disabled);
+ await other.locator("#issueSample").click();await other.waitForFunction(()=>!document.getElementById("issuePending").hidden&&!document.getElementById("issueWorkspace").disabled);
+ const third=await other.locator("#issuePendingInfo").textContent();assert.notEqual(second,third);
+ await a.locator("#issueCashAbandon").click();await a.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("確定・中止は行っていません")&&!document.getElementById("issueWorkspace").disabled);
+ assert.equal(await a.locator("#issuePendingInfo").textContent(),third);assert.equal(await a.locator("#issueTransactions button").count(),0);
+ await a.locator("#issueCashConfirm").click();await a.waitForFunction(()=>document.getElementById("issuePending").hidden&&!document.getElementById("issueWorkspace").disabled);
+ assert.equal(await a.locator("#issueTransactions button").count(),1);
+ await other.locator("#issueCashAbandon").click();await other.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("確定・中止は行っていません")&&!document.getElementById("issueWorkspace").disabled);
+ assert.equal(await other.locator("#issueTransactions button").count(),1);assert.equal(await other.locator("#issueCashConfirm").isDisabled(),true);
+ await ctx.close();console.log("PASS "+name+" stale pending cash identity: cross-tab replacement and disappearance never confirm or abandon another transaction");
+}
 const freshIssueContext=await b.newContext(),fi=await freshIssueContext.newPage();fi.on("dialog",dialog=>dialog.accept());await fi.goto(origin+"/pos-dev/issuance-practice.html");await fi.locator("#issueInitialize").waitFor({state:"visible"});
 await fi.locator("#issueBackupFile").setInputFiles({...iInput,buffer:iBytes.subarray(0,iBytes.length-1)});await fi.locator("#issueBackupReadPassword").fill(ipw);await fi.locator("#issueRestoreCheck").click();await fi.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("処理を中止"));assert.equal(await fi.locator("#issueRestoreApply").isDisabled(),true);assert.equal(await fi.evaluate(()=>localStorage.getItem("ogb-pos-issuance-ui-v1")),null);
 await issueBackupInput(fi,"wrong-password-test");await fi.locator("#issueRestoreCheck").click();await fi.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("パスワードが違うか"));assert.equal(await fi.locator("#issueRestoreApply").isDisabled(),true);

@@ -57,7 +57,7 @@ let printPreferences=defaultIssuancePrintPreferences();
 const names={receipt:"通常領収書",standard:"適格請求書",simplified:"適格簡易請求書",return:"適格返還請求書",current:"現行",superseded:"訂正済み",cancelled:"取消済み","not-requested":"未出力",pending:"未確認",unknown:"結果不明",delivered:"確認済み",issue:"発行",correct:"訂正",output:"出力要求",cancel:"取消"};
 let db=null,busy=false,locked=true,restorePlan=null,migrationPlan=null,storageInfo=null,selectedTx=null,selectedDoc=null,plan=null,page=1,pages=1,txAfter=0,txNext=false,printModel=null,transferPlan=null;
 let searchDirty=false,appliedSearchFilters={page:1,pageSize:20},txSearchScope=null;
-let transactionIssuance=null,refundEligibility=null;
+let transactionIssuance=null,refundEligibility=null,displayedPendingId=null;
 const searchFieldIds=["issueQuery","issueTxFrom","issueTxTo","issueFrom","issueTo","issueMin","issueMax","issueFilterMode","issueFilterStatus","issueFilterDelivery"];
 const el=(tag,content)=>{const x=document.createElement(tag);if(content!==undefined)x.textContent=content;return x};
 function button(label,fn){const b=el("button",label);b.type="button";b.onclick=task(fn);return b}
@@ -70,7 +70,8 @@ function sync(){ const blocked=busy||!db||locked;
  $("issueCashGate").hidden=!db||locked||!cashBlocksIssuance();
  $("issueCashGate").textContent=recoveryItems?"未確定の現金処理があるため、帳票の発行・訂正・出力・交付確認・取消は停止しています。取引・帳票の閲覧はできます。":"現金処理の状態が未確認です。再読込してから帳票操作を行ってください。";
 renderRecoveryItems();renderOutputResolution(blocked);renderDocumentSelection();renderAllowedActions(blocked);renderTransactionSelection(blocked);$("issueWorkspace").disabled=blocked;$("issueInitialize").disabled=busy||!!restorePlan;
- for(const id of ["issueSample","issueCashConfirm","issueCashAbandon","issueCloseDay","issueRefresh","issueSearch","issueDiscard"])$(id).disabled=blocked;
+ for(const id of ["issueSample","issueCloseDay","issueRefresh","issueSearch","issueDiscard"])$(id).disabled=blocked;
+ for(const id of ["issueCashConfirm","issueCashAbandon"])$(id).disabled=blocked||!displayedPendingId;
  $("issueResetSearch").disabled=blocked||(!searchDirty&&!txSearchScope&&!searchFieldIds.some(id=>$(id).value!==""));
  $("issueTxSearchScope").hidden=!txSearchScope;$("issueTxSearchLabel").textContent=txSearchScope?"取引 "+txSearchScope.sequence+" の帳票のみ表示":"";$("issueClearTxSearch").disabled=blocked||!txSearchScope;
  $("issueStorageControls").disabled=blocked;$("issueTransferControls").disabled=blocked;$("issueTransferSales").disabled=blocked||!transferPlan;$("issueTransferStock").disabled=blocked||!transferPlan;
@@ -116,12 +117,13 @@ async function start(){
 }
 $("issueInitialize").onclick=task(async()=>{if(db||restorePlan||localStorage.getItem(marker)!==null)throw Error("初期化済み、または復旧が必要です");if(!confirm("架空取引専用の新規台帳を作成しますか？"))return;localStorage.setItem(marker,"initializing");$("issueSetup").hidden=true;db=await openJournal(opts);await configure();await refresh();localStorage.setItem(marker,"initialized");locked=false;notice("試験台帳を作成しました。")});
 async function refresh(){
- clearTransactionDetail();transactionIssuance=null;refundEligibility=null;recoveryItems=null;renderRecoveryItems();
+ clearTransactionDetail();transactionIssuance=null;refundEligibility=null;displayedPendingId=null;recoveryItems=null;renderRecoveryItems();
  clearBackupDownload();clearPeriodDownloads();$("issueBackupQuickStatus").textContent="";currentFingerprint=null;
  const state=await db.recover(),cash=await db.readCash(),last=cash.book.days.at(-1);
  closedDay=!!last?.close;
  $("issueCashStatus").textContent=last?last.date+" ／ "+(last.close?"締め済み":"営業中")+" ／ 試験現金 "+yen(cash.totals.expected):"試験営業日未開始";
- $("issuePending").hidden=!state.pending;$("issuePendingInfo").textContent=state.pending?"未確定の試験取引："+state.pending.id:"";
+ displayedPendingId=state.pending?.id??null;
+ $("issuePending").hidden=!displayedPendingId;$("issuePendingInfo").textContent=displayedPendingId?"未確定の試験取引："+displayedPendingId:"";
  const ids=await transactions(true),active=db;
  if(!ids||!active)return;
  const overview=await active.readIssuanceDashboard({...appliedSearchFilters,page},selectedDoc?.selected.documentId??null,ids);if(db!==active)return;
@@ -310,8 +312,26 @@ $("issueRefund").onclick=task(async()=>{
  await active.preparePartialReversal({id:crypto.randomUUID(),registerId,businessDate,createdAt:now(),reason:"customer-return",selection:[{lineIndex:0,quantity:1}]},entry.event.id);
  await refresh();notice("架空返品を準備しました。試験現金処理を確認してください。")
 });
-$("issueCashConfirm").onclick=task(async()=>{discard();const state=await db.recover();if(!state.pending||!confirm("試験上の現金処理を確定しますか？"))return;await db.confirmCash(state.pending.id,"cash-exchange-verified");await refresh();notice("試験取引を確定しました。")});
-$("issueCashAbandon").onclick=task(async()=>{discard();const state=await db.recover();if(!state.pending||!confirm("試験現金移動なしとして中止しますか？"))return;await db.abandon(state.pending.id,"no-cash-moved");await refresh();notice("未確定試験取引を中止しました。")});
+async function resolveDisplayedPending(abandon=false){
+ const active=db,id=displayedPendingId;
+ if(!active||locked||!id)return;
+ discard();
+ const state=await active.recover();
+ if(db!==active||locked)throw Error("台帳の状態が変更されました");
+ if(state.pending?.id!==id){
+  await refresh();notice("別の操作により未確定取引が変更されました。表示内容を再確認してください。確定・中止は行っていません。");return
+ }
+ if(!confirm((abandon?"試験現金移動なしとして中止しますか？":"試験上の現金処理を確定しますか？")+" 対象取引："+id))return;
+ if(db!==active||locked||displayedPendingId!==id)throw Error("対象取引が変更されました");
+ try{
+  if(abandon)await active.abandon(id,"no-cash-moved");else await active.confirmCash(id,"cash-exchange-verified")
+ }catch(e){
+  await refresh();throw e
+ }
+ await refresh();notice(abandon?"未確定試験取引を中止しました。":"試験取引を確定しました。")
+}
+$("issueCashConfirm").onclick=task(()=>resolveDisplayedPending());
+$("issueCashAbandon").onclick=task(()=>resolveDisplayedPending(true));
 $("issueCloseDay").onclick=task(async()=>{discard();const c=await db.readCash(),last=c.book.days.at(-1);if(!last||last.close||!confirm("試験営業日を締めますか？"))return;await db.closeDay(last.date,c.totals.expected,c.totals,"closing-cash-verified");await refresh();await checkBackupContent();notice("試験営業日を締めました。")});
 async function evidence(command,entry,mode){
  if(mode==="receipt")return {};
