@@ -667,10 +667,21 @@ await issueBackupInput(iu);await iu.locator("#issueBackupVerify").click();await 
  await inject();await a.locator("#issueSample").click();await waitSaved();assert.ok(JSON.parse(await snapshot()).state.pending);await recover();assert.equal(await a.locator("#issuePending").isVisible(),true);
  await inject();await a.locator("#issueCashConfirm").click();await waitSaved();const committed=JSON.parse(await snapshot());assert.equal(committed.state.pending,null);assert.equal(committed.entries.length,1);
  await inject();await a.locator("#issueCashRecover").click();await a.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("再確認できませんでした")&&!document.getElementById("issueCashRecover").disabled);assert.equal(await a.locator("#issueSample").isDisabled(),true);
- await recover();assert.equal(await a.locator("#issueTransactions button").count(),1);
+ await recover();assert.equal(await a.locator("#issueTransactions button").count(),1);assert.match(await a.locator("#issueStatus").textContent(),/取引 1（確定済み）/);
  await a.locator("#issueSample").click();await a.waitForFunction(()=>!document.getElementById("issuePending").hidden&&!document.getElementById("issueWorkspace").disabled);
- await inject();await a.locator("#issueCashAbandon").click();await waitSaved();const abandoned=JSON.parse(await snapshot());assert.equal(abandoned.state.pending,null);assert.equal(abandoned.entries.length,1);await recover();
- await inject();await a.locator("#issueCloseDay").click();await waitSaved();const closed=JSON.parse(await snapshot());assert.ok(closed.cash.book.days.at(-1).close);await recover();assert.equal(await a.locator("#issueCloseDay").isDisabled(),true);
+ await inject();await a.locator("#issueCashAbandon").click();await waitSaved();const abandoned=JSON.parse(await snapshot());assert.equal(abandoned.state.pending,null);assert.equal(abandoned.entries.length,1);await recover();assert.match(await a.locator("#issueStatus").textContent(),/中止済み/);
+ // A second tab replaces the saved pending operation before recovery.
+ await inject();await a.locator("#issueSample").click();await waitSaved();
+ const prior=JSON.parse(await snapshot()).state.pending;
+ const other=await ctx.newPage();other.on("dialog",d=>d.accept());await other.goto(origin+"/pos-dev/issuance-practice.html");await other.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&!document.getElementById("issuePending").hidden);
+ await other.locator("#issueCashAbandon").click();await other.waitForFunction(()=>document.getElementById("issuePending").hidden&&!document.getElementById("issueWorkspace").disabled);
+ await other.locator("#issueSample").click();await other.waitForFunction(()=>!document.getElementById("issuePending").hidden&&!document.getElementById("issueWorkspace").disabled);
+ const next=JSON.parse(await snapshot()).state.pending;assert.notEqual(next.id,prior.id);
+ await recover();assert.match(await a.locator("#issueStatus").textContent(),/中止済み/);assert.match(await a.locator("#issuePendingInfo").textContent(),new RegExp(next.id));assert.equal(JSON.parse(await snapshot()).state.pending.id,next.id);
+ await a.locator("#issueCashAbandon").click();await a.waitForFunction(()=>document.getElementById("issuePending").hidden&&!document.getElementById("issueWorkspace").disabled);
+ await other.close();
+ await inject();await a.locator("#issueCloseDay").click();await waitSaved();const closed=JSON.parse(await snapshot());assert.ok(closed.cash.book.days.at(-1).close);await recover();assert.match(await a.locator("#issueStatus").textContent(),/締め済み記録を確認/);assert.equal(await a.locator("#issueCloseDay").isDisabled(),true);
+ console.log("PASS "+name+" exact saved cash operation verification, replaced pending operation remains untouched, closing identity");
  await ctx.close();console.log("PASS "+name+" durable cash preparation, confirmation, abandonment and closing survive UI failure; recovery retries read-only");
 }
 const freshIssueContext=await b.newContext(),fi=await freshIssueContext.newPage();fi.on("dialog",dialog=>dialog.accept());await fi.goto(origin+"/pos-dev/issuance-practice.html");await fi.locator("#issueInitialize").waitFor({state:"visible"});

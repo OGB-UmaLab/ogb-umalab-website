@@ -67,7 +67,7 @@ function requireIssuanceCashReady(){
  if(cashBlocksIssuance())throw Error("現金処理の状態を確認してください。未確定の処理がある間は帳票操作を確定できません")
 }
 function sync(){ const blocked=busy||!db||locked||!!cashUiRecovery;
- $("issueCashSavedRecovery").hidden=!cashUiRecovery;$("issueCashSavedMessage").textContent=cashUiRecovery??"";$("issueCashRecover").disabled=busy||!db||locked||!cashUiRecovery;
+ $("issueCashSavedRecovery").hidden=!cashUiRecovery;$("issueCashSavedMessage").textContent=cashUiRecovery?.message??"";$("issueCashRecover").disabled=busy||!db||locked||!cashUiRecovery;
  $("issueCashGate").hidden=!db||locked||!cashBlocksIssuance();
  $("issueCashGate").textContent=recoveryItems?"未確定の現金処理があるため、帳票の発行・訂正・出力・交付確認・取消は停止しています。取引・帳票の閲覧はできます。":"現金処理の状態が未確認です。再読込してから帳票操作を行ってください。";
 renderRecoveryItems();renderOutputResolution(blocked);renderDocumentSelection();renderAllowedActions(blocked);renderTransactionSelection(blocked);$("issueWorkspace").disabled=blocked;$("issueInitialize").disabled=busy||!!restorePlan||!!cashUiRecovery;
@@ -99,29 +99,42 @@ let commitRecovery=null;
 function clearCommitResult(){commitRecovery=null;$("issueCommitResult").hidden=true;$("issueCommitResultBody").replaceChildren();$("issueRecoverCommit").hidden=true}
 function discard(){clearCommitResult();clearTransfer();migrationPlan=null;$("issueMigrationStatus").textContent="";plan=null;$("issueReview").hidden=true;$("issueReviewBody").replaceChildren();$("issueCommit").textContent="確認した内容を試験確定";clearPrint();sync()}
 function task(fn,allowCashRecovery=false){return async()=>{if(busy||cashUiRecovery&&!allowCashRecovery)return;busy=true;sync();try{await fn()}catch(e){discard();notice("処理を中止しました："+e.message)}finally{busy=false;sync()}}}
-function cashSavedDisplayFailure(message){
- cashUiRecovery=message+" 記録は保存済みですが、画面の更新を完了できませんでした。再実行せず保存状態を再確認してください。";
+function cashSavedDisplayFailure(message,target){
+ cashUiRecovery={message:message+" 記録は保存済みですが、画面の更新を完了できませんでした。再実行せず保存状態を再確認してください。",originalMessage:message,target};
  displayedPendingId=null;displayedClosing=null;recoveryItems=null;transactionIssuance=null;refundEligibility=null;
  $("issuePending").hidden=true;$("issuePendingInfo").textContent="";$("issueCashStatus").textContent="保存状態の再確認が必要です。";
- resetTransactionSelection();invalidateSearch("保存状態を再確認してください。");$("issueTransactions").replaceChildren();notice(cashUiRecovery);sync()
+ resetTransactionSelection();invalidateSearch("保存状態を再確認してください。");$("issueTransactions").replaceChildren();notice(cashUiRecovery.message);sync()
 }
-async function finishSavedCashOperation(active,message,checkBackup=false){
+async function finishSavedCashOperation(active,message,target,checkBackup=false){
  try{
   if(db!==active||locked)throw Error("台帳の状態が変更されました");
   await refresh();if(db!==active||locked)throw Error("台帳の状態が変更されました");
   if(checkBackup)await checkBackupContent();
   notice(message)
- }catch{cashSavedDisplayFailure(message)}
+ }catch{cashSavedDisplayFailure(message,target)}
+}
+async function verifySavedCashTarget(active,target){
+ if(target.kind==="close"){
+  const c=await active.readCash(),day=c.book.days.find(d=>d.date===target.date);
+  if(!day?.close||JSON.stringify(day)!==JSON.stringify(target.day))throw Error("保存済みの締め記録を確認できません");
+  return target.date+" の締め済み記録を確認しました。"
+ }
+ const status=await active.readIssuanceCashOperation(target.id);
+ if(!status.event||JSON.stringify(status.event)!==JSON.stringify(target.event))throw Error("保存済みの取引を確認できません");
+ if(target.kind==="confirm"&&(status.status!=="committed"||status.sequence!==target.sequence)||target.kind==="abandon"&&status.status!=="abandoned"||target.kind==="prepare"&&!["pending","committed","abandoned"].includes(status.status))throw Error("保存済み取引の状態が一致しません");
+ return "対象取引："+(status.status==="committed"?"取引 "+status.sequence+"（確定済み）":status.status==="abandoned"?"中止済み":"現金処理未確定")+"。"
 }
 $("issueCashRecover").onclick=task(async()=>{
  if(!cashUiRecovery||!db||locked)return;
- const active=db,message=cashUiRecovery;
+ const active=db,saved=cashUiRecovery;
  try{
   await refresh();if(db!==active||locked)throw Error("台帳の状態が変更されました");
   await checkBackupContent();
-  cashUiRecovery=null;notice("保存状態を再確認しました。現金処理・締め処理は再実行していません。")
+  const result=await verifySavedCashTarget(active,saved.target);
+  if(db!==active||locked||cashUiRecovery!==saved)throw Error("台帳の状態が変更されました");
+  cashUiRecovery=null;notice("保存状態を再確認しました。"+result+"現金処理・締め処理は再実行していません。")
  }catch{
-  cashSavedDisplayFailure(message.split(" 記録は保存済み")[0]);
+  cashSavedDisplayFailure(saved.originalMessage,saved.target);
   notice("記録は保存済みです。再確認できませんでした。再実行せず、保存状態を再確認してください。")
  }
 },true);
@@ -328,7 +341,7 @@ async function ensureDay(){
  if(!last||last.close)await db.openDay(date,1000,"opening-cash-verified");
  return date
 }
-$("issueSample").onclick=task(async()=>{discard();if(!confirm("架空の110円売上を準備しますか？"))return;const businessDate=await ensureDay();const active=db;await active.prepareTaxSale({id:crypto.randomUUID(),registerId,businessDate,createdAt:now(),priceBasis:"tax-inclusive",lines:[{sku:"SIM-001",name:"架空商品",unitPrice:110,quantity:1,taxCategory:"standard",discount:0}],received:110});await finishSavedCashOperation(active,"架空売上を準備しました。試験現金処理を確認してください。")});
+$("issueSample").onclick=task(async()=>{discard();if(!confirm("架空の110円売上を準備しますか？"))return;const businessDate=await ensureDay();const active=db,id=crypto.randomUUID(),result=await active.prepareTaxSale({id,registerId,businessDate,createdAt:now(),priceBasis:"tax-inclusive",lines:[{sku:"SIM-001",name:"架空商品",unitPrice:110,quantity:1,taxCategory:"standard",discount:0}],received:110});await finishSavedCashOperation(active,"架空売上を準備しました。試験現金処理を確認してください。",{kind:"prepare",id,event:result.event??result.entry?.event})});
 $("issueRefund").onclick=task(async()=>{
  discard();const active=db,entry=selectedTx;
  if(!active||locked||!isTestRefundSale(entry?.event))throw Error("架空の単品売上だけが対象です");
@@ -338,8 +351,8 @@ $("issueRefund").onclick=task(async()=>{
  if(!confirm("取引 "+entry.sequence+" の1点（"+yen(refundEligibility.remaining)+"）の試験返品を準備しますか？"))return;
  const businessDate=await ensureDay();
  if(db!==active||locked||selectedTx!==entry)throw Error("返品対象が変更されました");
- await active.preparePartialReversal({id:crypto.randomUUID(),registerId,businessDate,createdAt:now(),reason:"customer-return",selection:[{lineIndex:0,quantity:1}]},entry.event.id);
- await finishSavedCashOperation(active,"架空返品を準備しました。試験現金処理を確認してください。")
+ const id=crypto.randomUUID(),result=await active.preparePartialReversal({id,registerId,businessDate,createdAt:now(),reason:"customer-return",selection:[{lineIndex:0,quantity:1}]},entry.event.id);
+ await finishSavedCashOperation(active,"架空返品を準備しました。試験現金処理を確認してください。",{kind:"prepare",id,event:result.event??result.entry?.event})
 });
 async function resolveDisplayedPending(abandon=false){
  const active=db,id=displayedPendingId;
@@ -352,12 +365,13 @@ async function resolveDisplayedPending(abandon=false){
  }
  if(!confirm((abandon?"試験現金移動なしとして中止しますか？":"試験上の現金処理を確定しますか？")+" 対象取引："+id))return;
  if(db!==active||locked||displayedPendingId!==id)throw Error("対象取引が変更されました");
+ let result;
  try{
-  if(abandon)await active.abandon(id,"no-cash-moved");else await active.confirmCash(id,"cash-exchange-verified")
+  result=abandon?await active.abandon(id,"no-cash-moved"):await active.confirmCash(id,"cash-exchange-verified")
  }catch(e){
   await refresh();throw e
  }
- await finishSavedCashOperation(active,abandon?"未確定試験取引を中止しました。":"試験取引を確定しました。")
+ await finishSavedCashOperation(active,abandon?"未確定試験取引を中止しました。":"試験取引を確定しました。",{kind:abandon?"abandon":"confirm",id,event:state.pending,sequence:result.entry?.sequence})
 }
 $("issueCashConfirm").onclick=task(()=>resolveDisplayedPending());
 $("issueCashAbandon").onclick=task(()=>resolveDisplayedPending(true));
@@ -372,9 +386,10 @@ $("issueCloseDay").onclick=task(async()=>{
  }
  if(!confirm(shown.date+" の試験営業日を締めますか？ 試験現金："+yen(shown.totals.expected)))return;
  if(db!==active||locked||displayedClosing!==shown)throw Error("締め対象が変更されました");
- try{await active.closeDay(shown.date,shown.totals.expected,shown.totals,"closing-cash-verified")}
+ let result;
+ try{result=await active.closeDay(shown.date,shown.totals.expected,shown.totals,"closing-cash-verified")}
  catch(e){await refresh();throw e}
- await finishSavedCashOperation(active,"試験営業日を締めました。",true)
+ await finishSavedCashOperation(active,"試験営業日を締めました。",{kind:"close",date:shown.date,day:result.days.find(d=>d.date===shown.date)},true)
 });
 async function evidence(command,entry,mode){
  if(mode==="receipt")return {};
