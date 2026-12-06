@@ -78,7 +78,8 @@ function sync(){ const blocked=busy||!db||locked;renderRecoveryItems();renderOut
 function clearPrintSheet(){document.body.classList.remove("issue-print-authorized");$("issuePrintSheet").replaceChildren()}
 function clearPrint(){printModel=null;clearPrintSheet();const box=$("issuePrintPreviewBody");box.hidden=true;box.replaceChildren();$("issuePrintStatus").textContent=""}
 function clearTransfer(){transferPlan=null;$("issueTransferStatus").textContent=""}
-function discard(){clearTransfer();migrationPlan=null;$("issueMigrationStatus").textContent="";plan=null;$("issueReview").hidden=true;$("issueReviewBody").replaceChildren();$("issueCommit").textContent="確認した内容を試験確定";clearPrint();sync()}
+function clearCommitResult(){$("issueCommitResult").hidden=true;$("issueCommitResultBody").replaceChildren()}
+function discard(){clearCommitResult();clearTransfer();migrationPlan=null;$("issueMigrationStatus").textContent="";plan=null;$("issueReview").hidden=true;$("issueReviewBody").replaceChildren();$("issueCommit").textContent="確認した内容を試験確定";clearPrint();sync()}
 function task(fn){return async()=>{if(busy)return;busy=true;sync();try{await fn()}catch(e){discard();notice("処理を中止しました："+e.message)}finally{busy=false;sync()}}}
 const day=()=>new Intl.DateTimeFormat("sv-SE",{timeZone:"Asia/Tokyo",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
 const now=()=>new Date().toISOString(),req=(type,extra)=>({requestId:crypto.randomUUID(),type,at:now(),...extra});
@@ -286,17 +287,35 @@ async function detail(id){closeDocumentSelection();const active=db,value=await a
 $("issueCloseDetail").onclick=task(async()=>{closeDocumentSelection();$("issueSearchHeading").focus();$("issueSearchPanel").scrollIntoView({block:"start"});notice("帳票一覧に戻りました。")});
 function renderDetail(value){clearPrint();selectedDoc=value;const d=value.selected;$("issueSelectedSummary").textContent="操作対象："+d.documentNumber+" ／ "+names[d.mode]+" ／ "+(d.recipient||"無記名")+" ／ "+yen(d.amount)+" ／ 取引日 "+d.transactionDate+" ／ "+names[d.status]+" ／ "+names[d.delivery];const box=$("issueHistory");box.replaceChildren(el("p","選択："+selectedDoc.selected.documentNumber));for(const row of selectedDoc.chain){const section=el("section");section.append(el("strong",names[row.status]));renderDocument(section,row.document);for(const o of row.outputs)section.append(el("p","出力要求："+o.requestId+" ／ "+names[o.resolution??"pending"]));box.append(section)}for(const e of selectedDoc.events)box.append(el("p",e.command.at+" ／ "+names[e.command.type]+(e.command.reason?" ／ "+e.command.reason:"")));$("issueDetail").hidden=false;sync()}
 $("issueActionPreview").onclick=task(async()=>{if(!selectedDoc||selectedDoc.selected.status!=="current")throw Error("現行帳票を選択してください");const type=$("issueAction").value,documentId=selectedDoc.selected.documentId;if(!allowedDocumentActions().includes(type))throw Error("現在の帳票では選択した操作を実行できません");let command,options={};if(type==="correct"){command=req(type,{documentId,recipient:$("issueCorrectRecipient").value,reason:$("issueReason").value});options=await evidence(command,await db.getEntry(selectedDoc.selected.transactionId),selectedDoc.selected.mode)}else if(type==="cancel")command=req(type,{documentId,reason:$("issueReason").value});else if(type==="output")command=req(type,{documentId,medium:"paper-simulation"});else{const row=selectedDoc.chain.find(r=>r.document.documentId===documentId),pending=row.outputs.find(o=>o.resolution===null);if(!pending)throw Error("未確認の出力要求がありません");command=req(type,{documentId,outputRequestId:pending.requestId,confirmation:type==="delivered"?"simulated-delivery-confirmed":"simulated-delivery-unknown"})}await preview(command,options)});
+function displayCommitResult(result,target,displayError=""){
+ const e=result.event,c=e.command,d=e.document,number=d?.documentNumber??target?.documentNumber??"履歴で確認してください";
+ const text=reviewActions[c.type]+"："+number;
+ const descriptions={issue:"新しい帳票を記録しました。",correct:"訂正後の帳票と元の履歴を保持しています。",output:"出力要求を記録しました。交付結果は未確認です。",delivered:"交付済みの確認結果を記録しました。",unknown:"交付結果不明を記録しました。自動再出力は行いません。",cancel:"取消を記録しました。元取引・番号・履歴は保持しています。"};
+ const box=$("issueCommitResultBody");box.replaceChildren(el("p",text),el("p",descriptions[c.type]),el("p","実際の発行・印刷は行っていません。"));
+ if(displayError)box.append(el("p","記録は保存済みですが、画面の更新を完了できませんでした。再度確定せず、再読込して履歴を確認してください。"));
+ $("issueCommitResult").hidden=false;
+ notice("試験確定完了。"+text+"。"+(displayError?"記録は保存済みです。再読込して履歴を確認してください。":"実際の発行・印刷は行っていません。"));
+}
 async function commitReview(showPrint){
  if(!db||locked||!plan||showPrint&&!plan.event.document)return;
- // Validate the selected print width before committing; printing remains explicit.
  if(showPrint)currentPrintLayout();
  if(!confirm("練習用："+reviewActions[plan.event.command.type]+"を確定しますか？"))return;
- const p=plan,active=db;discard();const result=await active.commitIssuanceCommand(p.token,"issuance-simulation-commit-verified");
- if(locked||db!==active)throw Error("発行記録は保存済みです。再読込してください");
- await refresh();if(result.event.document)await detail(result.event.document.documentId);
- if(showPrint&&result.event.document){await showPrintPreview();$("issuePrintPanel").scrollIntoView({block:"start"});}
- notice("試験確定完了。実際の発行・印刷は行っていません。")
+ const p=plan,active=db,target=selectedDoc?.selected;discard();
+ const result=await active.commitIssuanceCommand(p.token,"issuance-simulation-commit-verified");
+ // The transaction has committed. Later UI errors must not be described as a failed commit.
+ try{
+  if(locked||db!==active)throw Error("台帳の状態が変更されました");
+  await refresh();if(locked||db!==active)throw Error("台帳の状態が変更されました");
+  if(result.event.document)await detail(result.event.document.documentId);
+  if(showPrint&&result.event.document){await showPrintPreview();$("issuePrintPanel").scrollIntoView({block:"start"});}
+ }catch(e){
+  invalidateSearch("帳票一覧を更新できませんでした。再読込または検索を行ってください。");
+  selectedTx=null;$("issueSelectedTx").textContent="取引未選択";
+  displayCommitResult(result,target,e.message||"画面更新エラー");return
+ }
+ displayCommitResult(result,target)
 }
+$("issueCloseCommitResult").onclick=()=>{clearCommitResult();sync()};
 $("issueCommit").onclick=task(()=>commitReview(false));$("issueCommitPrint").onclick=task(()=>commitReview(true));
 $("issueDiscard").onclick=()=>{discard();notice("確定前確認を取り消しました。")};
 for(const id of ["issueMode","issueRecipient","issueEvidence","issueRounding","issueAction","issueCorrectRecipient","issueReason"])$(id).addEventListener("input",discard);
@@ -604,7 +623,7 @@ for(const id of ["issueBackupFile","issuePeriodControlFile","issuePeriodPartFile
 $("issueBackupReadPassword").addEventListener("input",()=>{discardRestore();backupNotice("")});
 renderBackupSelection();
 // Do not reuse an open journal or stale confirmation after page navigation.
-window.addEventListener("pagehide",()=>{recoveryItems=null;clearRestoreSummary();clearBackupDownload();clearPeriodDownloads();locked=true;db?.close();db=null;plan=null;restorePlan=null;migrationPlan=null;storageInfo=null;clearPrint();clearTransfer();sync()});
+window.addEventListener("pagehide",()=>{clearCommitResult();recoveryItems=null;clearRestoreSummary();clearBackupDownload();clearPeriodDownloads();locked=true;db?.close();db=null;plan=null;restorePlan=null;migrationPlan=null;storageInfo=null;clearPrint();clearTransfer();sync()});
 window.addEventListener("pageshow",e=>{if(e.persisted)location.reload()});
 window.addEventListener("storage",e=>{if(e.key===marker&&e.newValue!=="initialized"){clearBackupDownload();clearPeriodDownloads();locked=true;db?.close();db=null;discardRestore();discard();$("issueSetup").hidden=true;notice("別画面で台帳状態が変更されました。再読み込みしてください。");sync()}});
 window.addEventListener("storage",e=>{if(e.key===printPreferenceKey&&!busy){discard();loadPrintPreferences()}if(e.key===backupCheckKey||e.key===backupCountsKey){currentFingerprint=null;renderBackupReminder()}});
