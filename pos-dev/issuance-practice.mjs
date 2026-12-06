@@ -68,6 +68,10 @@ function sync(){ const blocked=busy||!db||locked;renderRecoveryItems();renderOut
  $("issueTxSearchScope").hidden=!txSearchScope;$("issueTxSearchLabel").textContent=txSearchScope?"取引 "+txSearchScope.sequence+" の帳票のみ表示":"";$("issueClearTxSearch").disabled=blocked||!txSearchScope;
  $("issueStorageControls").disabled=blocked;$("issueTransferControls").disabled=blocked;$("issueTransferSales").disabled=blocked||!transferPlan;$("issueTransferStock").disabled=blocked||!transferPlan;
  $("issueCommitPrint").disabled=blocked||!plan?.event?.document;
+ const linked=!blocked&&selectedDoc&&!$("issueDetail").hidden;
+ $("issueDocumentTransaction").disabled=!linked;
+ $("issueOriginalTransaction").hidden=!(selectedDoc?.selected.mode==="return"&&selectedDoc?.selected.originalTransactionId);
+ $("issueOriginalTransaction").disabled=!linked||$("issueOriginalTransaction").hidden;
  $("issueRecoverCommit").disabled=blocked||!commitRecovery;
  $("issueBackupControls").disabled=busy||!db||locked;$("issueRestoreControls").disabled=busy;
  $("issueBackupJump").disabled=blocked;$("issueBackupQuickSave").disabled=blocked;
@@ -389,9 +393,34 @@ async function previewOutputResolution(type){
 }
 $("issueOutputDelivered").onclick=task(()=>previewOutputResolution("delivered"));
 $("issueOutputUnknown").onclick=task(()=>previewOutputResolution("unknown"));
+async function openLinkedTransaction(original=false){
+ if(!db||locked||!selectedDoc||$("issueDetail").hidden)return;
+ const active=db,docId=selectedDoc.selected.documentId;
+ const history=await active.getIssuanceDocumentHistory(docId),d=history.selected;
+ if(db!==active||locked||d.documentId!==docId)throw Error("帳票の状態を確認できません");
+ if(original&&(d.mode!=="return"||!d.originalTransactionId))throw Error("元売上を確認できません");
+ const id=original?d.originalTransactionId:d.transactionId;
+ const entry=await active.getEntry(id);
+ if(db!==active||locked||!entry||entry.event.id!==id||!Number.isSafeInteger(entry.sequence)||entry.sequence<1)throw Error("対応する取引を確認できません");
+ const e=entry.event,kind=original||d.mode!=="return"?"sale":"return";
+ if((kind==="sale"?e.kind!=="sale":e.kind==="sale")||e.businessDate!==(original?d.originalTransactionDate:d.transactionDate))throw Error("帳票と取引の内容が一致しません");
+ if(!original&&(entry.sequence!==d.transactionSequence||(e.kind==="sale"?e.cart.total:e.refund)!==d.amount))throw Error("帳票と取引番号・金額が一致しません");
+ closeDocumentSelection();resetTransactionSelection();
+ txAfter=Math.floor((entry.sequence-1)/20)*20;
+ const ids=await transactions();
+ if(db!==active||locked||!ids?.includes(id))throw Error("取引一覧を確認できません");
+ await selectTransaction(id);
+ if(db!==active||locked||selectedTx?.event.id!==id||selectedTx.sequence!==entry.sequence)throw Error("取引の選択状態が変わりました");
+ const row=[...$("issueTransactions").querySelectorAll("[data-transaction-id]")].find(r=>r.dataset.transactionId===id);
+ if(!row)throw Error("取引一覧の表示を確認できません");
+ $("issueTransactionHeading").focus();row.scrollIntoView({block:"center"});
+ notice((original?"元売上":"帳票に対応する取引")+"を表示しました。発行・返品・印刷は行っていません。")
+}
+$("issueDocumentTransaction").onclick=task(()=>openLinkedTransaction());
+$("issueOriginalTransaction").onclick=task(()=>openLinkedTransaction(true));
 async function detail(id){closeDocumentSelection();const active=db,value=await active.getIssuanceDocumentHistory(id);if(db!==active||locked)throw Error("台帳の状態が変更されました。再読込してください");renderDetail(value)}
 $("issueCloseDetail").onclick=task(async()=>{closeDocumentSelection();$("issueSearchHeading").focus();$("issueSearchPanel").scrollIntoView({block:"start"});notice("帳票一覧に戻りました。")});
-function renderDetail(value){clearPrint();selectedDoc=value;const d=value.selected;$("issueSelectedSummary").textContent="操作対象："+d.documentNumber+" ／ "+names[d.mode]+" ／ "+(d.recipient||"無記名")+" ／ "+yen(d.amount)+" ／ 取引日 "+d.transactionDate+" ／ "+names[d.status]+" ／ "+names[d.delivery];const box=$("issueHistory");box.replaceChildren(el("p","選択："+selectedDoc.selected.documentNumber));for(const row of selectedDoc.chain){const section=el("section");section.append(el("strong",names[row.status]));renderDocument(section,row.document);for(const o of row.outputs)section.append(el("p","出力要求："+o.requestId+" ／ "+names[o.resolution??"pending"]));box.append(section)}for(const e of selectedDoc.events)box.append(el("p",e.command.at+" ／ "+names[e.command.type]+(e.command.reason?" ／ "+e.command.reason:"")));$("issueDetail").hidden=false;sync()}
+function renderDetail(value){clearPrint();selectedDoc=value;const d=value.selected;$("issueSelectedSummary").textContent="操作対象："+d.documentNumber+" ／ "+names[d.mode]+" ／ "+(d.recipient||"無記名")+" ／ "+yen(d.amount)+" ／ 取引 "+d.transactionSequence+" ／ 取引日 "+d.transactionDate+" ／ "+names[d.status]+" ／ "+names[d.delivery];const box=$("issueHistory");box.replaceChildren(el("p","選択："+selectedDoc.selected.documentNumber));for(const row of selectedDoc.chain){const section=el("section");section.append(el("strong",names[row.status]));renderDocument(section,row.document);for(const o of row.outputs)section.append(el("p","出力要求："+o.requestId+" ／ "+names[o.resolution??"pending"]));box.append(section)}for(const e of selectedDoc.events)box.append(el("p",e.command.at+" ／ "+names[e.command.type]+(e.command.reason?" ／ "+e.command.reason:"")));$("issueDetail").hidden=false;sync()}
 $("issueActionPreview").onclick=task(async()=>{if(!selectedDoc||selectedDoc.selected.status!=="current")throw Error("現行帳票を選択してください");const type=$("issueAction").value,documentId=selectedDoc.selected.documentId;if(!allowedDocumentActions().includes(type))throw Error("現在の帳票では選択した操作を実行できません");let command,options={};if(type==="correct"){command=req(type,{documentId,recipient:$("issueCorrectRecipient").value,reason:$("issueReason").value});options=await evidence(command,await db.getEntry(selectedDoc.selected.transactionId),selectedDoc.selected.mode)}else if(type==="cancel")command=req(type,{documentId,reason:$("issueReason").value});else if(type==="output")command=req(type,{documentId,medium:"paper-simulation"});else{const row=selectedDoc.chain.find(r=>r.document.documentId===documentId),pending=row.outputs.find(o=>o.resolution===null);if(!pending)throw Error("未確認の出力要求がありません");command=req(type,{documentId,outputRequestId:pending.requestId,confirmation:type==="delivered"?"simulated-delivery-confirmed":"simulated-delivery-unknown"})}await preview(command,options)});
 function displayCommitResult(result,target,displayError="",printFailure=null){
  const e=result.event,c=e.command,d=e.document,number=d?.documentNumber??target?.documentNumber??"履歴で確認してください";
