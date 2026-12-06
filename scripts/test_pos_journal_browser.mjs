@@ -419,6 +419,13 @@ await iu.locator("#issueExistingDocument").click();await iu.waitForFunction(()=>
 assert.match(await iu.locator("#issueSelectedSummary").textContent(),/架空購入者C/);assert.match(await iu.locator("#issueHistory").textContent(),/訂正済み/);assert.equal(await iu.locator("#issuePrintPreviewBody").isHidden(),true);assert.equal(await iu.locator("#issueReview").isHidden(),true);
 const phase132After=await iu.evaluate(async()=>{const {openJournal}=await import("/pos-dev/journal.mjs"),j=await openJournal({registerId:"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",name:"ogb-pos-development-tax-issuance-ui-v1",experimentalTax:true,experimentalPartialReturn:true,experimentalIssuance:true,allowCreate:false});try{return JSON.stringify(await j.readIssuanceLedger())}finally{j.close()}});assert.equal(phase132After,phase132Before);
 await iu.locator("#issueResetSearch").click();await iu.waitForFunction(()=>document.getElementById("issueSearchInfo").textContent.startsWith("2件")&&!document.getElementById("issueWorkspace").disabled);
+await iu.locator("#issueTransactionDocuments").click();await iu.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("選択取引の全帳票を表示しました")&&!document.getElementById("issueWorkspace").disabled);
+assert.match(await iu.locator("#issueTxSearchLabel").textContent(),/取引 1 の帳票のみ表示/);assert.equal(await iu.locator("#issueRows button").count(),2);assert.equal(await iu.locator("#issueDetail").isHidden(),true);
+await iu.locator("#issueFilterStatus").selectOption("superseded");await iu.locator("#issueSearch").click();await iu.waitForFunction(()=>document.getElementById("issueSearchInfo").textContent.startsWith("1件")&&!document.getElementById("issueWorkspace").disabled);
+assert.equal(await iu.locator("#issueTxSearchScope").isVisible(),true);assert.match(await iu.locator("#issueRows").textContent(),/訂正済み/);
+await iu.locator("#issueClearTxSearch").click();await iu.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("取引の絞り込みを解除しました")&&!document.getElementById("issueWorkspace").disabled);
+assert.equal(await iu.locator("#issueFilterStatus").inputValue(),"superseded");assert.equal(await iu.locator("#issueTxSearchScope").isHidden(),true);
+await iu.locator("#issueResetSearch").click();await iu.waitForFunction(()=>document.getElementById("issueSearchInfo").textContent.startsWith("2件")&&!document.getElementById("issueWorkspace").disabled);
 console.log("PASS "+name+" existing transaction issuance blocks duplicate issue, opens latest corrected history, preserves refund and ledger");
 const phase121Rows=await iu.locator("#issueRows").textContent();
 await iu.locator("#issueRows button").first().click();await iu.locator("#issueDetail").waitFor({state:"visible"});
@@ -496,6 +503,16 @@ assert.match(await iu.locator("#issueSelectedSummary").textContent(),/適格返�
 console.log("PASS "+name+" saved-operation recovery retries read-only, verifies exact history, no duplicate issuance or automatic print");
 await iu.locator("#issueResetSearch").click();await iu.waitForFunction(()=>document.getElementById("issueSearchInfo").textContent.startsWith("3件"));assert.match(await iu.locator("#issueRows").textContent(),/適格返還請求書/);
 await iu.locator("#issueRows button").first().click();await iu.locator("#issueDetail").waitFor({state:"visible"});await iu.locator("#issuePrintPreview").click();await iu.locator("#issuePrintPreviewBody").waitFor({state:"visible"});
+const phase134Ledger=await readPhase123Ledger();
+await iu.locator("#issueTransactions button").first().click();await iu.waitForFunction(()=>document.getElementById("issueTxIssuanceStatus").textContent.includes("発行履歴あり")&&!document.getElementById("issueWorkspace").disabled);
+await iu.locator("#issueTransactionDocuments").click();await iu.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("選択取引の全帳票を表示しました")&&!document.getElementById("issueWorkspace").disabled);
+assert.equal(await iu.locator("#issueRows button").count(),2);assert.doesNotMatch(await iu.locator("#issueRows").textContent(),/適格返還請求書/);
+await iu.locator("#issueTransactions button").nth(1).click();await iu.waitForFunction(()=>document.getElementById("issueSelectedTx").textContent.includes("返品 110円")&&!document.getElementById("issueWorkspace").disabled);
+await iu.locator("#issueTransactionDocuments").click();await iu.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("選択取引の全帳票を表示しました")&&!document.getElementById("issueWorkspace").disabled);
+assert.equal(await iu.locator("#issueRows button").count(),1);assert.match(await iu.locator("#issueRows").textContent(),/適格返還請求書/);assert.equal(await readPhase123Ledger(),phase134Ledger);
+await iu.locator("#issueResetSearch").click();await iu.waitForFunction(()=>document.getElementById("issueSearchInfo").textContent.startsWith("3件")&&!document.getElementById("issueWorkspace").disabled);
+assert.equal(await iu.locator("#issueTxSearchScope").isHidden(),true);await iu.locator("#issueRows button").first().click();await iu.locator("#issueDetail").waitFor({state:"visible"});await iu.locator("#issuePrintPreview").click();await iu.locator("#issuePrintPreviewBody").waitFor({state:"visible"});
+console.log("PASS "+name+" exact transaction scope distinguishes sale and return, supports compound filters, reset and unchanged ledger");
 console.log("PASS "+name+" committed result summary, dismissal, saved result distinguished from injected post-commit UI failure and recovery without duplicate issuance");
 
 await iu.locator("#issuePrintPreviewBody").waitFor({state:"visible"});assert.match(await iu.locator("#issuePrintPreviewBody").textContent(),/返還額/);
