@@ -62,12 +62,19 @@ const searchFieldIds=["issueQuery","issueTxFrom","issueTxTo","issueFrom","issueT
 const el=(tag,content)=>{const x=document.createElement(tag);if(content!==undefined)x.textContent=content;return x};
 function button(label,fn){const b=el("button",label);b.type="button";b.onclick=task(fn);return b}
 function notice(s){$("issueStatus").textContent=s}
-function sync(){ const blocked=busy||!db||locked;renderRecoveryItems();renderOutputResolution(blocked);renderDocumentSelection();renderAllowedActions(blocked);renderTransactionSelection(blocked);$("issueWorkspace").disabled=blocked;$("issueInitialize").disabled=busy||!!restorePlan;
+function cashBlocksIssuance(){return !recoveryItems||!!(recoveryItems.transaction||recoveryItems.cash)}
+function requireIssuanceCashReady(){
+ if(cashBlocksIssuance())throw Error("現金処理の状態を確認してください。未確定の処理がある間は帳票操作を確定できません")
+}
+function sync(){ const blocked=busy||!db||locked;
+ $("issueCashGate").hidden=!db||locked||!cashBlocksIssuance();
+ $("issueCashGate").textContent=recoveryItems?"未確定の現金処理があるため、帳票の発行・訂正・出力・交付確認・取消は停止しています。取引・帳票の閲覧はできます。":"現金処理の状態が未確認です。再読込してから帳票操作を行ってください。";
+renderRecoveryItems();renderOutputResolution(blocked);renderDocumentSelection();renderAllowedActions(blocked);renderTransactionSelection(blocked);$("issueWorkspace").disabled=blocked;$("issueInitialize").disabled=busy||!!restorePlan;
  for(const id of ["issueSample","issueCashConfirm","issueCashAbandon","issueCloseDay","issueRefresh","issueSearch","issueDiscard"])$(id).disabled=blocked;
  $("issueResetSearch").disabled=blocked||(!searchDirty&&!txSearchScope&&!searchFieldIds.some(id=>$(id).value!==""));
  $("issueTxSearchScope").hidden=!txSearchScope;$("issueTxSearchLabel").textContent=txSearchScope?"取引 "+txSearchScope.sequence+" の帳票のみ表示":"";$("issueClearTxSearch").disabled=blocked||!txSearchScope;
  $("issueStorageControls").disabled=blocked;$("issueTransferControls").disabled=blocked;$("issueTransferSales").disabled=blocked||!transferPlan;$("issueTransferStock").disabled=blocked||!transferPlan;
- $("issueCommitPrint").disabled=blocked||!plan?.event?.document;
+ $("issueCommitPrint").disabled=blocked||cashBlocksIssuance()||!plan?.event?.document;
  const linked=!blocked&&selectedDoc&&!$("issueDetail").hidden;
  $("issueDocumentTransaction").disabled=!linked;
  $("issueOriginalTransaction").hidden=!(selectedDoc?.selected.mode==="return"&&selectedDoc?.selected.originalTransactionId);
@@ -80,8 +87,8 @@ function sync(){ const blocked=busy||!db||locked;renderRecoveryItems();renderOut
  $("issueBackupVerify").disabled=!db||locked;$("issueRestoreApply").disabled=!restorePlan;
  $("issueMigrationCheck").disabled=blocked||storageInfo?.storageMode!=="single-ledger"||!storageInfo?.usedEvents;$("issueMigrationApply").disabled=blocked||!migrationPlan;
  $("issuePrintReset").disabled=blocked;$("issuePrintPreview").disabled=blocked||!selectedDoc;$("issuePrintClear").disabled=blocked||$("issuePrintPreviewBody").hidden;
- $("issuePrintExecute").disabled=blocked||!printModel||printModel.status!=="current"||!!selectedDoc?.chain.find(r=>r.document.documentId===printModel?.documentId)?.outputs.some(o=>o.resolution===null);
- $("issueRecoveryNotice").textContent=locked?"台帳は未作成、または復旧が必要です。保存ファイルを確認して復元してください。":"現在の台帳に対する完全一致確認が可能です。復元は空の初期台帳に限ります。";$("issueTxPrev").disabled=blocked||txAfter===0;$("issueTxNext").disabled=blocked||!txNext;$("issuePrev").disabled=blocked||searchDirty||page<=1;$("issueNext").disabled=blocked||searchDirty||page>=pages;$("issueCommit").disabled=blocked||!plan;$("issueActionPreview").disabled=blocked||!allowedDocumentActions().includes($("issueAction").value);renderRefundEligibility(blocked)}
+ $("issuePrintExecute").disabled=blocked||cashBlocksIssuance()||!printModel||printModel.status!=="current"||!!selectedDoc?.chain.find(r=>r.document.documentId===printModel?.documentId)?.outputs.some(o=>o.resolution===null);
+ $("issueRecoveryNotice").textContent=locked?"台帳は未作成、または復旧が必要です。保存ファイルを確認して復元してください。":"現在の台帳に対する完全一致確認が可能です。復元は空の初期台帳に限ります。";$("issueTxPrev").disabled=blocked||txAfter===0;$("issueTxNext").disabled=blocked||!txNext;$("issuePrev").disabled=blocked||searchDirty||page<=1;$("issueNext").disabled=blocked||searchDirty||page>=pages;$("issueCommit").disabled=blocked||cashBlocksIssuance()||!plan;$("issueActionPreview").disabled=blocked||!allowedDocumentActions().includes($("issueAction").value);renderRefundEligibility(blocked)}
 function clearPrintSheet(){document.body.classList.remove("issue-print-authorized");$("issuePrintSheet").replaceChildren()}
 function clearPrint(){printModel=null;clearPrintSheet();const box=$("issuePrintPreviewBody");box.hidden=true;box.replaceChildren();$("issuePrintStatus").textContent=""}
 function clearTransfer(){transferPlan=null;$("issueTransferStatus").textContent=""}
@@ -130,8 +137,8 @@ function isTestRefundSale(e){
 }
 function renderRefundEligibility(blocked){
  const eligible=refundEligibility?.entry===selectedTx&&!!selectedTx&&!!refundEligibility;
- $("issueRefund").disabled=blocked||!eligible||!refundEligibility?.allowed||!!recoveryItems?.transaction||!!recoveryItems?.cash;
- $("issueRefundStatus").textContent=!selectedTx?"売上取引を選択してください。":!isTestRefundSale(selectedTx.event)?"この取引は試験返品の対象ではありません。":!eligible?"返品可能数量を確認できていません。":refundEligibility.allowed?(recoveryItems?.transaction||recoveryItems?.cash?"未確定の現金処理を先に確認してください。":"返品可能：1点 ／ "+yen(refundEligibility.remaining)):"返品可能な数量がありません。"
+ $("issueRefund").disabled=blocked||!eligible||!refundEligibility?.allowed||cashBlocksIssuance();
+ $("issueRefundStatus").textContent=!selectedTx?"売上取引を選択してください。":!isTestRefundSale(selectedTx.event)?"この取引は試験返品の対象ではありません。":!eligible?"返品可能数量を確認できていません。":refundEligibility.allowed?(cashBlocksIssuance()?"未確定の現金処理を先に確認してください。":"返品可能：1点 ／ "+yen(refundEligibility.remaining)):"返品可能な数量がありません。"
 }
 async function checkRefundEligibility(){
  refundEligibility=null;sync();
@@ -159,8 +166,8 @@ async function checkTransactionIssuance(){
 }
 function renderTransactionSelection(blocked){
  const allowed=allowedTransactionModes(),mode=$("issueMode"),verified=transactionIssuance?.transactionId===selectedTx?.event.id&&!!selectedTx&&!!transactionIssuance,latest=verified?transactionIssuance.latest:null;
- const canIssue=verified&&!latest;
- $("issueTxIssuanceStatus").textContent=!selectedTx?"取引を選択してください。":!verified?"帳票発行履歴を確認できていません。":latest?"発行履歴あり："+latest.documentNumber+" ／ "+names[latest.status]+" ／ "+transactionIssuance.count+"件。新規発行はできません。":"未発行の取引です。";
+ const canIssue=verified&&!latest&&!cashBlocksIssuance();
+ $("issueTxIssuanceStatus").textContent=!selectedTx?"取引を選択してください。":!verified?"帳票発行履歴を確認できていません。":latest?"発行履歴あり："+latest.documentNumber+" ／ "+names[latest.status]+" ／ "+transactionIssuance.count+"件。新規発行はできません。":cashBlocksIssuance()?"未発行の取引です。現金処理を確認するまで発行できません。":"未発行の取引です。";
  $("issueExistingDocument").hidden=!latest;
  $("issueExistingDocument").disabled=blocked||!latest;
  $("issueTransactionDocuments").hidden=!latest;$("issueTransactionDocuments").disabled=blocked||!latest;
@@ -296,7 +303,7 @@ $("issueRefund").onclick=task(async()=>{
  if(!active||locked||!isTestRefundSale(entry?.event))throw Error("架空の単品売上だけが対象です");
  await checkRefundEligibility();
  if(db!==active||locked||selectedTx!==entry||!refundEligibility?.allowed)throw Error("返品可能な数量がありません");
- if(recoveryItems?.transaction||recoveryItems?.cash)throw Error("未確定の現金処理を先に確認してください");
+ if(cashBlocksIssuance())throw Error("未確定の現金処理を先に確認してください");
  if(!confirm("取引 "+entry.sequence+" の1点（"+yen(refundEligibility.remaining)+"）の試験返品を準備しますか？"))return;
  const businessDate=await ensureDay();
  if(db!==active||locked||selectedTx!==entry)throw Error("返品対象が変更されました");
@@ -336,7 +343,7 @@ function renderReview(event,target){
  if(event.document)renderDocument(box,event.document);
 }
 async function preview(command,options={}){
- discard();const active=db,target=selectedDoc?.selected,p=await active.previewIssuanceCommand(command,options);
+ requireIssuanceCashReady();discard();const active=db,target=selectedDoc?.selected,p=await active.previewIssuanceCommand(command,options);
  if(db!==active||locked)throw Error("台帳の状態が変更されました。再読込してください");
  renderReview(p.event,target);plan=p;
  $("issueCommit").textContent=reviewActions[p.event.command.type]+"を試験確定";
@@ -419,7 +426,7 @@ $("issueAllDocuments").onclick=task(async()=>{$("issueFilterDelivery").value="";
 $("issueResetSearch").onclick=task(async()=>{clearSearchFields();await search(1);notice("検索条件をすべて解除しました。")});
 $("issueSearch").onclick=task(()=>search(1));$("issuePrev").onclick=task(()=>search(page-1));$("issueNext").onclick=task(()=>search(page+1));
 function allowedDocumentActions(){
- if(!selectedDoc||selectedDoc.selected.status!=="current"||$("issueDetail").hidden||locked)return [];
+ if(!selectedDoc||selectedDoc.selected.status!=="current"||$("issueDetail").hidden||locked||cashBlocksIssuance())return [];
  const row=selectedDoc.chain.find(r=>r.document.documentId===selectedDoc.selected.documentId);
  if(!row)return [];
  if(row.outputs.some(o=>o.resolution===null))return ["delivered","unknown"];
@@ -432,7 +439,7 @@ function renderAllowedActions(blocked){
  select.disabled=blocked||!allowed.length;
  $("issueCorrectRecipient").disabled=blocked||select.value!=="correct"||!allowed.includes("correct");
  $("issueReason").disabled=blocked||!["correct","cancel"].includes(select.value)||!allowed.includes(select.value);
- $("issueActionHint").textContent=!selectedDoc?"":!allowed.length?"この帳票は履歴・印刷プレビューのみ確認できます。":allowed.includes("delivered")?"交付結果を確認するまで訂正・再出力・取消はできません。":allowed.includes("cancel")?"出力履歴がない現行帳票です。":"出力履歴のある帳票は通常の取消ができません。訂正・出力は確認画面で確定してください。";
+ $("issueActionHint").textContent=!selectedDoc?"":cashBlocksIssuance()?"現金処理の確認が終わるまで帳票操作はできません。履歴・印刷プレビューは確認できます。":!allowed.length?"この帳票は履歴・印刷プレビューのみ確認できます。":allowed.includes("delivered")?"交付結果を確認するまで訂正・再出力・取消はできません。":allowed.includes("cancel")?"出力履歴がない現行帳票です。":"出力履歴のある帳票は通常の取消ができません。訂正・出力は確認画面で確定してください。";
 }
 function selectedPendingOutput(){
  if(!selectedDoc||selectedDoc.selected.status!=="current")return null;
@@ -441,8 +448,8 @@ function selectedPendingOutput(){
 function renderOutputResolution(blocked){
  const pending=selectedPendingOutput(),visible=!!(db&&!locked&&pending&&!$("issueDetail").hidden);
  $("issueOutputResolution").hidden=!visible;
- $("issueOutputDelivered").disabled=blocked||!visible;
- $("issueOutputUnknown").disabled=blocked||!visible;
+ $("issueOutputDelivered").disabled=blocked||cashBlocksIssuance()||!visible;
+ $("issueOutputUnknown").disabled=blocked||cashBlocksIssuance()||!visible;
 }
 async function previewOutputResolution(type){
  const pending=selectedPendingOutput();
@@ -498,6 +505,7 @@ function displayCommitResult(result,target,displayError="",printFailure=null){
 }
 async function commitReview(showPrint){
  if(!db||locked||!plan||showPrint&&!plan.event.document)return;
+ requireIssuanceCashReady();
  if(showPrint)currentPrintLayout();
  if(!confirm("練習用："+reviewActions[plan.event.command.type]+"を確定しますか？"))return;
  const p=plan,active=db,target=selectedDoc?.selected;discard();
@@ -590,6 +598,7 @@ $("issuePrintPreview").onclick=task(showPrintPreview);
 window.addEventListener("afterprint",clearPrintSheet);
 $("issuePrintExecute").onclick=task(async()=>{
  if(!db||locked||!printModel||printModel.status!=="current")throw Error("現行帳票のプレビューを確認してください");
+ requireIssuanceCashReady();
  const model=structuredClone(printModel),active=db,id=model.documentId,target=selectedDoc?.selected;
  if(!confirm("練習用・発行不可の帳票を印刷しますか？ 出力要求を先に保存し、交付は別に確認します。"))return;
  const history=await active.getIssuanceDocumentHistory(id),latest=layoutVerifiedIssuanceHistory(history,id,{paper:model.layout.paper,contentWidth:model.layout.contentWidth});
