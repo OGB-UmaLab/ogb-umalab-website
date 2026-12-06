@@ -57,7 +57,7 @@ let printPreferences=defaultIssuancePrintPreferences();
 const names={receipt:"通常領収書",standard:"適格請求書",simplified:"適格簡易請求書",return:"適格返還請求書",current:"現行",superseded:"訂正済み",cancelled:"取消済み","not-requested":"未出力",pending:"未確認",unknown:"結果不明",delivered:"確認済み",issue:"発行",correct:"訂正",output:"出力要求",cancel:"取消"};
 let db=null,busy=false,locked=true,restorePlan=null,migrationPlan=null,storageInfo=null,selectedTx=null,selectedDoc=null,plan=null,page=1,pages=1,txAfter=0,txNext=false,printModel=null,transferPlan=null;
 let searchDirty=false,appliedSearchFilters={page:1,pageSize:20},txSearchScope=null;
-let transactionIssuance=null;
+let transactionIssuance=null,refundEligibility=null;
 const searchFieldIds=["issueQuery","issueTxFrom","issueTxTo","issueFrom","issueTo","issueMin","issueMax","issueFilterMode","issueFilterStatus","issueFilterDelivery"];
 const el=(tag,content)=>{const x=document.createElement(tag);if(content!==undefined)x.textContent=content;return x};
 function button(label,fn){const b=el("button",label);b.type="button";b.onclick=task(fn);return b}
@@ -81,7 +81,7 @@ function sync(){ const blocked=busy||!db||locked;renderRecoveryItems();renderOut
  $("issueMigrationCheck").disabled=blocked||storageInfo?.storageMode!=="single-ledger"||!storageInfo?.usedEvents;$("issueMigrationApply").disabled=blocked||!migrationPlan;
  $("issuePrintReset").disabled=blocked;$("issuePrintPreview").disabled=blocked||!selectedDoc;$("issuePrintClear").disabled=blocked||$("issuePrintPreviewBody").hidden;
  $("issuePrintExecute").disabled=blocked||!printModel||printModel.status!=="current"||!!selectedDoc?.chain.find(r=>r.document.documentId===printModel?.documentId)?.outputs.some(o=>o.resolution===null);
- $("issueRecoveryNotice").textContent=locked?"台帳は未作成、または復旧が必要です。保存ファイルを確認して復元してください。":"現在の台帳に対する完全一致確認が可能です。復元は空の初期台帳に限ります。";$("issueTxPrev").disabled=blocked||txAfter===0;$("issueTxNext").disabled=blocked||!txNext;$("issuePrev").disabled=blocked||searchDirty||page<=1;$("issueNext").disabled=blocked||searchDirty||page>=pages;$("issueCommit").disabled=blocked||!plan;$("issueActionPreview").disabled=blocked||!allowedDocumentActions().includes($("issueAction").value);$("issueRefund").disabled=blocked||selectedTx?.event.kind!=="sale"}
+ $("issueRecoveryNotice").textContent=locked?"台帳は未作成、または復旧が必要です。保存ファイルを確認して復元してください。":"現在の台帳に対する完全一致確認が可能です。復元は空の初期台帳に限ります。";$("issueTxPrev").disabled=blocked||txAfter===0;$("issueTxNext").disabled=blocked||!txNext;$("issuePrev").disabled=blocked||searchDirty||page<=1;$("issueNext").disabled=blocked||searchDirty||page>=pages;$("issueCommit").disabled=blocked||!plan;$("issueActionPreview").disabled=blocked||!allowedDocumentActions().includes($("issueAction").value);renderRefundEligibility(blocked)}
 function clearPrintSheet(){document.body.classList.remove("issue-print-authorized");$("issuePrintSheet").replaceChildren()}
 function clearPrint(){printModel=null;clearPrintSheet();const box=$("issuePrintPreviewBody");box.hidden=true;box.replaceChildren();$("issuePrintStatus").textContent=""}
 function clearTransfer(){transferPlan=null;$("issueTransferStatus").textContent=""}
@@ -109,7 +109,7 @@ async function start(){
 }
 $("issueInitialize").onclick=task(async()=>{if(db||restorePlan||localStorage.getItem(marker)!==null)throw Error("初期化済み、または復旧が必要です");if(!confirm("架空取引専用の新規台帳を作成しますか？"))return;localStorage.setItem(marker,"initializing");$("issueSetup").hidden=true;db=await openJournal(opts);await configure();await refresh();localStorage.setItem(marker,"initialized");locked=false;notice("試験台帳を作成しました。")});
 async function refresh(){
- clearTransactionDetail();transactionIssuance=null;recoveryItems=null;renderRecoveryItems();
+ clearTransactionDetail();transactionIssuance=null;refundEligibility=null;recoveryItems=null;renderRecoveryItems();
  clearBackupDownload();clearPeriodDownloads();$("issueBackupQuickStatus").textContent="";currentFingerprint=null;
  const state=await db.recover(),cash=await db.readCash(),last=cash.book.days.at(-1);
  closedDay=!!last?.close;
@@ -123,7 +123,25 @@ async function refresh(){
  recoveryItems={transaction:!!state.pending,cash:!!cash.book.pending,outputs:overview.storage.unresolvedOutputs};renderRecoveryItems();
  if(!searchDirty)renderSearch(overview.search);renderStorageSummary(overview.storage);renderBackupReminder();
  if(selectedDoc){if(overview.detail)renderDetail(overview.detail);else closeDocumentSelection()}
- if(selectedTx&&!locked){const status=overview.transactionStatuses.find(row=>row.transactionId===selectedTx.event.id);if(status)transactionIssuance=status;else await checkTransactionIssuance();sync()}
+ if(selectedTx&&!locked){const status=overview.transactionStatuses.find(row=>row.transactionId===selectedTx.event.id);if(status)transactionIssuance=status;else await checkTransactionIssuance();await checkRefundEligibility();sync()}
+}
+function isTestRefundSale(e){
+ return e?.kind==="sale"&&e.cart.lines.length===1&&e.cart.lines[0].sku==="SIM-001"&&e.cart.lines[0].quantity===1
+}
+function renderRefundEligibility(blocked){
+ const eligible=refundEligibility?.entry===selectedTx&&!!selectedTx&&!!refundEligibility;
+ $("issueRefund").disabled=blocked||!eligible||!refundEligibility?.allowed||!!recoveryItems?.transaction||!!recoveryItems?.cash;
+ $("issueRefundStatus").textContent=!selectedTx?"売上取引を選択してください。":!isTestRefundSale(selectedTx.event)?"この取引は試験返品の対象ではありません。":!eligible?"返品可能数量を確認できていません。":refundEligibility.allowed?(recoveryItems?.transaction||recoveryItems?.cash?"未確定の現金処理を先に確認してください。":"返品可能：1点 ／ "+yen(refundEligibility.remaining)):"返品可能な数量がありません。"
+}
+async function checkRefundEligibility(){
+ refundEligibility=null;sync();
+ const active=db,entry=selectedTx;
+ if(!active||locked||!isTestRefundSale(entry?.event))return;
+ const detail=await active.getTransactionDetail(entry.event.id);
+ if(db!==active||locked||selectedTx!==entry||detail.entry?.event.id!==entry.event.id||detail.entry.sequence!==entry.sequence)throw Error("返品対象の取引を確認できません");
+ const b=detail.balance;
+ if(!b||b.originalId!==entry.event.id||!Array.isArray(b.lines)||b.lines.length!==1||b.lines[0].remainingQuantity<0||b.lines[0].remainingQuantity>1||!Number.isSafeInteger(b.remainingRefund)||b.remainingRefund<0)throw Error("返品可能数量を確認できません");
+ refundEligibility={entry,allowed:!b.fullyReturned&&b.lines[0].remainingQuantity===1,remaining:b.remainingRefund};sync()
 }
 function allowedTransactionModes(){
  if(!selectedTx)return [];
@@ -161,7 +179,7 @@ function renderTransactionSelection(blocked){
  }
 }
 function resetTransactionSelection(){
- clearTransactionDetail();selectedTx=null;transactionIssuance=null;$("issueSelectedTx").textContent="取引未選択";
+ clearTransactionDetail();selectedTx=null;transactionIssuance=null;refundEligibility=null;$("issueSelectedTx").textContent="取引未選択";
  $("issueRecipient").value="";$("issueEvidence").checked=false;$("issueRounding").checked=false;$("issueMode").value="receipt";
  discard()
 }
@@ -170,7 +188,7 @@ async function selectTransaction(id){
  if(db!==active||locked||!entry||entry.event.id!==id)throw Error("取引を確認できません。再読込してください");
  selectedTx=entry;const e=entry.event;
  $("issueSelectedTx").textContent="選択中：取引 "+entry.sequence+" ／ "+e.businessDate+" ／ "+(e.kind==="sale"?"売上 "+yen(e.cart.total):"返品 "+yen(e.refund));
- $("issueMode").value=e.kind==="sale"?"receipt":"return";await checkTransactionIssuance()
+ $("issueMode").value=e.kind==="sale"?"receipt":"return";await checkTransactionIssuance();await checkRefundEligibility()
 }
 function clearTransactionDetail(){
  $("issueTxDetail").hidden=true;$("issueTxDetailBody").replaceChildren()
@@ -273,7 +291,18 @@ async function ensureDay(){
  return date
 }
 $("issueSample").onclick=task(async()=>{discard();if(!confirm("架空の110円売上を準備しますか？"))return;const businessDate=await ensureDay();await db.prepareTaxSale({id:crypto.randomUUID(),registerId,businessDate,createdAt:now(),priceBasis:"tax-inclusive",lines:[{sku:"SIM-001",name:"架空商品",unitPrice:110,quantity:1,taxCategory:"standard",discount:0}],received:110});await refresh();notice("架空売上を準備しました。試験現金処理を確認してください。")});
-$("issueRefund").onclick=task(async()=>{discard();const e=selectedTx?.event;if(!e||e.kind!=="sale"||e.cart.lines.length!==1||e.cart.lines[0].sku!=="SIM-001"||e.cart.lines[0].quantity!==1)throw Error("架空の単品売上だけが対象です");if(!confirm("選択売上の試験返品を準備しますか？"))return;const businessDate=await ensureDay();await db.preparePartialReversal({id:crypto.randomUUID(),registerId,businessDate,createdAt:now(),reason:"customer-return",selection:[{lineIndex:0,quantity:1}]},e.id);await refresh();notice("架空返品を準備しました。試験現金処理を確認してください。")});
+$("issueRefund").onclick=task(async()=>{
+ discard();const active=db,entry=selectedTx;
+ if(!active||locked||!isTestRefundSale(entry?.event))throw Error("架空の単品売上だけが対象です");
+ await checkRefundEligibility();
+ if(db!==active||locked||selectedTx!==entry||!refundEligibility?.allowed)throw Error("返品可能な数量がありません");
+ if(recoveryItems?.transaction||recoveryItems?.cash)throw Error("未確定の現金処理を先に確認してください");
+ if(!confirm("取引 "+entry.sequence+" の1点（"+yen(refundEligibility.remaining)+"）の試験返品を準備しますか？"))return;
+ const businessDate=await ensureDay();
+ if(db!==active||locked||selectedTx!==entry)throw Error("返品対象が変更されました");
+ await active.preparePartialReversal({id:crypto.randomUUID(),registerId,businessDate,createdAt:now(),reason:"customer-return",selection:[{lineIndex:0,quantity:1}]},entry.event.id);
+ await refresh();notice("架空返品を準備しました。試験現金処理を確認してください。")
+});
 $("issueCashConfirm").onclick=task(async()=>{discard();const state=await db.recover();if(!state.pending||!confirm("試験上の現金処理を確定しますか？"))return;await db.confirmCash(state.pending.id,"cash-exchange-verified");await refresh();notice("試験取引を確定しました。")});
 $("issueCashAbandon").onclick=task(async()=>{discard();const state=await db.recover();if(!state.pending||!confirm("試験現金移動なしとして中止しますか？"))return;await db.abandon(state.pending.id,"no-cash-moved");await refresh();notice("未確定試験取引を中止しました。")});
 $("issueCloseDay").onclick=task(async()=>{discard();const c=await db.readCash(),last=c.book.days.at(-1);if(!last||last.close||!confirm("試験営業日を締めますか？"))return;await db.closeDay(last.date,c.totals.expected,c.totals,"closing-cash-verified");await refresh();await checkBackupContent();notice("試験営業日を締めました。")});
