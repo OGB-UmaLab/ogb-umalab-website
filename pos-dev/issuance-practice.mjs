@@ -78,7 +78,7 @@ function sync(){ const blocked=busy||!db||locked;renderRecoveryItems();renderOut
 function clearPrintSheet(){document.body.classList.remove("issue-print-authorized");$("issuePrintSheet").replaceChildren()}
 function clearPrint(){printModel=null;clearPrintSheet();const box=$("issuePrintPreviewBody");box.hidden=true;box.replaceChildren();$("issuePrintStatus").textContent=""}
 function clearTransfer(){transferPlan=null;$("issueTransferStatus").textContent=""}
-function discard(){clearTransfer();migrationPlan=null;$("issueMigrationStatus").textContent="";plan=null;$("issueReview").hidden=true;$("issueReviewBody").replaceChildren();clearPrint();sync()}
+function discard(){clearTransfer();migrationPlan=null;$("issueMigrationStatus").textContent="";plan=null;$("issueReview").hidden=true;$("issueReviewBody").replaceChildren();$("issueCommit").textContent="確認した内容を試験確定";clearPrint();sync()}
 function task(fn){return async()=>{if(busy)return;busy=true;sync();try{await fn()}catch(e){discard();notice("処理を中止しました："+e.message)}finally{busy=false;sync()}}}
 const day=()=>new Intl.DateTimeFormat("sv-SE",{timeZone:"Asia/Tokyo",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
 const now=()=>new Date().toISOString(),req=(type,extra)=>({requestId:crypto.randomUUID(),type,at:now(),...extra});
@@ -144,8 +144,29 @@ function renderDocument(box,d){
  if(d.mode==="return")box.append(el("p","元取引日："+draft.originalDate+" ／ 内部配分税額 "+yen(draft.internalTax)+" ／ 帳票税額 "+yen(draft.documentTax)));
  for(const l of draft.lines)box.append(el("p",l.name+" × "+l.quantity+" ／ "+yen(l.gross)+(l.reduced?"（軽減対象）":"")));
 }
+const reviewActions={issue:"新規発行",correct:"宛名訂正",output:"出力要求の記録",delivered:"交付済みの記録",unknown:"交付結果不明の記録",cancel:"未出力帳票の取消"};
+function renderReview(event,target){
+ const c=event.command,box=$("issueReviewBody"),action=reviewActions[c.type];
+ if(!action)throw Error("確認対象の操作が不明です");
+ box.append(el("h3","確認する操作："+action));
+ if(c.type!=="issue"){
+  if(!target||target.documentId!==c.documentId)throw Error("確認対象の帳票が一致しません");
+  box.append(el("p","対象帳票："+target.documentNumber+" ／ "+names[target.mode]),el("p","対象宛名："+(target.recipient||"無記名")+" ／ 金額："+yen(target.amount)+" ／ 取引日："+target.transactionDate));
+ }
+ if(c.type==="issue")box.append(el("p","新しい発行番号は確定時に記録されます。"));
+ if(c.type==="correct")box.append(el("p","訂正前の宛名："+(target.recipient||"無記名")),el("p","訂正後の宛名："+(event.document.recipient||"無記名")),el("p","訂正理由："+c.reason),el("p","元の帳票と訂正履歴は保持されます。"));
+ if(c.type==="cancel")box.append(el("p","取消理由："+c.reason),el("p","帳票を取消済みにします。元取引・発行番号・履歴は削除しません。"));
+ if(c.type==="output")box.append(el("p","出力要求のみを記録します。実際の印刷は行いません。"));
+ if(c.type==="delivered")box.append(el("p","交付済みとして記録します。実際に交付したことを確認してください。"));
+ if(c.type==="unknown")box.append(el("p","交付結果不明として記録します。自動で再印刷・再交付は行いません。"));
+ if(event.document)renderDocument(box,event.document);
+}
 async function preview(command,options={}){
- discard();const p=await db.previewIssuanceCommand(command,options);plan=p;const box=$("issueReviewBody");if(p.event.document)renderDocument(box,p.event.document);else{box.append(el("p","対象帳票："+selectedDoc.selected.documentNumber+" ／ 操作："+names[command.type]));if(command.type==="delivered"||command.type==="unknown")box.append(el("p",command.type==="delivered"?"交付済みとして記録します。実際に交付したことを確認してください。":"交付結果不明として記録します。自動で再印刷・再交付は行いません。"))}$("issueReview").hidden=false;notice("確定前の内容を確認してください。");sync()
+ discard();const active=db,target=selectedDoc?.selected,p=await active.previewIssuanceCommand(command,options);
+ if(db!==active||locked)throw Error("台帳の状態が変更されました。再読込してください");
+ renderReview(p.event,target);plan=p;
+ $("issueCommit").textContent=reviewActions[p.event.command.type]+"を試験確定";
+ $("issueReview").hidden=false;notice("確定前の内容を確認してください。");sync()
 }
 $("issuePreview").onclick=task(async()=>{if(!selectedTx)throw Error("確定済み取引を選択してください");const mode=$("issueMode").value,command=req("issue",{transactionId:selectedTx.event.id,mode,recipient:$("issueRecipient").value,...(mode==="return"?{roundingConfirmation:$("issueRounding").checked?"simulated-return-rounding-reviewed":null}:{})});await preview(command,await evidence(command,selectedTx,mode))});
 function searchAmount(value,label){
@@ -269,7 +290,7 @@ async function commitReview(showPrint){
  if(!db||locked||!plan||showPrint&&!plan.event.document)return;
  // Validate the selected print width before committing; printing remains explicit.
  if(showPrint)currentPrintLayout();
- if(!confirm("練習用の発行記録を確定しますか？"))return;
+ if(!confirm("練習用："+reviewActions[plan.event.command.type]+"を確定しますか？"))return;
  const p=plan,active=db;discard();const result=await active.commitIssuanceCommand(p.token,"issuance-simulation-commit-verified");
  if(locked||db!==active)throw Error("発行記録は保存済みです。再読込してください");
  await refresh();if(result.event.document)await detail(result.event.document.documentId);
