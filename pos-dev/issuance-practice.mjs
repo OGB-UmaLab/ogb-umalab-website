@@ -57,6 +57,7 @@ let printPreferences=defaultIssuancePrintPreferences();
 const names={receipt:"通常領収書",standard:"適格請求書",simplified:"適格簡易請求書",return:"適格返還請求書",current:"現行",superseded:"訂正済み",cancelled:"取消済み","not-requested":"未出力",pending:"未確認",unknown:"結果不明",delivered:"確認済み",issue:"発行",correct:"訂正",output:"出力要求",cancel:"取消"};
 let db=null,busy=false,locked=true,restorePlan=null,migrationPlan=null,storageInfo=null,selectedTx=null,selectedDoc=null,plan=null,page=1,pages=1,txAfter=0,txNext=false,printModel=null,transferPlan=null;
 let searchDirty=false,appliedSearchFilters={page:1,pageSize:20};
+let transactionIssuance=null;
 const searchFieldIds=["issueQuery","issueTxFrom","issueTxTo","issueFrom","issueTo","issueMin","issueMax","issueFilterMode","issueFilterStatus","issueFilterDelivery"];
 const el=(tag,content)=>{const x=document.createElement(tag);if(content!==undefined)x.textContent=content;return x};
 function button(label,fn){const b=el("button",label);b.type="button";b.onclick=task(fn);return b}
@@ -114,19 +115,34 @@ async function refresh(){
  recoveryItems={transaction:!!state.pending,cash:!!cash.book.pending,outputs:overview.storage.unresolvedOutputs};renderRecoveryItems();
  if(!searchDirty)renderSearch(overview.search);renderStorageSummary(overview.storage);renderBackupReminder();
  if(selectedDoc){if(overview.detail)renderDetail(overview.detail);else closeDocumentSelection()}
+ if(selectedTx&&!locked)await checkTransactionIssuance();
 }
 function allowedTransactionModes(){
  if(!selectedTx)return [];
  return selectedTx.event.kind==="sale"?["receipt","standard","simplified"]:["return"]
 }
+async function checkTransactionIssuance(){
+ transactionIssuance=null;sync();
+ const active=db,entry=selectedTx;
+ if(!active||locked||!entry)return;
+ const result=await active.searchIssuanceDocuments({transactionId:entry.event.id,page:1,pageSize:1});
+ if(db!==active||locked||selectedTx!==entry)throw Error("取引の選択状態が変わりました。再選択してください");
+ const latest=result.rows[0]??null;
+ if((result.matches>0)!==!!latest||latest&&latest.transactionId!==entry.event.id)throw Error("発行履歴を確認できません");
+ transactionIssuance={transactionId:entry.event.id,latest,count:result.matches};sync()
+}
 function renderTransactionSelection(blocked){
- const allowed=allowedTransactionModes(),mode=$("issueMode");
+ const allowed=allowedTransactionModes(),mode=$("issueMode"),verified=transactionIssuance?.transactionId===selectedTx?.event.id&&!!selectedTx&&!!transactionIssuance,latest=verified?transactionIssuance.latest:null;
+ const canIssue=verified&&!latest;
+ $("issueTxIssuanceStatus").textContent=!selectedTx?"取引を選択してください。":!verified?"帳票発行履歴を確認できていません。":latest?"発行履歴あり："+latest.documentNumber+" ／ "+names[latest.status]+" ／ "+transactionIssuance.count+"件。新規発行はできません。":"未発行の取引です。";
+ $("issueExistingDocument").hidden=!latest;
+ $("issueExistingDocument").disabled=blocked||!latest;
  for(const option of mode.options)option.disabled=!allowed.includes(option.value);
  if(selectedTx&&!allowed.includes(mode.value))mode.value=allowed[0];
- mode.disabled=blocked||!selectedTx;
- $("issueRecipient").disabled=blocked||!selectedTx;
- $("issueRounding").disabled=blocked||mode.value!=="return"||!selectedTx;
- $("issuePreview").disabled=blocked||!allowed.includes(mode.value);
+ mode.disabled=blocked||!canIssue;
+ $("issueRecipient").disabled=blocked||!canIssue;
+ $("issueRounding").disabled=blocked||mode.value!=="return"||!canIssue;
+ $("issuePreview").disabled=blocked||!canIssue||!allowed.includes(mode.value);
  $("issueClearTx").disabled=blocked||!selectedTx;
  for(const row of $("issueTransactions").querySelectorAll("[data-transaction-id]")){
   const current=!locked&&row.dataset.transactionId===selectedTx?.event.id;
@@ -135,7 +151,7 @@ function renderTransactionSelection(blocked){
  }
 }
 function resetTransactionSelection(){
- selectedTx=null;$("issueSelectedTx").textContent="取引未選択";
+ selectedTx=null;transactionIssuance=null;$("issueSelectedTx").textContent="取引未選択";
  $("issueRecipient").value="";$("issueEvidence").checked=false;$("issueRounding").checked=false;$("issueMode").value="receipt";
  discard()
 }
@@ -144,7 +160,7 @@ async function selectTransaction(id){
  if(db!==active||locked||!entry||entry.event.id!==id)throw Error("取引を確認できません。再読込してください");
  selectedTx=entry;const e=entry.event;
  $("issueSelectedTx").textContent="選択中：取引 "+entry.sequence+" ／ "+e.businessDate+" ／ "+(e.kind==="sale"?"売上 "+yen(e.cart.total):"返品 "+yen(e.refund));
- $("issueMode").value=e.kind==="sale"?"receipt":"return";sync()
+ $("issueMode").value=e.kind==="sale"?"receipt":"return";await checkTransactionIssuance()
 }
 async function transactions(){
  const active=db,rows=await active.listEntries({after:txAfter,limit:21});if(db!==active)return;txNext=rows.length>20;
@@ -156,6 +172,19 @@ async function transactions(){
  if(!rows.length)box.append(el("p","確定済み取引はありません。"));
  renderTransactionSelection(busy||!db||locked)
 }
+$("issueExistingDocument").onclick=task(async()=>{
+ if(!selectedTx||locked||!db)return;
+ await checkTransactionIssuance();const target=transactionIssuance?.latest;
+ if(!target)throw Error("発行済み帳票が見つかりません");
+ const id=selectedTx.event.id,active=db;
+ for(const field of searchFieldIds)$(field).value="";
+ $("issueQuery").value=target.documentNumber;
+ await search(1);if(db!==active||locked)throw Error("台帳の状態が変更されました");
+ await detail(target.documentId);
+ if(selectedDoc.selected.transactionId!==id){closeDocumentSelection();throw Error("取引と帳票が一致しません")}
+ $("issueDetailHeading").focus();$("issueDetail").scrollIntoView({block:"start"});
+ notice("選択取引の発行履歴を表示しました。新規発行・印刷は行っていません。")
+});
 $("issueClearTx").onclick=task(async()=>{resetTransactionSelection();notice("取引の選択を解除しました。")});
 $("issueTxPrev").onclick=task(async()=>{resetTransactionSelection();txAfter=Math.max(0,txAfter-20);await transactions()});
 $("issueTxNext").onclick=task(async()=>{resetTransactionSelection();txAfter+=20;await transactions()});
@@ -208,7 +237,7 @@ async function preview(command,options={}){
  $("issueCommit").textContent=reviewActions[p.event.command.type]+"を試験確定";
  $("issueReview").hidden=false;notice("確定前の内容を確認してください。");sync()
 }
-$("issuePreview").onclick=task(async()=>{if(!selectedTx)throw Error("確定済み取引を選択してください");const mode=$("issueMode").value;if(!allowedTransactionModes().includes(mode))throw Error("取引に対応する帳票種類を選択してください");const command=req("issue",{transactionId:selectedTx.event.id,mode,recipient:$("issueRecipient").value,...(mode==="return"?{roundingConfirmation:$("issueRounding").checked?"simulated-return-rounding-reviewed":null}:{})});await preview(command,await evidence(command,selectedTx,mode))});
+$("issuePreview").onclick=task(async()=>{if(!selectedTx)throw Error("確定済み取引を選択してください");await checkTransactionIssuance();if(!transactionIssuance||transactionIssuance.latest)throw Error("発行履歴のある取引は新規発行できません。保存済み帳票を確認してください");const mode=$("issueMode").value;if(!allowedTransactionModes().includes(mode))throw Error("取引に対応する帳票種類を選択してください");const command=req("issue",{transactionId:selectedTx.event.id,mode,recipient:$("issueRecipient").value,...(mode==="return"?{roundingConfirmation:$("issueRounding").checked?"simulated-return-rounding-reviewed":null}:{})});await preview(command,await evidence(command,selectedTx,mode))});
 function searchAmount(value,label){
  const normalized=value.trim().replace(/[０-９]/g,c=>String(c.charCodeAt(0)-0xff10)).replace(/，/g,",");
  if(!normalized)return undefined;
