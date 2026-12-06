@@ -4,4 +4,4 @@
 
 #issuePrintSheet{display:none}@media print{body.issue-print-authorized #issuePrintBlock{display:none!important}body.issue-print-authorized #issuePrintSheet{display:block!important;color:black;background:white;margin:0;padding:0}body.issue-print-authorized #issuePrintSheet .issuance-print-paper{max-width:100%;padding:0}}
 
-#issueSelectedSummary{border:2px solid #143d58;background:#edf4f8;color:#143d58;padding:12px;font-weight:700;overflow-wrap:anywhere}#issueRows .issue-selected-row{outline:2px solid #143d58;outline-offset:-2px;background:#edf4f8;color:#143d58}#issueDetailHeading:focus,#issueSearchHeading:focus{outline:2px solid #143d58;outline-offset:3px}
+#issueSelectedSummary{border:2px solid #143d58;background:#edf4f8;color:#143d58;padding:12px;font-weight:700;overflow-wrap:anywhere}#issueRows .issue-selected-row,#issueTransactions .issue-selected-row{outline:2px solid #143d58;outline-offset:-2px;background:#edf4f8;color:#143d58}#issueDetailHeading:focus,#issueSearchHeading:focus{outline:2px solid #143d58;outline-offset:3px}
