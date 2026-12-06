@@ -109,7 +109,7 @@ async function start(){
 }
 $("issueInitialize").onclick=task(async()=>{if(db||restorePlan||localStorage.getItem(marker)!==null)throw Error("初期化済み、または復旧が必要です");if(!confirm("架空取引専用の新規台帳を作成しますか？"))return;localStorage.setItem(marker,"initializing");$("issueSetup").hidden=true;db=await openJournal(opts);await configure();await refresh();localStorage.setItem(marker,"initialized");locked=false;notice("試験台帳を作成しました。")});
 async function refresh(){
- transactionIssuance=null;recoveryItems=null;renderRecoveryItems();
+ clearTransactionDetail();transactionIssuance=null;recoveryItems=null;renderRecoveryItems();
  clearBackupDownload();clearPeriodDownloads();$("issueBackupQuickStatus").textContent="";currentFingerprint=null;
  const state=await db.recover(),cash=await db.readCash(),last=cash.book.days.at(-1);
  closedDay=!!last?.close;
@@ -153,6 +153,7 @@ function renderTransactionSelection(blocked){
  $("issueRounding").disabled=blocked||mode.value!=="return"||!canIssue;
  $("issuePreview").disabled=blocked||!canIssue||!allowed.includes(mode.value);
  $("issueClearTx").disabled=blocked||!selectedTx;
+ $("issueTxDetailOpen").disabled=blocked||!selectedTx;$("issueTxDetailClose").disabled=blocked||$("issueTxDetail").hidden;
  for(const row of $("issueTransactions").querySelectorAll("[data-transaction-id]")){
   const current=!locked&&row.dataset.transactionId===selectedTx?.event.id;
   row.classList.toggle("issue-selected-row",current);
@@ -160,7 +161,7 @@ function renderTransactionSelection(blocked){
  }
 }
 function resetTransactionSelection(){
- selectedTx=null;transactionIssuance=null;$("issueSelectedTx").textContent="取引未選択";
+ clearTransactionDetail();selectedTx=null;transactionIssuance=null;$("issueSelectedTx").textContent="取引未選択";
  $("issueRecipient").value="";$("issueEvidence").checked=false;$("issueRounding").checked=false;$("issueMode").value="receipt";
  discard()
 }
@@ -171,6 +172,39 @@ async function selectTransaction(id){
  $("issueSelectedTx").textContent="選択中：取引 "+entry.sequence+" ／ "+e.businessDate+" ／ "+(e.kind==="sale"?"売上 "+yen(e.cart.total):"返品 "+yen(e.refund));
  $("issueMode").value=e.kind==="sale"?"receipt":"return";await checkTransactionIssuance()
 }
+function clearTransactionDetail(){
+ $("issueTxDetail").hidden=true;$("issueTxDetailBody").replaceChildren()
+}
+function transactionLine(l){
+ const category=({standard:"標準税率",reduced:"軽減税率",exempt:"非課税","out-of-scope":"対象外"})[l.taxCategory]??(l.rate===8?"軽減税率":l.rate===10?"標準税率":"税区分は元記録参照");
+ return el("p",l.name+" × "+l.quantity+" ／ "+yen(l.gross)+" ／ "+category+(Number.isSafeInteger(l.discount)&&l.discount>0?" ／ 値引き "+yen(l.discount):""))
+}
+$("issueTxDetailOpen").onclick=task(async()=>{
+ clearTransactionDetail();const active=db,selected=selectedTx;
+ if(!active||locked||!selected)return;
+ const data=await active.getTransactionDetail(selected.event.id),entry=data.entry,e=entry?.event;
+ if(db!==active||locked||selectedTx!==selected||e?.id!==selected.event.id||entry.sequence!==selected.sequence)throw Error("選択した取引を確認できません");
+ const content=[el("p","取引 "+entry.sequence+" ／ "+e.businessDate+" ／ "+(e.kind==="sale"?"売上":"返品"))];
+ if(e.kind==="sale"){
+  for(const l of e.cart.lines)content.push(transactionLine(l));
+  content.push(el("p","税込合計 "+yen(e.cart.total)+" ／ 内部集計税額 "+yen(e.cart.tax)),el("p","現金預かり "+yen(e.payment.received)+" ／ 釣銭 "+yen(e.payment.change)));
+  if(!data.balance||!Array.isArray(data.returns))throw Error("返品履歴を確認できません");
+  content.push(el("p","累積返金 "+yen(data.balance.refunded)+" ／ 残り返金可能額 "+yen(data.balance.remainingRefund)));
+  if(data.balance.fullyReturned)content.push(el("p","全数量返品済み"));
+  for(const l of data.balance.lines)content.push(el("p",l.name+" ／ 返品済み "+l.returnedQuantity+"点 ／ 残り "+l.remainingQuantity+"点"));
+  for(const row of data.returns)content.push(el("p","返品取引 "+row.sequence+" ／ "+row.event.businessDate+" ／ "+yen(row.event.refund)))
+ }else{
+  const original=await active.getEntry(e.originalId);
+  if(db!==active||locked||selectedTx!==selected||original?.event.id!==e.originalId||original.event.kind!=="sale"||original.sequence>=entry.sequence)throw Error("元売上を確認できません");
+  content.push(el("p","元売上：取引 "+original.sequence+" ／ "+original.event.businessDate));
+  for(const l of e.kind==="partial-reversal"?e.lines:original.event.cart.lines)content.push(transactionLine(l));
+  content.push(el("p","返金額 "+yen(e.refund)));
+  if(Number.isSafeInteger(e.tax))content.push(el("p","内部集計税額 "+yen(e.tax)))
+ }
+ $("issueTxDetailBody").replaceChildren(...content);$("issueTxDetail").hidden=false;
+ notice("確定済み取引の明細を表示しました。記録は変更していません。")
+});
+$("issueTxDetailClose").onclick=task(async()=>{clearTransactionDetail();notice("取引明細を閉じました。")});
 function renderTransactionStatus(status){
  for(const row of $("issueTransactions").querySelectorAll("[data-transaction-id]")){
   if(row.dataset.transactionId!==status.transactionId)continue;
@@ -786,9 +820,9 @@ for(const id of ["issueBackupFile","issuePeriodControlFile","issuePeriodPartFile
 $("issueBackupReadPassword").addEventListener("input",()=>{discardRestore();backupNotice("")});
 renderBackupSelection();
 // Do not reuse an open journal or stale confirmation after page navigation.
-window.addEventListener("pagehide",()=>{clearCommitResult();recoveryItems=null;clearRestoreSummary();clearBackupDownload();clearPeriodDownloads();locked=true;db?.close();db=null;plan=null;restorePlan=null;migrationPlan=null;storageInfo=null;clearPrint();clearTransfer();sync()});
+window.addEventListener("pagehide",()=>{clearTransactionDetail();clearCommitResult();recoveryItems=null;clearRestoreSummary();clearBackupDownload();clearPeriodDownloads();locked=true;db?.close();db=null;plan=null;restorePlan=null;migrationPlan=null;storageInfo=null;clearPrint();clearTransfer();sync()});
 window.addEventListener("pageshow",e=>{if(e.persisted)location.reload()});
-window.addEventListener("storage",e=>{if(e.key===marker&&e.newValue!=="initialized"){clearBackupDownload();clearPeriodDownloads();locked=true;db?.close();db=null;discardRestore();discard();$("issueSetup").hidden=true;notice("別画面で台帳状態が変更されました。再読み込みしてください。");sync()}});
+window.addEventListener("storage",e=>{if(e.key===marker&&e.newValue!=="initialized"){clearTransactionDetail();clearBackupDownload();clearPeriodDownloads();locked=true;db?.close();db=null;discardRestore();discard();$("issueSetup").hidden=true;notice("別画面で台帳状態が変更されました。再読み込みしてください。");sync()}});
 window.addEventListener("storage",e=>{if(e.key===printPreferenceKey&&!busy){discard();loadPrintPreferences()}if(e.key===backupCheckKey||e.key===backupCountsKey){currentFingerprint=null;renderBackupReminder()}});
 loadPrintPreferences();
 await task(start)();
