@@ -642,7 +642,19 @@ await issueBackupInput(iu);await iu.locator("#issueBackupVerify").click();await 
  assert.equal(await a.locator("#issueTransactions button").count(),1);
  await other.locator("#issueCashAbandon").click();await other.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("確定・中止は行っていません")&&!document.getElementById("issueWorkspace").disabled);
  assert.equal(await other.locator("#issueTransactions button").count(),1);assert.equal(await other.locator("#issueCashConfirm").isDisabled(),true);
- await ctx.close();console.log("PASS "+name+" stale pending cash identity: cross-tab replacement and disappearance never confirm or abandon another transaction");
+ console.log("PASS "+name+" stale pending cash identity: cross-tab replacement and disappearance never confirm or abandon another transaction");
+ assert.match(await a.locator("#issueCashStatus").textContent(),/1,110円/);
+ await other.locator("#issueSample").click();await other.waitForFunction(()=>!document.getElementById("issuePending").hidden&&!document.getElementById("issueWorkspace").disabled);
+ assert.equal(await other.locator("#issueCloseDay").isDisabled(),true);
+ await other.locator("#issueCashConfirm").click();await other.waitForFunction(()=>document.getElementById("issuePending").hidden&&!document.getElementById("issueWorkspace").disabled);
+ assert.match(await other.locator("#issueCashStatus").textContent(),/1,220円/);
+ await a.locator("#issueCloseDay").click();await a.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("締め処理は行っていません")&&!document.getElementById("issueWorkspace").disabled);
+ assert.match(await a.locator("#issueCashStatus").textContent(),/営業中.*1,220円/);assert.equal(await a.locator("#issueTransactions button").count(),2);
+ await a.locator("#issueCloseDay").click();await a.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("試験営業日を締めました")&&!document.getElementById("issueWorkspace").disabled);
+ assert.match(await a.locator("#issueCashStatus").textContent(),/締め済み.*1,220円/);assert.equal(await a.locator("#issueCloseDay").isDisabled(),true);
+ await other.locator("#issueCloseDay").click();await other.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("締め処理は行っていません")&&!document.getElementById("issueWorkspace").disabled);
+ assert.match(await other.locator("#issueCashStatus").textContent(),/締め済み.*1,220円/);assert.equal(await other.locator("#issueCloseDay").isDisabled(),true);
+ await ctx.close();console.log("PASS "+name+" closing binds displayed date and totals, refuses stale totals and duplicate closing");
 }
 const freshIssueContext=await b.newContext(),fi=await freshIssueContext.newPage();fi.on("dialog",dialog=>dialog.accept());await fi.goto(origin+"/pos-dev/issuance-practice.html");await fi.locator("#issueInitialize").waitFor({state:"visible"});
 await fi.locator("#issueBackupFile").setInputFiles({...iInput,buffer:iBytes.subarray(0,iBytes.length-1)});await fi.locator("#issueBackupReadPassword").fill(ipw);await fi.locator("#issueRestoreCheck").click();await fi.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("処理を中止"));assert.equal(await fi.locator("#issueRestoreApply").isDisabled(),true);assert.equal(await fi.evaluate(()=>localStorage.getItem("ogb-pos-issuance-ui-v1")),null);

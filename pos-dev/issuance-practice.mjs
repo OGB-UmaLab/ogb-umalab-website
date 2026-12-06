@@ -57,7 +57,7 @@ let printPreferences=defaultIssuancePrintPreferences();
 const names={receipt:"通常領収書",standard:"適格請求書",simplified:"適格簡易請求書",return:"適格返還請求書",current:"現行",superseded:"訂正済み",cancelled:"取消済み","not-requested":"未出力",pending:"未確認",unknown:"結果不明",delivered:"確認済み",issue:"発行",correct:"訂正",output:"出力要求",cancel:"取消"};
 let db=null,busy=false,locked=true,restorePlan=null,migrationPlan=null,storageInfo=null,selectedTx=null,selectedDoc=null,plan=null,page=1,pages=1,txAfter=0,txNext=false,printModel=null,transferPlan=null;
 let searchDirty=false,appliedSearchFilters={page:1,pageSize:20},txSearchScope=null;
-let transactionIssuance=null,refundEligibility=null,displayedPendingId=null;
+let transactionIssuance=null,refundEligibility=null,displayedPendingId=null,displayedClosing=null;
 const searchFieldIds=["issueQuery","issueTxFrom","issueTxTo","issueFrom","issueTo","issueMin","issueMax","issueFilterMode","issueFilterStatus","issueFilterDelivery"];
 const el=(tag,content)=>{const x=document.createElement(tag);if(content!==undefined)x.textContent=content;return x};
 function button(label,fn){const b=el("button",label);b.type="button";b.onclick=task(fn);return b}
@@ -70,7 +70,8 @@ function sync(){ const blocked=busy||!db||locked;
  $("issueCashGate").hidden=!db||locked||!cashBlocksIssuance();
  $("issueCashGate").textContent=recoveryItems?"未確定の現金処理があるため、帳票の発行・訂正・出力・交付確認・取消は停止しています。取引・帳票の閲覧はできます。":"現金処理の状態が未確認です。再読込してから帳票操作を行ってください。";
 renderRecoveryItems();renderOutputResolution(blocked);renderDocumentSelection();renderAllowedActions(blocked);renderTransactionSelection(blocked);$("issueWorkspace").disabled=blocked;$("issueInitialize").disabled=busy||!!restorePlan;
- for(const id of ["issueSample","issueCloseDay","issueRefresh","issueSearch","issueDiscard"])$(id).disabled=blocked;
+ for(const id of ["issueSample","issueRefresh","issueSearch","issueDiscard"])$(id).disabled=blocked;
+ $("issueCloseDay").disabled=blocked||!displayedClosing||cashBlocksIssuance();
  for(const id of ["issueCashConfirm","issueCashAbandon"])$(id).disabled=blocked||!displayedPendingId;
  $("issueResetSearch").disabled=blocked||(!searchDirty&&!txSearchScope&&!searchFieldIds.some(id=>$(id).value!==""));
  $("issueTxSearchScope").hidden=!txSearchScope;$("issueTxSearchLabel").textContent=txSearchScope?"取引 "+txSearchScope.sequence+" の帳票のみ表示":"";$("issueClearTxSearch").disabled=blocked||!txSearchScope;
@@ -117,10 +118,11 @@ async function start(){
 }
 $("issueInitialize").onclick=task(async()=>{if(db||restorePlan||localStorage.getItem(marker)!==null)throw Error("初期化済み、または復旧が必要です");if(!confirm("架空取引専用の新規台帳を作成しますか？"))return;localStorage.setItem(marker,"initializing");$("issueSetup").hidden=true;db=await openJournal(opts);await configure();await refresh();localStorage.setItem(marker,"initialized");locked=false;notice("試験台帳を作成しました。")});
 async function refresh(){
- clearTransactionDetail();transactionIssuance=null;refundEligibility=null;displayedPendingId=null;recoveryItems=null;renderRecoveryItems();
+ clearTransactionDetail();transactionIssuance=null;refundEligibility=null;displayedPendingId=null;displayedClosing=null;recoveryItems=null;renderRecoveryItems();
  clearBackupDownload();clearPeriodDownloads();$("issueBackupQuickStatus").textContent="";currentFingerprint=null;
  const state=await db.recover(),cash=await db.readCash(),last=cash.book.days.at(-1);
  closedDay=!!last?.close;
+ displayedClosing=!state.pending&&!cash.book.pending&&last&&!last.close&&cash.totals?{date:last.date,totals:structuredClone(cash.totals),day:structuredClone(last)}:null;
  $("issueCashStatus").textContent=last?last.date+" ／ "+(last.close?"締め済み":"営業中")+" ／ 試験現金 "+yen(cash.totals.expected):"試験営業日未開始";
  displayedPendingId=state.pending?.id??null;
  $("issuePending").hidden=!displayedPendingId;$("issuePendingInfo").textContent=displayedPendingId?"未確定の試験取引："+displayedPendingId:"";
@@ -332,7 +334,21 @@ async function resolveDisplayedPending(abandon=false){
 }
 $("issueCashConfirm").onclick=task(()=>resolveDisplayedPending());
 $("issueCashAbandon").onclick=task(()=>resolveDisplayedPending(true));
-$("issueCloseDay").onclick=task(async()=>{discard();const c=await db.readCash(),last=c.book.days.at(-1);if(!last||last.close||!confirm("試験営業日を締めますか？"))return;await db.closeDay(last.date,c.totals.expected,c.totals,"closing-cash-verified");await refresh();await checkBackupContent();notice("試験営業日を締めました。")});
+$("issueCloseDay").onclick=task(async()=>{
+ const active=db,shown=displayedClosing;
+ if(!active||locked||!shown||cashBlocksIssuance())return;
+ discard();
+ const state=await active.recover(),c=await active.readCash(),last=c.book.days.at(-1);
+ if(db!==active||locked)throw Error("台帳の状態が変更されました");
+ if(state.pending||c.book.pending||!last||last.close||last.date!==shown.date||JSON.stringify(last)!==JSON.stringify(shown.day)||JSON.stringify(c.totals)!==JSON.stringify(shown.totals)){
+  await refresh();notice("営業日または現金集計が変更されました。表示内容を再確認してください。締め処理は行っていません。");return
+ }
+ if(!confirm(shown.date+" の試験営業日を締めますか？ 試験現金："+yen(shown.totals.expected)))return;
+ if(db!==active||locked||displayedClosing!==shown)throw Error("締め対象が変更されました");
+ try{await active.closeDay(shown.date,shown.totals.expected,shown.totals,"closing-cash-verified")}
+ catch(e){await refresh();throw e}
+ await refresh();await checkBackupContent();notice("試験営業日を締めました。")
+});
 async function evidence(command,entry,mode){
  if(mode==="receipt")return {};
  if(!$("issueEvidence").checked)throw Error("架空登録情報による試験を確認してください");
