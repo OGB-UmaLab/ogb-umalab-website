@@ -592,7 +592,11 @@ console.log("PASS "+name+" device-local print preferences: per-paper memory, rel
 {
 await iu.locator("#issueTransferCheck").click();await iu.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("締め済み営業日"));
 assert.equal(await iu.locator("#issueTransferSales").isDisabled(),true);
-await iu.locator("#issueCloseDay").click();await iu.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("試験営業日を締めました"));
+assert.equal(await iu.locator("#issueCloseDay").isDisabled(),true);assert.match(await iu.locator("#issueClosingTotals").textContent(),/理論現金 1,000円/);
+for(const invalid of ["-1","1.5","1,00","1000000001"]){await iu.locator("#issueClosingActual").fill(invalid);assert.equal(await iu.locator("#issueCloseDay").isDisabled(),true)}
+await iu.locator("#issueClosingActual").fill("１，０００");assert.match(await iu.locator("#issueClosingDifference").textContent(),/過不足：0円（一致）/);
+await iu.locator("#issueCloseDay").click();await iu.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("試験営業日を締めました")&&!document.getElementById("issueWorkspace").disabled);
+assert.match(await iu.locator("#issueClosingSaved").textContent(),/実査現金 1,000円 ／ 過不足 0円/);assert.equal(await iu.locator("#issueClosingActual").inputValue(),"");
 await iu.locator("#issueTransferCheck").click();await iu.waitForFunction(()=>document.getElementById("issueTransferStatus").textContent.includes("純売上 0円"));
 const salesDownload=iu.waitForEvent("download");await iu.locator("#issueTransferSales").click();const salesFile=await salesDownload,salesText=await fs.readFile(await salesFile.path(),"utf8");
 const stockDownload=iu.waitForEvent("download");await iu.locator("#issueTransferStock").click();const stockFile=await stockDownload,stockText=await fs.readFile(await stockFile.path(),"utf8");
@@ -650,11 +654,11 @@ await issueBackupInput(iu);await iu.locator("#issueBackupVerify").click();await 
  assert.equal(await other.locator("#issueCloseDay").isDisabled(),true);
  await other.locator("#issueCashConfirm").click();await other.waitForFunction(()=>document.getElementById("issuePending").hidden&&!document.getElementById("issueWorkspace").disabled);
  assert.match(await other.locator("#issueCashStatus").textContent(),/1,220円/);
- await a.locator("#issueCloseDay").click();await a.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("締め処理は行っていません")&&!document.getElementById("issueWorkspace").disabled);
+ await a.locator("#issueClosingActual").fill("1110");await a.locator("#issueCloseDay").click();await a.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("締め処理は行っていません")&&!document.getElementById("issueWorkspace").disabled);assert.equal(await a.locator("#issueClosingActual").inputValue(),"");assert.equal(await a.locator("#issueCloseDay").isDisabled(),true);
  assert.match(await a.locator("#issueCashStatus").textContent(),/営業中.*1,220円/);assert.equal(await a.locator("#issueTransactions button").count(),2);
- await a.locator("#issueCloseDay").click();await a.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("試験営業日を締めました")&&!document.getElementById("issueWorkspace").disabled);
+ await a.locator("#issueClosingActual").fill("1,200");assert.match(await a.locator("#issueClosingDifference").textContent(),/-20円（現金不足）/);await a.locator("#issueCloseDay").click();await a.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("試験営業日を締めました")&&!document.getElementById("issueWorkspace").disabled);assert.match(await a.locator("#issueClosingSaved").textContent(),/実査現金 1,200円 ／ 過不足 -20円/);
  assert.match(await a.locator("#issueCashStatus").textContent(),/締め済み.*1,220円/);assert.equal(await a.locator("#issueCloseDay").isDisabled(),true);
- await other.locator("#issueCloseDay").click();await other.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("締め処理は行っていません")&&!document.getElementById("issueWorkspace").disabled);
+ await other.locator("#issueClosingActual").fill("1220");await other.locator("#issueCloseDay").click();await other.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("締め処理は行っていません")&&!document.getElementById("issueWorkspace").disabled);assert.match(await other.locator("#issueClosingSaved").textContent(),/実査現金 1,200円 ／ 過不足 -20円/);
  assert.match(await other.locator("#issueCashStatus").textContent(),/締め済み.*1,220円/);assert.equal(await other.locator("#issueCloseDay").isDisabled(),true);
  await ctx.close();console.log("PASS "+name+" closing binds displayed date and totals, refuses stale totals and duplicate closing");
 }
@@ -689,7 +693,7 @@ await issueBackupInput(iu);await iu.locator("#issueBackupVerify").click();await 
  await recover();assert.match(await a.locator("#issueStatus").textContent(),/中止済み/);assert.match(await a.locator("#issuePendingInfo").textContent(),new RegExp(next.id));assert.equal(JSON.parse(await snapshot()).state.pending.id,next.id);
  await a.locator("#issueCashAbandon").click();await a.waitForFunction(()=>document.getElementById("issuePending").hidden&&!document.getElementById("issueWorkspace").disabled);
  await other.close();
- await inject();await a.locator("#issueCloseDay").click();await waitSaved();const closed=JSON.parse(await snapshot());assert.ok(closed.cash.book.days.at(-1).close);await recover();assert.match(await a.locator("#issueStatus").textContent(),/締め済み記録を確認/);assert.equal(await a.locator("#issueCloseDay").isDisabled(),true);
+ await a.locator("#issueClosingActual").fill("1120");assert.match(await a.locator("#issueClosingDifference").textContent(),/\+10円（現金過剰）/);await inject();await a.locator("#issueCloseDay").click();await waitSaved();const closed=JSON.parse(await snapshot());assert.equal(closed.cash.book.days.at(-1).close.actual,1120);assert.equal(closed.cash.book.days.at(-1).close.difference,10);await recover();assert.match(await a.locator("#issueStatus").textContent(),/締め済み記録を確認/);assert.match(await a.locator("#issueClosingSaved").textContent(),/実査現金 1,120円 ／ 過不足 \+10円/);assert.equal(await a.locator("#issueCloseDay").isDisabled(),true);
  console.log("PASS "+name+" exact saved cash operation verification, replaced pending operation remains untouched, closing identity");
  console.log("PASS "+name+" recovery result remains visible until dismissal, restores full document listing, preserves saved records");
  await ctx.close();console.log("PASS "+name+" durable cash preparation, confirmation, abandonment and closing survive UI failure; recovery retries read-only");

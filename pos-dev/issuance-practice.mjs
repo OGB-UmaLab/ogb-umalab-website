@@ -74,7 +74,7 @@ function sync(){ const blocked=busy||!db||locked||!!cashUiRecovery;
 renderRecoveryItems();renderOutputResolution(blocked);renderDocumentSelection();renderAllowedActions(blocked);renderTransactionSelection(blocked);$("issueWorkspace").disabled=blocked;$("issueInitialize").disabled=busy||!!restorePlan||!!cashUiRecovery;
  for(const id of ["issueRefresh","issueSearch","issueDiscard"])$(id).disabled=blocked;
  $("issueSample").disabled=blocked||cashBlocksIssuance();
- $("issueCloseDay").disabled=blocked||!displayedClosing||cashBlocksIssuance();
+ renderClosingControls(blocked);
  for(const id of ["issueCashConfirm","issueCashAbandon"])$(id).disabled=blocked||!displayedPendingId||!displayedPendingEvent;
  $("issueResetSearch").disabled=blocked||(!searchDirty&&!txSearchScope&&!searchFieldIds.some(id=>$(id).value!==""));
  $("issueTxSearchScope").hidden=!txSearchScope;$("issueTxSearchLabel").textContent=txSearchScope?"取引 "+txSearchScope.sequence+" の帳票のみ表示":"";$("issueClearTxSearch").disabled=blocked||!txSearchScope;
@@ -103,7 +103,7 @@ function discard(){clearCommitResult();clearTransfer();migrationPlan=null;$("iss
 function task(fn,allowCashRecovery=false){return async()=>{if(busy||cashUiRecovery&&!allowCashRecovery)return;busy=true;sync();try{await fn()}catch(e){discard();notice("処理を中止しました："+e.message)}finally{busy=false;sync()}}}
 function cashSavedDisplayFailure(message,target){
  cashRecoveryResult=null;cashUiRecovery={message:message+" 記録は保存済みですが、画面の更新を完了できませんでした。再実行せず保存状態を再確認してください。",originalMessage:message,target};
- clearPendingDisplay();displayedClosing=null;recoveryItems=null;transactionIssuance=null;refundEligibility=null;
+ clearPendingDisplay();clearClosingDisplay();recoveryItems=null;transactionIssuance=null;refundEligibility=null;
  $("issueCashStatus").textContent="保存状態の再確認が必要です。";
  resetTransactionSelection();invalidateSearch("保存状態を再確認してください。");$("issueTransactions").replaceChildren();notice(cashUiRecovery.message);sync()
 }
@@ -120,7 +120,7 @@ async function verifySavedCashTarget(active,target){
  if(target.kind==="close"){
   const c=await active.readCash(),day=c.book.days.find(d=>d.date===target.date);
   if(!day?.close||JSON.stringify(day)!==JSON.stringify(target.day))throw Error("保存済みの締め記録を確認できません");
-  return target.date+" の締め済み記録を確認しました。締め時の試験現金："+yen(day.close.totals.expected)+"。"
+  return target.date+" の締め済み記録を確認しました。理論現金："+yen(day.close.totals.expected)+" ／ 実査現金："+yen(day.close.actual)+" ／ 過不足："+signedCash(day.close.difference)+"。"
  }
  const status=await active.readIssuanceCashOperation(target.id);
  if(!status.event||JSON.stringify(status.event)!==JSON.stringify(target.event))throw Error("保存済みの取引を確認できません");
@@ -188,13 +188,42 @@ async function renderPendingDisplay(active,event){
  $("issueCashConfirm").textContent=event.kind==="sale"?"現金受け渡しを確認して確定（試験）":"返金を確認して確定（試験）";
  displayedPendingEvent=structuredClone(event);displayedPendingId=event.id;$("issuePending").hidden=false
 }
+function signedCash(n){return (n>0?"+":"")+yen(n)}
+function closingActual(){
+ const v=$("issueClosingActual").value.trim().replace(/[０-９]/g,c=>String(c.charCodeAt(0)-0xff10)).replace(/，/g,",");
+ if(!/^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(v))return null;
+ const n=Number(v.replace(/,/g,""));
+ if(!Number.isSafeInteger(n)||n<0||n>1000000000)return null;
+ return n
+}
+function clearClosingDisplay(){
+ displayedClosing=null;$("issueClosingActual").value="";$("issueClosingTotals").textContent="";$("issueClosingSaved").textContent="";$("issueClosingSaved").hidden=true;$("issueClosingPanel").hidden=true
+}
+function renderClosingControls(blocked){
+ const ready=!!displayedClosing&&!cashBlocksIssuance()&&!locked,actual=closingActual();
+ const diff=ready&&actual!==null?actual-displayedClosing.totals.expected:null,valid=diff!==null&&Number.isSafeInteger(diff);
+ $("issueClosingPanel").hidden=!displayedClosing;
+ $("issueClosingActual").disabled=blocked||!ready;
+ $("issueCloseDay").disabled=blocked||!ready||!valid;
+ $("issueClosingDifference").textContent=!ready?"現金処理の確認が必要です。":actual===null?($("issueClosingActual").value.trim()?"0～10億円の整数を入力してください。":"数えた試験現金額を入力してください。"):!valid?"過不足額を確認できません。":"過不足："+signedCash(diff)+(diff===0?"（一致）":diff>0?"（現金過剰）":"（現金不足）");
+ $("issueClosingActual").setAttribute("aria-invalid",String(!!$("issueClosingActual").value.trim()&&!valid))
+}
+$("issueClosingActual").addEventListener("input",()=>sync());
+function renderClosingSnapshot(last,totals){
+ if(last?.close){
+  $("issueClosingSaved").textContent="締め記録：理論現金 "+yen(last.close.totals.expected)+" ／ 実査現金 "+yen(last.close.actual)+" ／ 過不足 "+signedCash(last.close.difference);
+  $("issueClosingSaved").hidden=false
+ }
+ if(displayedClosing)$("issueClosingTotals").textContent=last.date+" ／ 開始現金 "+yen(last.opening)+" ／ 売上 "+yen(totals.sales)+" ／ 返金 "+yen(totals.refunds)+" ／ 入金 "+yen(totals.cashIn)+" ／ 出金 "+yen(totals.cashOut)+" ／ 理論現金 "+yen(totals.expected)
+}
 async function refresh(){
- clearTransactionDetail();transactionIssuance=null;refundEligibility=null;clearPendingDisplay();displayedClosing=null;recoveryItems=null;renderRecoveryItems();
+ clearTransactionDetail();transactionIssuance=null;refundEligibility=null;clearPendingDisplay();clearClosingDisplay();recoveryItems=null;renderRecoveryItems();
  clearBackupDownload();clearPeriodDownloads();$("issueBackupQuickStatus").textContent="";currentFingerprint=null;
  const source=db,state=await source.recover(),cash=await source.readCash(),last=cash.book.days.at(-1);if(db!==source)return;
  closedDay=!!last?.close;
  displayedClosing=!state.pending&&!cash.book.pending&&last&&!last.close&&cash.totals?{date:last.date,totals:structuredClone(cash.totals),day:structuredClone(last)}:null;
  $("issueCashStatus").textContent=last?last.date+" ／ "+(last.close?"締め済み":"営業中")+" ／ 試験現金 "+yen(cash.totals.expected):"試験営業日未開始";
+ renderClosingSnapshot(last,cash.totals);
  await renderPendingDisplay(source,state.pending);
  const ids=await transactions(true),active=db;
  if(!ids||!active)return;
@@ -406,18 +435,18 @@ async function resolveDisplayedPending(abandon=false){
 $("issueCashConfirm").onclick=task(()=>resolveDisplayedPending());
 $("issueCashAbandon").onclick=task(()=>resolveDisplayedPending(true));
 $("issueCloseDay").onclick=task(async()=>{
- const active=db,shown=displayedClosing;
- if(!active||locked||!shown||cashBlocksIssuance())return;
+ const active=db,shown=displayedClosing,actual=closingActual();
+ if(!active||locked||!shown||cashBlocksIssuance()||actual===null||!Number.isSafeInteger(actual-shown.totals.expected))return;
  discard();
  const state=await active.recover(),c=await active.readCash(),last=c.book.days.at(-1);
  if(db!==active||locked)throw Error("台帳の状態が変更されました");
  if(state.pending||c.book.pending||!last||last.close||last.date!==shown.date||JSON.stringify(last)!==JSON.stringify(shown.day)||JSON.stringify(c.totals)!==JSON.stringify(shown.totals)){
   await refresh();notice("営業日または現金集計が変更されました。表示内容を再確認してください。締め処理は行っていません。");return
  }
- if(!confirm(shown.date+" の試験営業日を締めますか？ 試験現金："+yen(shown.totals.expected)))return;
- if(db!==active||locked||displayedClosing!==shown)throw Error("締め対象が変更されました");
+ if(!confirm(shown.date+" の試験営業日を締めますか？\n理論現金："+yen(shown.totals.expected)+" ／ 実査現金："+yen(actual)+" ／ 過不足："+signedCash(actual-shown.totals.expected)))return;
+ if(db!==active||locked||displayedClosing!==shown||closingActual()!==actual)throw Error("締め対象が変更されました");
  let result;
- try{result=await active.closeDay(shown.date,shown.totals.expected,shown.totals,"closing-cash-verified")}
+ try{result=await active.closeDay(shown.date,actual,shown.totals,"closing-cash-verified")}
  catch(e){await refresh();throw e}
  await finishSavedCashOperation(active,"試験営業日を締めました。",{kind:"close",date:shown.date,day:result.days.find(d=>d.date===shown.date)},true)
 });
@@ -966,9 +995,9 @@ for(const id of ["issueBackupFile","issuePeriodControlFile","issuePeriodPartFile
 $("issueBackupReadPassword").addEventListener("input",()=>{discardRestore();backupNotice("")});
 renderBackupSelection();
 // Do not reuse an open journal or stale confirmation after page navigation.
-window.addEventListener("pagehide",()=>{cashRecoveryResult=null;clearPendingDisplay();clearTransactionDetail();clearCommitResult();recoveryItems=null;clearRestoreSummary();clearBackupDownload();clearPeriodDownloads();locked=true;db?.close();db=null;plan=null;restorePlan=null;migrationPlan=null;storageInfo=null;clearPrint();clearTransfer();sync()});
+window.addEventListener("pagehide",()=>{cashRecoveryResult=null;clearPendingDisplay();clearClosingDisplay();clearTransactionDetail();clearCommitResult();recoveryItems=null;clearRestoreSummary();clearBackupDownload();clearPeriodDownloads();locked=true;db?.close();db=null;plan=null;restorePlan=null;migrationPlan=null;storageInfo=null;clearPrint();clearTransfer();sync()});
 window.addEventListener("pageshow",e=>{if(e.persisted)location.reload()});
-window.addEventListener("storage",e=>{if(e.key===marker&&e.newValue!=="initialized"){clearPendingDisplay();clearTransactionDetail();clearBackupDownload();clearPeriodDownloads();locked=true;db?.close();db=null;discardRestore();discard();$("issueSetup").hidden=true;notice("別画面で台帳状態が変更されました。再読み込みしてください。");sync()}});
+window.addEventListener("storage",e=>{if(e.key===marker&&e.newValue!=="initialized"){clearPendingDisplay();clearClosingDisplay();clearTransactionDetail();clearBackupDownload();clearPeriodDownloads();locked=true;db?.close();db=null;discardRestore();discard();$("issueSetup").hidden=true;notice("別画面で台帳状態が変更されました。再読み込みしてください。");sync()}});
 window.addEventListener("storage",e=>{if(e.key===printPreferenceKey&&!busy){discard();loadPrintPreferences()}if(e.key===backupCheckKey||e.key===backupCountsKey){currentFingerprint=null;renderBackupReminder()}});
 loadPrintPreferences();
 await task(start)();
