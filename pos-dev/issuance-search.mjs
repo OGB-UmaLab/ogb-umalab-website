@@ -52,9 +52,19 @@ export function searchIssuanceSimulation(ledger,resolve,input={},profile){
 export function readIssuanceDocumentHistory(ledger,resolve,documentId,profile){
  const {ledger:clean,view}=readVerifiedIssuanceSnapshot(ledger,resolve,profile);return historyView(clean,view,documentId)
 }
-export function readIssuanceOverview(ledger,resolve,input={},documentId=null,profile){
+function transactionStatuses(view,ids){
+ const byId=new Map(ids.map(transactionId=>[transactionId,{transactionId,count:0,latest:null}]));
+ for(const row of view.documents){
+  const state=byId.get(row.document.transactionId);if(!state)continue;
+  state.count++;
+  if(!state.latest||row.document.number>state.latest.number)state.latest=metadata(row)
+ }
+ return [...byId.values()]
+}
+export function readIssuanceOverview(ledger,resolve,input={},documentId=null,profile,transactionIds){
  const f=filters(input);
  if(documentId!==null&&(typeof documentId!=="string"||!UUID.test(documentId)))throw Error("Invalid document ID");
+ if(transactionIds!==undefined&&(!Array.isArray(transactionIds)||transactionIds.length>20||transactionIds.some(id=>typeof id!=="string"||!UUID.test(id))||new Set(transactionIds).size!==transactionIds.length))throw Error("Invalid dashboard transaction IDs");
  const {ledger:clean,view,storage}=readIssuanceOverviewSnapshot(ledger,resolve,profile);
- return {search:searchView(view,f),storage,detail:documentId===null?null:historyView(clean,view,documentId,{allowMissing:true})}
+ return {search:searchView(view,f),storage,detail:documentId===null?null:historyView(clean,view,documentId,{allowMissing:true}),...(transactionIds===undefined?{}:{transactionStatuses:transactionStatuses(view,transactionIds)})}
 }

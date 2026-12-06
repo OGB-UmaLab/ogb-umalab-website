@@ -609,10 +609,10 @@ function issuanceStorageAreas(ledger,layout,summary){
  return {...summary,storageMode:layout.mode,partitions,areas:{currentMonth:tail?.month??null,currentEvents,currentBytes,sealedEvents,sealedBytes,sealedPartitions:sealed.length,headerBytes,serializedBytes:currentBytes+sealedBytes+headerBytes},capacityReleased:false}
 }
 function readIssuanceStorage(){return transact("readonly",(c,s)=>issuanceRead(c,s,null,undefined,(ledger,resolve,layout)=>c.done(issuanceStorageAreas(ledger,layout,readIssuanceStorageSummary(ledger,resolve,issuanceProfile)))))}
-function readIssuanceDashboard(filters={},documentId=null){
- const input=structuredClone(filters);
+function readIssuanceDashboard(filters={},documentId=null,transactionIds){
+ const input=structuredClone(filters),ids=structuredClone(transactionIds);
  return transact("readonly",(c,s)=>issuanceRead(c,s,null,undefined,(ledger,resolve,layout)=>{
-  const view=readIssuanceOverview(ledger,resolve,input,documentId,issuanceProfile);
+  const view=readIssuanceOverview(ledger,resolve,input,documentId,issuanceProfile,ids);
   c.done({...view,storage:issuanceStorageAreas(ledger,layout,view.storage)})
  }))
 }

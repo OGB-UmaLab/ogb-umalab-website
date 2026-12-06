@@ -104,18 +104,21 @@ async function start(){
 }
 $("issueInitialize").onclick=task(async()=>{if(db||restorePlan||localStorage.getItem(marker)!==null)throw Error("初期化済み、または復旧が必要です");if(!confirm("架空取引専用の新規台帳を作成しますか？"))return;localStorage.setItem(marker,"initializing");$("issueSetup").hidden=true;db=await openJournal(opts);await configure();await refresh();localStorage.setItem(marker,"initialized");locked=false;notice("試験台帳を作成しました。")});
 async function refresh(){
- recoveryItems=null;renderRecoveryItems();
+ transactionIssuance=null;recoveryItems=null;renderRecoveryItems();
  clearBackupDownload();clearPeriodDownloads();$("issueBackupQuickStatus").textContent="";currentFingerprint=null;
  const state=await db.recover(),cash=await db.readCash(),last=cash.book.days.at(-1);
  closedDay=!!last?.close;
  $("issueCashStatus").textContent=last?last.date+" ／ "+(last.close?"締め済み":"営業中")+" ／ 試験現金 "+yen(cash.totals.expected):"試験営業日未開始";
  $("issuePending").hidden=!state.pending;$("issuePendingInfo").textContent=state.pending?"未確定の試験取引："+state.pending.id:"";
- await transactions();const active=db,overview=await active.readIssuanceDashboard({...appliedSearchFilters,page},selectedDoc?.selected.documentId??null);if(db!==active)return;
+ const ids=await transactions(true),active=db;
+ if(!ids||!active)return;
+ const overview=await active.readIssuanceDashboard({...appliedSearchFilters,page},selectedDoc?.selected.documentId??null,ids);if(db!==active)return;
+ renderTransactionStatuses(ids,overview.transactionStatuses);
  currentCounts={transactions:state.nextSequence-1,issuanceEvents:overview.storage.usedEvents};
  recoveryItems={transaction:!!state.pending,cash:!!cash.book.pending,outputs:overview.storage.unresolvedOutputs};renderRecoveryItems();
  if(!searchDirty)renderSearch(overview.search);renderStorageSummary(overview.storage);renderBackupReminder();
  if(selectedDoc){if(overview.detail)renderDetail(overview.detail);else closeDocumentSelection()}
- if(selectedTx&&!locked)await checkTransactionIssuance();
+ if(selectedTx&&!locked){const status=overview.transactionStatuses.find(row=>row.transactionId===selectedTx.event.id);if(status)transactionIssuance=status;else await checkTransactionIssuance();sync()}
 }
 function allowedTransactionModes(){
  if(!selectedTx)return [];
@@ -129,7 +132,7 @@ async function checkTransactionIssuance(){
  if(db!==active||locked||selectedTx!==entry)throw Error("取引の選択状態が変わりました。再選択してください");
  const latest=result.rows[0]??null;
  if((result.matches>0)!==!!latest||latest&&latest.transactionId!==entry.event.id)throw Error("発行履歴を確認できません");
- transactionIssuance={transactionId:entry.event.id,latest,count:result.matches};sync()
+ transactionIssuance={transactionId:entry.event.id,latest,count:result.matches};renderTransactionStatus(transactionIssuance);sync()
 }
 function renderTransactionSelection(blocked){
  const allowed=allowedTransactionModes(),mode=$("issueMode"),verified=transactionIssuance?.transactionId===selectedTx?.event.id&&!!selectedTx&&!!transactionIssuance,latest=verified?transactionIssuance.latest:null;
@@ -162,15 +165,34 @@ async function selectTransaction(id){
  $("issueSelectedTx").textContent="選択中：取引 "+entry.sequence+" ／ "+e.businessDate+" ／ "+(e.kind==="sale"?"売上 "+yen(e.cart.total):"返品 "+yen(e.refund));
  $("issueMode").value=e.kind==="sale"?"receipt":"return";await checkTransactionIssuance()
 }
-async function transactions(){
+function renderTransactionStatus(status){
+ for(const row of $("issueTransactions").querySelectorAll("[data-transaction-id]")){
+  if(row.dataset.transactionId!==status.transactionId)continue;
+  row.querySelector(".issue-tx-status").textContent=status.latest?" ／ "+(status.latest.status==="cancelled"?"帳票取消済み":"発行済み")+"（"+status.count+"件）":" ／ 未発行";
+ }
+}
+function renderTransactionStatuses(ids,statuses){
+ if(!Array.isArray(statuses)||statuses.length!==ids.length||statuses.some((row,i)=>row.transactionId!==ids[i]||(row.count>0)!==!!row.latest||row.latest&&row.latest.transactionId!==row.transactionId))throw Error("取引別の発行状況を確認できません");
+ for(const status of statuses)renderTransactionStatus(status)
+}
+async function transactions(deferIssuance=false){
  const active=db,rows=await active.listEntries({after:txAfter,limit:21});if(db!==active)return;txNext=rows.length>20;
  const box=$("issueTransactions");box.replaceChildren();
  for(const row of rows.slice(0,20)){
   const e=row.event,line=el("div");line.className="history-row";line.dataset.transactionId=e.id;
-  line.append(el("span","取引 "+row.sequence+" ／ "+e.businessDate+" ／ "+(e.kind==="sale"?"売上 "+yen(e.cart.total):"返品 "+yen(e.refund))),button("取引を選択",()=>selectTransaction(e.id)));box.append(line)
+  const label=el("span","取引 "+row.sequence+" ／ "+e.businessDate+" ／ "+(e.kind==="sale"?"売上 "+yen(e.cart.total):"返品 "+yen(e.refund)));
+  const status=el("span"," ／ 発行状況確認中");status.className="issue-tx-status";label.append(status);
+  line.append(label,button("取引を選択",()=>selectTransaction(e.id)));box.append(line)
  }
  if(!rows.length)box.append(el("p","確定済み取引はありません。"));
- renderTransactionSelection(busy||!db||locked)
+ renderTransactionSelection(busy||!db||locked);
+ const ids=rows.slice(0,20).map(row=>row.event.id);
+ if(!deferIssuance&&ids.length){
+  const result=await active.readIssuanceDashboard({page:1,pageSize:1},null,ids);
+  if(db!==active||locked)throw Error("台帳の状態が変更されました");
+  renderTransactionStatuses(ids,result.transactionStatuses)
+ }
+ return ids
 }
 $("issueExistingDocument").onclick=task(async()=>{
  if(!selectedTx||locked||!db)return;
