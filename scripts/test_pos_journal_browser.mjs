@@ -462,6 +462,14 @@ await iu.locator("#issueTransactions button").first().click();await iu.locator("
 await iu.locator("#issueCommitPrint").click();await iu.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("記録は保存済みです"));
 assert.match(await iu.locator("#issueCommitResultBody").textContent(),/再度確定せず/);assert.equal(await iu.locator("#issueReview").isHidden(),true);
 await iu.evaluate(()=>{delete document.getElementById("issuePrintPanel").scrollIntoView});
+const phase129Saved=await readPhase123Ledger();assert.equal(await iu.locator("#issueRecoverCommit").isVisible(),true);
+await iu.evaluate(()=>{document.getElementById("issueDetail").scrollIntoView=()=>{throw Error("Synthetic recovery display failure")}});
+await iu.locator("#issueRecoverCommit").click();await iu.waitForFunction(()=>document.getElementById("issueSearchInfo").textContent.includes("保存済み履歴を表示できませんでした"));
+assert.equal(await iu.locator("#issueRecoverCommit").isVisible(),true);assert.equal(await readPhase123Ledger(),phase129Saved);
+await iu.evaluate(()=>{delete document.getElementById("issueDetail").scrollIntoView});
+await iu.locator("#issueRecoverCommit").click();await iu.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("保存済みの操作履歴を確認しました"));
+assert.match(await iu.locator("#issueSelectedSummary").textContent(),/適格返還請求書/);assert.equal(await iu.locator("#issueRows button").count(),1);assert.equal(await iu.locator("#issueReview").isHidden(),true);assert.equal(await iu.locator("#issuePrintPreviewBody").isHidden(),true);assert.equal(await readPhase123Ledger(),phase129Saved);assert.equal(await iu.locator("#issueCommitResult").isHidden(),true);
+console.log("PASS "+name+" saved-operation recovery retries read-only, verifies exact history, no duplicate issuance or automatic print");
 await iu.locator("#issueResetSearch").click();await iu.waitForFunction(()=>document.getElementById("issueSearchInfo").textContent.startsWith("3件"));assert.match(await iu.locator("#issueRows").textContent(),/適格返還請求書/);
 await iu.locator("#issueRows button").first().click();await iu.locator("#issueDetail").waitFor({state:"visible"});await iu.locator("#issuePrintPreview").click();await iu.locator("#issuePrintPreviewBody").waitFor({state:"visible"});
 console.log("PASS "+name+" committed result summary, dismissal, saved result distinguished from injected post-commit UI failure and recovery without duplicate issuance");

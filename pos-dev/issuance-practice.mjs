@@ -66,6 +66,7 @@ function sync(){ const blocked=busy||!db||locked;renderRecoveryItems();renderOut
  $("issueResetSearch").disabled=blocked||(!searchDirty&&!searchFieldIds.some(id=>$(id).value!==""));
  $("issueStorageControls").disabled=blocked;$("issueTransferControls").disabled=blocked;$("issueTransferSales").disabled=blocked||!transferPlan;$("issueTransferStock").disabled=blocked||!transferPlan;
  $("issueCommitPrint").disabled=blocked||!plan?.event?.document;
+ $("issueRecoverCommit").disabled=blocked||!commitRecovery;
  $("issueBackupControls").disabled=busy||!db||locked;$("issueRestoreControls").disabled=busy;
  $("issueBackupJump").disabled=blocked;$("issueBackupQuickSave").disabled=blocked;
  for(const id of ["issueBackupRetry","issueBackupQuickRetry"]){$(id).setAttribute("aria-disabled",String(blocked));$(id).tabIndex=blocked?-1:0}
@@ -78,7 +79,8 @@ function sync(){ const blocked=busy||!db||locked;renderRecoveryItems();renderOut
 function clearPrintSheet(){document.body.classList.remove("issue-print-authorized");$("issuePrintSheet").replaceChildren()}
 function clearPrint(){printModel=null;clearPrintSheet();const box=$("issuePrintPreviewBody");box.hidden=true;box.replaceChildren();$("issuePrintStatus").textContent=""}
 function clearTransfer(){transferPlan=null;$("issueTransferStatus").textContent=""}
-function clearCommitResult(){$("issueCommitResult").hidden=true;$("issueCommitResultBody").replaceChildren()}
+let commitRecovery=null;
+function clearCommitResult(){commitRecovery=null;$("issueCommitResult").hidden=true;$("issueCommitResultBody").replaceChildren();$("issueRecoverCommit").hidden=true}
 function discard(){clearCommitResult();clearTransfer();migrationPlan=null;$("issueMigrationStatus").textContent="";plan=null;$("issueReview").hidden=true;$("issueReviewBody").replaceChildren();$("issueCommit").textContent="確認した内容を試験確定";clearPrint();sync()}
 function task(fn){return async()=>{if(busy)return;busy=true;sync();try{await fn()}catch(e){discard();notice("処理を中止しました："+e.message)}finally{busy=false;sync()}}}
 const day=()=>new Intl.DateTimeFormat("sv-SE",{timeZone:"Asia/Tokyo",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
@@ -292,7 +294,9 @@ function displayCommitResult(result,target,displayError=""){
  const text=reviewActions[c.type]+"："+number;
  const descriptions={issue:"新しい帳票を記録しました。",correct:"訂正後の帳票と元の履歴を保持しています。",output:"出力要求を記録しました。交付結果は未確認です。",delivered:"交付済みの確認結果を記録しました。",unknown:"交付結果不明を記録しました。自動再出力は行いません。",cancel:"取消を記録しました。元取引・番号・履歴は保持しています。"};
  const box=$("issueCommitResultBody");box.replaceChildren(el("p",text),el("p",descriptions[c.type]),el("p","実際の発行・印刷は行っていません。"));
- if(displayError)box.append(el("p","記録は保存済みですが、画面の更新を完了できませんでした。再度確定せず、再読込して履歴を確認してください。"));
+ commitRecovery=displayError?{result,target}:null;
+ $("issueRecoverCommit").hidden=!commitRecovery;
+ if(displayError)box.append(el("p","記録は保存済みですが、画面の更新を完了できませんでした。再度確定せず、保存済み履歴を確認してください。"));
  $("issueCommitResult").hidden=false;
  notice("試験確定完了。"+text+"。"+(displayError?"記録は保存済みです。再読込して履歴を確認してください。":"実際の発行・印刷は行っていません。"));
 }
@@ -315,6 +319,26 @@ async function commitReview(showPrint){
  }
  displayCommitResult(result,target)
 }
+$("issueRecoverCommit").onclick=task(async()=>{
+ if(!commitRecovery||locked||!db)return;
+ const saved=commitRecovery,active=db,e=saved.result.event,id=e.document?.documentId??saved.target?.documentId;
+ try{
+  if(!id)throw Error("保存済み帳票を特定できません");
+  await refresh();if(db!==active||locked)throw Error("台帳の状態が変更されました");
+  const history=await active.getIssuanceDocumentHistory(id);
+  if(history.selected.documentId!==id||!history.events.some(item=>item.command.requestId===e.command.requestId&&item.command.type===e.command.type))throw Error("保存済み操作の履歴が一致しません");
+  if(db!==active||locked)throw Error("台帳の状態が変更されました");
+  for(const field of searchFieldIds)$(field).value="";
+  $("issueQuery").value=history.selected.documentNumber;
+  await search(1);if(db!==active||locked)throw Error("台帳の状態が変更されました");
+  await detail(id);if(!selectedDoc.events.some(item=>item.command.requestId===e.command.requestId&&item.command.type===e.command.type))throw Error("保存済み操作の履歴が一致しません");
+  $("issueDetailHeading").focus();$("issueDetail").scrollIntoView({block:"start"});
+  notice("保存済みの操作履歴を確認しました。再確定・再印刷は行っていません。")
+ }catch(error){
+  invalidateSearch("保存済み履歴を表示できませんでした。再読込して確認してください。");
+  displayCommitResult(saved.result,saved.target,error.message||"履歴確認エラー")
+ }
+});
 $("issueCloseCommitResult").onclick=()=>{clearCommitResult();sync()};
 $("issueCommit").onclick=task(()=>commitReview(false));$("issueCommitPrint").onclick=task(()=>commitReview(true));
 $("issueDiscard").onclick=()=>{discard();notice("確定前確認を取り消しました。")};
