@@ -411,6 +411,18 @@ await iu.locator("#issueRefresh").click();await iu.waitForFunction(()=>document.
 assert.equal(await iu.locator("#issueRows button").count(),0);assert.match(await iu.locator("#issueSearchInfo").textContent(),/検索できませんでした/);
 await iu.locator("#issueMin").fill("");await iu.locator("#issueSearch").click();await iu.waitForFunction(()=>document.getElementById("issueSearchInfo").textContent.startsWith("2件"));assert.equal(await iu.locator("#issueRows").textContent(),phase121Rows);
 console.log("PASS "+name+" stale search rows removed, invalid filter isolated from dashboard refresh and valid search recovery");
+const readPhase123Ledger=()=>iu.evaluate(async()=>{const {openJournal}=await import("/pos-dev/journal.mjs"),j=await openJournal({registerId:"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",name:"ogb-pos-development-tax-issuance-ui-v1",experimentalTax:true,experimentalPartialReturn:true,experimentalIssuance:true,allowCreate:false});try{return JSON.stringify(await j.readIssuanceLedger())}finally{j.close()}});
+const phase123Before=await readPhase123Ledger();
+assert.equal(await iu.locator("#issueResetSearch").isDisabled(),true);
+await iu.locator("#issueQuery").fill("架空の一致しない宛名");await iu.locator("#issueMin").fill("100");await iu.locator("#issueFilterStatus").selectOption("current");await iu.locator("#issueFilterDelivery").selectOption("pending");
+await iu.locator("#issueSearch").click();await iu.waitForFunction(()=>document.getElementById("issueSearchInfo").textContent.startsWith("0件"));
+await iu.locator("#issueAllDocuments").click();await iu.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("交付状態による絞り込みを解除"));
+assert.equal(await iu.locator("#issueFilterDelivery").inputValue(),"");assert.equal(await iu.locator("#issueQuery").inputValue(),"架空の一致しない宛名");assert.equal(await iu.locator("#issueMin").inputValue(),"100");assert.equal(await iu.locator("#issueFilterStatus").inputValue(),"current");
+await iu.locator("#issueMin").fill("不正な金額");await iu.locator("#issueSearch").click();await iu.waitForFunction(()=>document.getElementById("issueSearchInfo").textContent.includes("検索できませんでした"));
+await iu.locator("#issueResetSearch").click();await iu.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("検索条件をすべて解除しました"));
+for(const id of ["issueQuery","issueTxFrom","issueTxTo","issueFrom","issueTo","issueMin","issueMax","issueFilterMode","issueFilterStatus","issueFilterDelivery"])assert.equal(await iu.locator("#"+id).inputValue(),"");
+assert.equal(await iu.locator("#issueRows").textContent(),phase121Rows);assert.equal(await iu.locator("#issueDetail").isHidden(),true);assert.equal(await iu.locator("#issueResetSearch").isDisabled(),true);assert.equal(await readPhase123Ledger(),phase123Before);
+console.log("PASS "+name+" full search reset, delivery-only reset preserves other filters, invalid input recovery and unchanged persisted ledger");
 await iu.locator("#issueTransactions button").first().click();await iu.locator("#issueRefund").click();await iu.locator("#issuePending").waitFor({state:"visible"});await iu.locator("#issueCashConfirm").click();await iu.locator("#issueTransactions button").nth(1).click();await iu.locator("#issueEvidence").check();await iu.locator("#issuePreview").click();await iu.locator("#issueCommitPrint").click();await iu.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("試験確定完了"));assert.match(await iu.locator("#issueRows").textContent(),/適格返還請求書/);
 
 await iu.locator("#issuePrintPreviewBody").waitFor({state:"visible"});assert.match(await iu.locator("#issuePrintPreviewBody").textContent(),/返還額/);

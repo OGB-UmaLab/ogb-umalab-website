@@ -57,11 +57,13 @@ let printPreferences=defaultIssuancePrintPreferences();
 const names={receipt:"通常領収書",standard:"適格請求書",simplified:"適格簡易請求書",return:"適格返還請求書",current:"現行",superseded:"訂正済み",cancelled:"取消済み","not-requested":"未出力",pending:"未確認",unknown:"結果不明",delivered:"確認済み",issue:"発行",correct:"訂正",output:"出力要求",cancel:"取消"};
 let db=null,busy=false,locked=true,restorePlan=null,migrationPlan=null,storageInfo=null,selectedTx=null,selectedDoc=null,plan=null,page=1,pages=1,txAfter=0,txNext=false,printModel=null,transferPlan=null;
 let searchDirty=false,appliedSearchFilters={page:1,pageSize:20};
+const searchFieldIds=["issueQuery","issueTxFrom","issueTxTo","issueFrom","issueTo","issueMin","issueMax","issueFilterMode","issueFilterStatus","issueFilterDelivery"];
 const el=(tag,content)=>{const x=document.createElement(tag);if(content!==undefined)x.textContent=content;return x};
 function button(label,fn){const b=el("button",label);b.type="button";b.onclick=task(fn);return b}
 function notice(s){$("issueStatus").textContent=s}
 function sync(){ const blocked=busy||!db||locked;renderRecoveryItems();renderOutputResolution(blocked);$("issueWorkspace").disabled=blocked;$("issueInitialize").disabled=busy||!!restorePlan;
  for(const id of ["issueSample","issueCashConfirm","issueCashAbandon","issueCloseDay","issueRefresh","issuePreview","issueSearch","issueDiscard"])$(id).disabled=blocked;
+ $("issueResetSearch").disabled=blocked||(!searchDirty&&!searchFieldIds.some(id=>$(id).value!==""));
  $("issueStorageControls").disabled=blocked;$("issueTransferControls").disabled=blocked;$("issueTransferSales").disabled=blocked||!transferPlan;$("issueTransferStock").disabled=blocked||!transferPlan;
  $("issueCommitPrint").disabled=blocked||!plan?.event?.document;
  $("issueBackupControls").disabled=busy||!db||locked;$("issueRestoreControls").disabled=busy;
@@ -189,12 +191,13 @@ $("issueFollowupCashJump").onclick=()=>{
 $("issueFollowupOutputJump").onclick=task(async()=>{
  if(!db||locked||!recoveryItems?.outputs)return;
  closeDocumentSelection();
- for(const id of ["issueQuery","issueTxFrom","issueTxTo","issueFrom","issueTo","issueMin","issueMax","issueFilterMode","issueFilterStatus"])$(id).value="";
+ for(const id of searchFieldIds)$(id).value="";
  $("issueFilterDelivery").value="pending";await search(1);
  $("issueSearchPanel").scrollIntoView({block:"start"});$("issueSearch").focus();
  notice("交付結果が未確認の帳票を表示しました。履歴から結果を確認してください。")
 });
 $("issueAllDocuments").onclick=task(async()=>{$("issueFilterDelivery").value="";await search(1);notice("帳票の交付状態による絞り込みを解除しました。")});
+$("issueResetSearch").onclick=task(async()=>{for(const id of searchFieldIds)$(id).value="";await search(1);notice("検索条件をすべて解除しました。")});
 $("issueSearch").onclick=task(()=>search(1));$("issuePrev").onclick=task(()=>search(page-1));$("issueNext").onclick=task(()=>search(page+1));
 function selectedPendingOutput(){
  if(!selectedDoc||selectedDoc.selected.status!=="current")return null;
@@ -235,7 +238,7 @@ async function commitReview(showPrint){
 $("issueCommit").onclick=task(()=>commitReview(false));$("issueCommitPrint").onclick=task(()=>commitReview(true));
 $("issueDiscard").onclick=()=>{discard();notice("確定前確認を取り消しました。")};
 for(const id of ["issueMode","issueRecipient","issueEvidence","issueRounding","issueAction","issueCorrectRecipient","issueReason"])$(id).addEventListener("input",discard);
-for(const id of ["issueQuery","issueTxFrom","issueTxTo","issueFrom","issueTo","issueMin","issueMax","issueFilterMode","issueFilterStatus","issueFilterDelivery"])$(id).addEventListener("input",()=>invalidateSearch());
+for(const id of searchFieldIds)$(id).addEventListener("input",()=>invalidateSearch());
 // Preview is read-only and rebuilt from the current persisted, verified history.
 function preferenceNotice(s){$("issuePrintPreferenceStatus").textContent=s}
 function applyPrintPreferences(){
