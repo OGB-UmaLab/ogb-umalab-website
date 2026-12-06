@@ -289,16 +289,16 @@ async function detail(id){closeDocumentSelection();const active=db,value=await a
 $("issueCloseDetail").onclick=task(async()=>{closeDocumentSelection();$("issueSearchHeading").focus();$("issueSearchPanel").scrollIntoView({block:"start"});notice("帳票一覧に戻りました。")});
 function renderDetail(value){clearPrint();selectedDoc=value;const d=value.selected;$("issueSelectedSummary").textContent="操作対象："+d.documentNumber+" ／ "+names[d.mode]+" ／ "+(d.recipient||"無記名")+" ／ "+yen(d.amount)+" ／ 取引日 "+d.transactionDate+" ／ "+names[d.status]+" ／ "+names[d.delivery];const box=$("issueHistory");box.replaceChildren(el("p","選択："+selectedDoc.selected.documentNumber));for(const row of selectedDoc.chain){const section=el("section");section.append(el("strong",names[row.status]));renderDocument(section,row.document);for(const o of row.outputs)section.append(el("p","出力要求："+o.requestId+" ／ "+names[o.resolution??"pending"]));box.append(section)}for(const e of selectedDoc.events)box.append(el("p",e.command.at+" ／ "+names[e.command.type]+(e.command.reason?" ／ "+e.command.reason:"")));$("issueDetail").hidden=false;sync()}
 $("issueActionPreview").onclick=task(async()=>{if(!selectedDoc||selectedDoc.selected.status!=="current")throw Error("現行帳票を選択してください");const type=$("issueAction").value,documentId=selectedDoc.selected.documentId;if(!allowedDocumentActions().includes(type))throw Error("現在の帳票では選択した操作を実行できません");let command,options={};if(type==="correct"){command=req(type,{documentId,recipient:$("issueCorrectRecipient").value,reason:$("issueReason").value});options=await evidence(command,await db.getEntry(selectedDoc.selected.transactionId),selectedDoc.selected.mode)}else if(type==="cancel")command=req(type,{documentId,reason:$("issueReason").value});else if(type==="output")command=req(type,{documentId,medium:"paper-simulation"});else{const row=selectedDoc.chain.find(r=>r.document.documentId===documentId),pending=row.outputs.find(o=>o.resolution===null);if(!pending)throw Error("未確認の出力要求がありません");command=req(type,{documentId,outputRequestId:pending.requestId,confirmation:type==="delivered"?"simulated-delivery-confirmed":"simulated-delivery-unknown"})}await preview(command,options)});
-function displayCommitResult(result,target,displayError=""){
+function displayCommitResult(result,target,displayError="",printFailure=null){
  const e=result.event,c=e.command,d=e.document,number=d?.documentNumber??target?.documentNumber??"履歴で確認してください";
  const text=reviewActions[c.type]+"："+number;
  const descriptions={issue:"新しい帳票を記録しました。",correct:"訂正後の帳票と元の履歴を保持しています。",output:"出力要求を記録しました。交付結果は未確認です。",delivered:"交付済みの確認結果を記録しました。",unknown:"交付結果不明を記録しました。自動再出力は行いません。",cancel:"取消を記録しました。元取引・番号・履歴は保持しています。"};
- const box=$("issueCommitResultBody");box.replaceChildren(el("p",text),el("p",descriptions[c.type]),el("p","実際の発行・印刷は行っていません。"));
- commitRecovery=displayError?{result,target}:null;
+ const box=$("issueCommitResultBody");box.replaceChildren(el("p",text),el("p",descriptions[c.type]),el("p",printFailure?(printFailure.attempted?"印刷操作中に異常が発生しました。実際の印刷・交付結果は自動判定できません。":"印刷操作の開始前に異常が発生しました。印刷は開始していません。"):"実際の発行・印刷は行っていません。"));
+ commitRecovery=displayError?{result,target,printFailure}:null;
  $("issueRecoverCommit").hidden=!commitRecovery;
- if(displayError)box.append(el("p","記録は保存済みですが、画面の更新を完了できませんでした。再度確定せず、保存済み履歴を確認してください。"));
+ if(displayError)box.append(el("p",printFailure?"出力要求は保存済みです。再印刷せず、保存済み履歴から実際の交付結果を確認してください。":"記録は保存済みですが、画面の更新を完了できませんでした。再度確定せず、保存済み履歴を確認してください。"));
  $("issueCommitResult").hidden=false;
- notice("試験確定完了。"+text+"。"+(displayError?"記録は保存済みです。再読込して履歴を確認してください。":"実際の発行・印刷は行っていません。"));
+ notice(printFailure?"出力要求は保存済みです。印刷・交付結果を確認してください。":"試験確定完了。"+text+"。"+(displayError?"記録は保存済みです。再読込して履歴を確認してください。":"実際の発行・印刷は行っていません。"));
 }
 async function commitReview(showPrint){
  if(!db||locked||!plan||showPrint&&!plan.event.document)return;
@@ -336,7 +336,7 @@ $("issueRecoverCommit").onclick=task(async()=>{
   notice("保存済みの操作履歴を確認しました。再確定・再印刷は行っていません。")
  }catch(error){
   invalidateSearch("保存済み履歴を表示できませんでした。再読込して確認してください。");
-  displayCommitResult(saved.result,saved.target,error.message||"履歴確認エラー")
+  displayCommitResult(saved.result,saved.target,error.message||"履歴確認エラー",saved.printFailure)
  }
 });
 $("issueCloseCommitResult").onclick=()=>{clearCommitResult();sync()};
@@ -394,7 +394,7 @@ $("issuePrintPreview").onclick=task(showPrintPreview);
 window.addEventListener("afterprint",clearPrintSheet);
 $("issuePrintExecute").onclick=task(async()=>{
  if(!db||locked||!printModel||printModel.status!=="current")throw Error("現行帳票のプレビューを確認してください");
- const model=structuredClone(printModel),active=db,id=model.documentId;
+ const model=structuredClone(printModel),active=db,id=model.documentId,target=selectedDoc?.selected;
  if(!confirm("練習用・発行不可の帳票を印刷しますか？ 出力要求を先に保存し、交付は別に確認します。"))return;
  const history=await active.getIssuanceDocumentHistory(id),latest=layoutVerifiedIssuanceHistory(history,id,{paper:model.layout.paper,contentWidth:model.layout.contentWidth});
  if(JSON.stringify(latest)!==JSON.stringify(model)||latest.status!=="current")throw Error("帳票の状態が変更されました。再プレビューしてください");
@@ -402,17 +402,23 @@ $("issuePrintExecute").onclick=task(async()=>{
  if(locked||db!==active)throw Error("台帳の状態が変わりました");
  const result=await active.commitIssuanceCommand(p.token,"issuance-simulation-commit-verified");
  if(result.event.command.requestId!==command.requestId||result.duplicate)throw Error("新規出力要求の保存を確認できません");
- // If anything fails from this point, the pending request remains durable.
- discard();await refresh();
- if(locked||db!==active)throw Error("出力要求は保存済みです。印刷せず交付結果を確認してください");
- const current=await active.getIssuanceDocumentHistory(id),row=current.chain.find(r=>r.document.documentId===id);
- if(row?.status!=="current"||!row.outputs.some(o=>o.requestId===command.requestId&&o.resolution===null))throw Error("出力要求の状態が変わりました");
- const verified=layoutVerifiedIssuanceHistory(current,id,{paper:model.layout.paper,contentWidth:model.layout.contentWidth});
- if(JSON.stringify(verified)!==JSON.stringify(model)||locked||db!==active)throw Error("帳票の状態が変わりました");
- renderIssuancePrintModel($("issuePrintSheet"),verified);document.body.classList.add("issue-print-authorized");
- try{window.print()}finally{clearPrintSheet()}
- $("issuePrintStatus").textContent="出力要求を保存しました。印刷結果は自動判定しません。交付確認または結果不明を記録してください。";
- notice("練習印刷の操作を終了しました。交付結果は未確認です。");
+ // The output request is durable; neither printer errors nor UI errors undo it.
+ let attempted=false;
+ try{
+  discard();await refresh();
+  if(locked||db!==active)throw Error("台帳の状態が変更されました");
+  const current=await active.getIssuanceDocumentHistory(id),row=current.chain.find(r=>r.document.documentId===id);
+  if(row?.status!=="current"||!row.outputs.some(o=>o.requestId===command.requestId&&o.resolution===null))throw Error("出力要求の状態が変わりました");
+  const verified=layoutVerifiedIssuanceHistory(current,id,{paper:model.layout.paper,contentWidth:model.layout.contentWidth});
+  if(JSON.stringify(verified)!==JSON.stringify(model)||locked||db!==active)throw Error("帳票の状態が変わりました");
+  renderIssuancePrintModel($("issuePrintSheet"),verified);document.body.classList.add("issue-print-authorized");
+  attempted=true;window.print();
+  $("issuePrintStatus").textContent="出力要求を保存しました。印刷結果は自動判定しません。交付確認または結果不明を記録してください。";
+  notice("練習印刷の操作を終了しました。交付結果は未確認です。");
+ }catch(error){
+  invalidateSearch("印刷操作を完了できませんでした。保存済み帳票・履歴から交付結果を確認してください。");
+  displayCommitResult(result,target,error.message||"印刷操作エラー",{attempted});
+ }finally{clearPrintSheet()}
 });
 async function showStorageSummary(){
  if(!db)return;const active=db,s=await active.readIssuanceStorage();if(db!==active)return;if(recoveryItems)recoveryItems.outputs=s.unresolvedOutputs;renderRecoveryItems();renderStorageSummary(s)
