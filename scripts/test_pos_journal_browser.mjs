@@ -1025,7 +1025,28 @@ for(const operation of ["verify","migration"]){
 console.log("PASS "+name+" changed backup selection refuses stale verification record and migration preview");
 await periodInput(iu);await iu.locator("#issueMigrationCheck").click();await iu.waitForFunction(()=>document.getElementById("issueMigrationStatus").textContent.includes("まだ台帳を書き換えていません"));assert.match(await iu.locator("#issueStorageLayout").textContent(),/単一台帳/);
 await iu.locator("#issueBackupReadPassword").fill("changed-password");assert.equal(await iu.locator("#issueMigrationApply").isDisabled(),true);
-await periodInput(iu);await iu.locator("#issueMigrationCheck").click();await iu.waitForFunction(()=>document.getElementById("issueMigrationStatus").textContent.includes("まだ台帳を書き換えていません"));await iu.locator("#issueMigrationApply").click();await iu.waitForFunction(()=>document.getElementById("issueMigrationStatus").textContent.includes("移行完了"));
+await periodInput(iu);await iu.locator("#issueMigrationCheck").click();await iu.waitForFunction(()=>document.getElementById("issueMigrationStatus").textContent.includes("まだ台帳を書き換えていません"));
+// Fail the first readonly transaction after the real migration commits.
+await iu.evaluate(()=>{
+ const original=IDBDatabase.prototype.transaction;
+ window.__phase174Committed=false;window.__phase174Failed=false;
+ IDBDatabase.prototype.transaction=function(...args){
+  if(this.name==="ogb-pos-development-tax-issuance-ui-v1"&&window.__phase174Committed&&args[1]==="readonly"&&!window.__phase174Failed){
+   window.__phase174Failed=true;throw Error("Synthetic post-migration refresh failure")
+  }
+  const tx=original.apply(this,args);
+  if(this.name==="ogb-pos-development-tax-issuance-ui-v1"&&args[1]==="readwrite")tx.addEventListener("complete",()=>{window.__phase174Committed=true},{once:true});
+  return tx
+ }
+});
+await iu.locator("#issueMigrationApply").click();
+await iu.waitForFunction(()=>document.getElementById("issueMigrationStatus").textContent.includes("移行を繰り返さず再読込してください"));
+assert.equal(await iu.evaluate(()=>window.__phase174Committed&&window.__phase174Failed),true);
+assert.equal(await iu.locator("#issueSample").isDisabled(),true);
+assert.equal(await iu.locator("#issueMigrationApply").isDisabled(),true);
+assert.equal(await iu.locator("#issueRestoreCheck").isDisabled(),true);
+await iu.reload();await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueStatus").textContent.includes("試験専用台帳を確認"));
+console.log("PASS "+name+" committed migration survives failed refresh without duplicate migration");
 assert.match(await iu.locator("#issueStorageLayout").textContent(),/期間別分割保管/);assert.match(await iu.locator("#issueStorageAreas").textContent(),/確定区画/);assert.match(await iu.locator("#issueStoragePartitions").textContent(),/末尾・追記可能/);assert.match(await iu.locator("#issueStorageStatus").textContent(),/2000件/);assert.equal(await iu.locator("#issueMigrationCheck").isDisabled(),true);
 await periodInput(iu);await iu.locator("#issueBackupVerify").click();await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("完全一致を確認"));
 await iu.reload();await iu.waitForFunction(()=>document.getElementById("issueStorageLayout").textContent.includes("期間別分割保管"));assert.match(await iu.locator("#issueSearchInfo").textContent(),/^3件/);

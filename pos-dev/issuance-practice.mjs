@@ -1090,7 +1090,18 @@ $("issueMigrationApply").onclick=migrationTask(async()=>{
  if(db!==p.active||locked||registerReloadRequired||migrationPlan!==p||restoreRevision!==p.inputRevision)throw Error("確認後に台帳または入力内容が変わりました。移行内容を再確認してください。");
  discardRestore();discard();
  const result=await p.active.migrateIssuanceStorage(p.token,"issuance-storage-migration-verified");
- await refresh();
+ // The migration transaction has committed before this UI read. A failed
+ // refresh must not imply that the migration can safely be performed again.
+ try{
+  if(db!==p.active||locked||registerReloadRequired)throw Error("Register changed");
+  await refresh();
+  if(db!==p.active||locked||registerReloadRequired||storageInfo?.storageMode!=="partitioned-ledger")throw Error("Migration display unconfirmed")
+ }catch{
+  locked=true;registerReloadRequired=true;storageInfo=null;currentCounts=null;currentFingerprint=null;recoveryItems=null;
+  clearBackupDownload();clearPeriodDownloads();
+  $("issueMigrationStatus").textContent="移行前後の完全一致は確認済みです。画面の更新を完了できませんでした。移行を繰り返さず再読込してください。";
+  notice("期間別保管への移行後の状態確認が必要です。再読込してください。");sync();return
+ }
  $("issueMigrationStatus").textContent="移行完了：発行履歴 "+result.events+"件 ／ "+result.partitions+"区画。移行前後の完全一致を確認しました。";
 });
 $("issueBackupVerify").onclick=backupTask(async()=>{
