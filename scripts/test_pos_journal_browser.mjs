@@ -762,7 +762,32 @@ await issueBackupInput(fi);await fi.locator("#issueRestoreCheck").click();await 
   assert.ok(await page.evaluate(()=>localStorage.getItem("ogb-pos-issuance-last-backup-check-v1")));
   assert.match(await page.locator("#issueBackupWorkflow").textContent(),/照合記録と一致しています/);
   await page.reload();await page.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueStatus").textContent.includes("試験専用台帳を確認"));
-  assert.equal(await readLedger(),restored)
+  assert.equal(await readLedger(),restored);
+  // Clearing localStorage on a peer must lock the live register even
+  // though its IndexedDB remains. Never initialize over surviving data.
+  await peer.evaluate(()=>localStorage.clear());
+  await page.waitForFunction(()=>document.getElementById("issueWorkspace").disabled&&document.getElementById("issueStatus").textContent.includes("別画面で台帳状態が変更"));
+  assert.equal(await page.locator("#issueSample").isDisabled(),true);
+  assert.equal(await page.locator("#issueBackupVerify").isDisabled(),true);
+  assert.equal(await readLedger(),restored);
+  await page.reload();
+  await page.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("台帳状態記録の消失"));
+  assert.equal(await page.locator("#issueWorkspace").isDisabled(),true);
+  assert.equal(await page.locator("#issueInitialize").isHidden(),true);
+  await issueBackupInput(page,"wrong-password-test");await page.locator("#issueRestoreCheck").click();
+  await page.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("パスワードが違うか"));
+  assert.equal(await page.locator("#issueRestoreApply").isDisabled(),true);
+  assert.equal(await readLedger(),restored);
+  await issueBackupInput(page);await page.locator("#issueRestoreCheck").click();
+  await page.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("まだ台帳を書き換えていません"));
+  assert.equal(await page.evaluate(()=>localStorage.getItem("ogb-pos-issuance-ui-v1")),null);
+  assert.equal(await readLedger(),restored);
+  await page.locator("#issueRestoreApply").click();
+  await page.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueBackupStatus").textContent.includes("復元完了"));
+  assert.equal(await page.evaluate(()=>localStorage.getItem("ogb-pos-issuance-ui-v1")),"initialized");
+  assert.match(await page.locator("#issueBackupWorkflow").textContent(),/照合記録と一致しています/);
+  assert.equal(await readLedger(),restored);
+  console.log("PASS "+name+" peer storage clear locks register; exact file recovers surviving ledger without overwrite")
  }finally{await peer.evaluate(()=>window.__phase156Release?.()).catch(()=>{});await ctx.close()}
 }
 console.log("PASS "+name+" completed restore survives verification-record lock conflict, explicit read-only recheck avoids duplicate restoration");

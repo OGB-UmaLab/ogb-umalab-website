@@ -236,8 +236,13 @@ async function start(){
  const saved=localStorage.getItem(marker);
  try{
   db=await openJournal({...opts,allowCreate:false});
-  if(saved!=="initialized"){locked=true;notice("初期設定・復元の中断を検出しました。保存ファイルで復旧してください。");return}
-  await refresh();await checkBackupContent();locked=false;sync();notice("試験専用台帳を確認しました。")
+  if(saved!=="initialized"||localStorage.getItem(marker)!=="initialized"){
+   locked=true;notice("初期設定・復元の中断、または台帳状態記録の消失を検出しました。保存ファイルで復旧してください。");return
+  }
+  const active=db;
+  await refresh();await checkBackupContent();
+  if(db!==active||localStorage.getItem(marker)!=="initialized")throw Error("台帳の状態が変わりました。再読込してください。");
+  locked=false;sync();notice("試験専用台帳を確認しました。")
  }catch(e){
   db?.close();db=null;locked=true;$("issueSetup").hidden=true;discard();sync();
   if(e.message==="Existing register database missing"&&saved===null){$("issueSetup").hidden=false;notice("新規の試験専用台帳を作成、または保存ファイルから復元できます。")}
@@ -1112,7 +1117,15 @@ $("issueRestoreCheck").onclick=backupTask(async()=>{
  if(payload.full.catalog.issuerHistory?.some(v=>v.issuer.registrationNumber!=="T0000000000000"||v.issuer.name!=="架空のOGB練習商店"))throw Error("この画面の固定架空発行者の保存ファイルではありません");
  if(db){
   try{const p=await previewSelected(f);restorePlan={...f,token:p.token}}
-  catch(e){if(!locked||localStorage.getItem(marker)!=="restoring")throw e;await verifySelected(f);restorePlan={...f,verifyOnly:true}}
+  catch(e){
+   // A missing local marker does not imply an empty IndexedDB. Only an
+   // exact file comparison can re-establish an existing register's state.
+   const active=db,saved=localStorage.getItem(marker);
+   if(!locked||!(saved==="restoring"||saved===null))throw e;
+   const verified=await verifySelected(f,active);
+   if(db!==active||localStorage.getItem(marker)!==saved||!verified.identical)throw Error("台帳の状態が変わりました。再読込してください。");
+   restorePlan={...f,verifyOnly:true}
+  }
  }else{
   // Do not create a database at preview time, even after loss.
   restorePlan={...f,create:true}
@@ -1137,7 +1150,12 @@ $("issueRestoreApply").onclick=backupTask(async()=>{
  }
  resetTransactionSelection();closeDocumentSelection();txAfter=0;page=1;
  clearSearchFields();appliedSearchFilters={page:1,pageSize:20};searchDirty=false;
- await refresh();localStorage.setItem(marker,"initialized");locked=false;
+ const restoredConnection=db;
+ await refresh();
+ if(db!==restoredConnection||localStorage.getItem(marker)!=="restoring")throw Error("台帳の状態が変わりました。復元を繰り返さず再読込してください。");
+ localStorage.setItem(marker,"initialized");
+ if(localStorage.getItem(marker)!=="initialized")throw Error("台帳状態の記録を保存できません。保存ファイルで再確認してください。");
+ locked=false;
  const active=db;let recordSaved=false,finalConfirmed=false;
  try{
   recordSaved=await withBackupRecordLock(async()=>{
@@ -1182,7 +1200,15 @@ renderBackupSelection();
 // Do not reuse an open journal or stale confirmation after page navigation.
 window.addEventListener("pagehide",()=>{cashRecoveryResult=null;clearPendingDisplay();clearClosingDisplay();clearTransactionDetail();clearCommitResult();recoveryItems=null;clearRestoreSummary();clearBackupDownload();clearPeriodDownloads();locked=true;db?.close();db=null;plan=null;restorePlan=null;migrationPlan=null;storageInfo=null;clearPrint();clearTransfer();sync()});
 window.addEventListener("pageshow",e=>{if(e.persisted)location.reload()});
-window.addEventListener("storage",e=>{if(e.key===marker&&e.newValue!=="initialized"){clearPendingDisplay();clearClosingDisplay();clearTransactionDetail();clearBackupDownload();clearPeriodDownloads();locked=true;db?.close();db=null;discardRestore();discard();$("issueSetup").hidden=true;notice("別画面で台帳状態が変更されました。再読み込みしてください。");sync()}});
+window.addEventListener("storage",e=>{
+ if(e.storageArea!==localStorage||!(e.key===null||e.key===marker&&e.newValue!=="initialized"))return;
+ // clear() reports a null key, not individual removal events.
+ locked=true;db?.close();db=null;
+ currentCounts=null;currentFingerprint=null;recoveryItems=null;
+ clearPendingDisplay();clearClosingDisplay();clearTransactionDetail();clearBackupDownload();clearPeriodDownloads();
+ discardRestore();discard();$("issueSetup").hidden=true;backupNotice("");
+ notice("別画面で台帳状態が変更されました。再読み込みしてください。");sync()
+});
 window.addEventListener("storage",e=>{if(e.key===printPreferenceKey&&!busy){discard();loadPrintPreferences()}if(e.storageArea===localStorage&&(e.key===backupCheckKey||e.key===backupCountsKey||e.key===backupPendingKey||e.key===null))invalidateExternalBackupRecord()});
 loadPrintPreferences();
 await task(start)();
