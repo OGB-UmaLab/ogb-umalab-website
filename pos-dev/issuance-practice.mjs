@@ -1075,26 +1075,36 @@ function migrationTask(fn){return backupTask(async()=>{try{await fn()}catch(e){d
 $("issueMigrationCheck").onclick=migrationTask(async()=>{
  discard();discardRestore();
  if(!db||locked)throw Error("台帳が利用できません");
- const f=await readBackup();if(f.mode!=="period")throw Error("新しいバックアップファイルまたは期間別バックアップを選択してください");
- const p=await db.previewIssuanceStorageMigration(f.controlText,f.partTexts,{password:f.password});
- migrationPlan={token:p.token};
+ const active=db,inputRevision=restoreRevision;
+ const ensureSelection=()=>{if(db!==active||locked||registerReloadRequired)throw Error("台帳の状態が変わりました。再読込してください。");if(restoreRevision!==inputRevision)throw Error("確認中にファイルまたは入力内容が変わりました。移行内容を再確認してください。")};
+ const f=await readBackup();ensureSelection();
+ if(f.mode!=="period")throw Error("新しいバックアップファイルまたは期間別バックアップを選択してください");
+ const p=await active.previewIssuanceStorageMigration(f.controlText,f.partTexts,{password:f.password});
+ ensureSelection();
+ migrationPlan={token:p.token,active,inputRevision};
  $("issueMigrationStatus").textContent="移行前確認：発行履歴 "+p.events+"件 ／ 分割 "+p.partitions+"区画 ／ 次回発行番号 "+p.nextNumber+"。現行台帳との完全一致を確認しました。まだ台帳を書き換えていません。"
 });
 $("issueMigrationApply").onclick=migrationTask(async()=>{
  const p=migrationPlan;if(!p||!db||locked)throw Error("移行内容を確認してください");
  if(!confirm("確認した台帳を期間別保管に移行しますか？ 過去の記録を削除せず、容量上限は変わりません。"))return;
+ if(db!==p.active||locked||registerReloadRequired||migrationPlan!==p||restoreRevision!==p.inputRevision)throw Error("確認後に台帳または入力内容が変わりました。移行内容を再確認してください。");
  discardRestore();discard();
- const result=await db.migrateIssuanceStorage(p.token,"issuance-storage-migration-verified");
+ const result=await p.active.migrateIssuanceStorage(p.token,"issuance-storage-migration-verified");
  await refresh();
  $("issueMigrationStatus").textContent="移行完了：発行履歴 "+result.events+"件 ／ "+result.partitions+"区画。移行前後の完全一致を確認しました。";
 });
 $("issueBackupVerify").onclick=backupTask(async()=>{
- discardRestore();if(!db||locked)throw Error("台帳が利用できません");const active=db,revision=backupRecordRevision;
+ discardRestore();if(!db||locked)throw Error("台帳が利用できません");const active=db,revision=backupRecordRevision,inputRevision=restoreRevision;
+ const ensureSelection=()=>{
+  if(db!==active||locked||registerReloadRequired)throw Error("台帳の状態が変わりました。再読込してください");
+  if(inputRevision!==restoreRevision)throw Error("照合中にファイルまたは入力内容が変わりました。保存ファイルを再照合してください。")
+ };
  try{
   const snapshot=backupRecordSnapshot(),f=await readBackup();
-  if(db!==active||locked)throw Error("台帳の状態が変わりました。再読込してください");
+  ensureSelection();
   const s=await verifySelected(f,active);
-  if(db!==active||locked||!s.identical||!validFingerprint(s.fingerprint))throw Error("照合結果を確認できませんでした。再読込してください");
+  ensureSelection();
+  if(!s.identical||!validFingerprint(s.fingerprint))throw Error("照合結果を確認できませんでした。再読込してください");
   await withBackupRecordLock(async()=>{
    // Recheck the ledger and metadata inside the shared writer lock.
    let latest;
@@ -1112,6 +1122,7 @@ $("issueBackupVerify").onclick=backupTask(async()=>{
     throw Error("照合中に保存対象が変更されました。最新のバックアップを保存して再照合してください。")
    }
    retireMismatchedDownloads(latest);
+   ensureSelection();
    if(revision!==backupRecordRevision||snapshot!==backupRecordSnapshot()){
     invalidateExternalBackupRecord();
     throw Error("照合中に別画面で照合記録が変更されました。今回の照合記録は保存せず、再照合してください。")

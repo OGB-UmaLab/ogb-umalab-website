@@ -994,6 +994,34 @@ await periodInput(pi);await pi.locator("#issueBackupVerify").click();await pi.wa
 await iu.locator("#issueStorageRefresh").click();assert.match(await iu.locator("#issueStorageLayout").textContent(),/単一台帳/);
 await periodInput(iu,[]);await iu.locator("#issueMigrationCheck").click();await iu.waitForFunction(()=>document.getElementById("issueMigrationStatus").textContent.includes("処理を中止"));assert.equal(await iu.locator("#issueMigrationApply").isDisabled(),true);
 await periodInput(iu,periodInputs.slice(1),"wrong-password-test");await iu.locator("#issueMigrationCheck").click();await iu.waitForFunction(()=>document.getElementById("issueMigrationStatus").textContent.includes("処理を中止"));
+// Both verification and migration must reject a selection invalidated during file reading.
+for(const operation of ["verify","migration"]){
+ await periodInput(iu);
+ const before=await iu.evaluate(()=>[localStorage.getItem("ogb-pos-issuance-last-backup-check-v1"),localStorage.getItem("ogb-pos-issuance-last-backup-counts-v1")]);
+ await iu.evaluate(()=>{
+  const original=Blob.prototype.text;
+  window.__phase173Paused=false;
+  Blob.prototype.text=async function(){
+   const result=await original.call(this);
+   if(!window.__phase173Paused){await new Promise(resolve=>{window.__phase173Release=resolve;window.__phase173Paused=true})}
+   return result
+  };
+  window.__phase173Reset=()=>{Blob.prototype.text=original}
+ });
+ const button=operation==="verify"?"#issueBackupVerify":"#issueMigrationCheck";
+ const status=operation==="verify"?"issueBackupStatus":"issueMigrationStatus";
+ await iu.locator(button).click();await iu.waitForFunction(()=>window.__phase173Paused);
+ await iu.evaluate(()=>{
+  const input=document.getElementById("issueBackupReadPassword");input.value="changed-during-check";input.dispatchEvent(new Event("input",{bubbles:true}));window.__phase173Release()
+ });
+ await iu.waitForFunction(status=>document.getElementById(status).textContent.includes("ファイルまたは入力内容が変わりました")&&!document.getElementById("issueRestoreControls").disabled,status);
+ await iu.evaluate(()=>window.__phase173Reset());
+ assert.equal(await iu.locator("#issueMigrationApply").isDisabled(),true);
+ assert.equal(await iu.locator("#issueRestoreApply").isDisabled(),true);
+ assert.deepEqual(await iu.evaluate(()=>[localStorage.getItem("ogb-pos-issuance-last-backup-check-v1"),localStorage.getItem("ogb-pos-issuance-last-backup-counts-v1")]),before);
+ assert.match(await iu.locator("#issueStorageLayout").textContent(),/単一台帳/)
+}
+console.log("PASS "+name+" changed backup selection refuses stale verification record and migration preview");
 await periodInput(iu);await iu.locator("#issueMigrationCheck").click();await iu.waitForFunction(()=>document.getElementById("issueMigrationStatus").textContent.includes("まだ台帳を書き換えていません"));assert.match(await iu.locator("#issueStorageLayout").textContent(),/単一台帳/);
 await iu.locator("#issueBackupReadPassword").fill("changed-password");assert.equal(await iu.locator("#issueMigrationApply").isDisabled(),true);
 await periodInput(iu);await iu.locator("#issueMigrationCheck").click();await iu.waitForFunction(()=>document.getElementById("issueMigrationStatus").textContent.includes("まだ台帳を書き換えていません"));await iu.locator("#issueMigrationApply").click();await iu.waitForFunction(()=>document.getElementById("issueMigrationStatus").textContent.includes("移行完了"));
