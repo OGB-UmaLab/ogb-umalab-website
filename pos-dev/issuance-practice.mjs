@@ -884,6 +884,12 @@ function clearBackupDownload(){
 }
 for(const id of ["issueBackupRetry","issueBackupQuickRetry"])$(id).addEventListener("click",e=>{e.preventDefault();if(busy||locked||!db||!singleBackupUrl)return;void retryBackupDownload($(id),false)});
 function clearPeriodDownloads(){backupFileAwaitingVerification=false;for(const url of periodUrls)URL.revokeObjectURL(url);periodUrls=[];periodBackupFingerprint=null;$("issuePeriodDownloads").replaceChildren()}
+// A successful comparison of a newer file can establish that older
+// offered downloads are stale even though the compared file is current.
+function retireMismatchedDownloads(fingerprint){
+ if(singleBackupUrl&&singleBackupFingerprint!==fingerprint)clearBackupDownload();
+ if(periodUrls.length&&periodBackupFingerprint!==fingerprint)clearPeriodDownloads()
+}
 function backupNotice(v){$("issueBackupStatus").textContent=v;$("issueBackupQuickStatus").textContent=v}
 $("issueBackupJump").onclick=()=>{$("issueBackupPanel").scrollIntoView({block:"start"});$("issueBackupSave").focus()};
 $("issueBackupQuickVerify").onclick=()=>{if(busy||locked||cashUiRecovery||!db)return;$("issueRestoreControls").scrollIntoView({block:"start"});$( $("issueBackupMode").value==="period"?"issuePeriodControlFile":"issueBackupFile").focus()};
@@ -1044,6 +1050,7 @@ $("issueBackupVerify").onclick=backupTask(async()=>{
     clearBackupDownload();clearPeriodDownloads();
     throw Error("照合中に保存対象が変更されました。最新のバックアップを保存して再照合してください。")
    }
+   retireMismatchedDownloads(latest);
    if(revision!==backupRecordRevision||snapshot!==backupRecordSnapshot()){
     invalidateExternalBackupRecord();
     throw Error("照合中に別画面で照合記録が変更されました。今回の照合記録は保存せず、再照合してください。")

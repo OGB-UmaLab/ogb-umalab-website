@@ -1212,6 +1212,40 @@ assert.deepEqual(await iu.evaluate(()=>({at:localStorage.getItem("ogb-pos-issuan
 assert.equal(await readPhase123Ledger(),beforeStaleRetryLedger);
 console.log("PASS "+name+" stale backup retry refused, links removed, verified history and ledger preserved");
 await iu.locator("#issueBackupFile").setInputFiles({name:configFile.suggestedFilename(),mimeType:"application/octet-stream",buffer:configBytes});await iu.locator("#issueBackupVerify").click();await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("処理を中止"));assert.equal(await iu.locator("#issueBackupChanges").isVisible(),true);
+// Offer a backup, change the ledger through another connection, then
+// verify a new file created by that connection without refreshing this UI.
+for(const [index,mode] of ["single","period"].entries()){
+ await iu.locator("#issueBackupMode").selectOption("single");
+ if(mode==="single"){
+  const dl=iu.waitForEvent("download");await iu.locator("#issueBackupQuickSave").click();await dl;
+  await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueBackupStatus").textContent.includes("保存操作を実行"));
+  assert.ok(await iu.locator("#issueBackupQuickRetry").getAttribute("href"))
+ }else{
+  await iu.locator("#issuePeriodSave").click();
+  await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.querySelectorAll("#issuePeriodDownloads a").length>=2)
+ }
+ const fresh=await iu.evaluate(async index=>{
+  const {openJournal}=await import("/pos-dev/journal.mjs");
+  const db=await openJournal({registerId:"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",name:"ogb-pos-development-tax-issuance-ui-v1",experimentalTax:true,experimentalPartialReturn:true,experimentalIssuance:true,allowCreate:false});
+  try{
+   const c=await db.readCatalog();
+   await db.saveIssuerProfile(c.revision,{effectiveFrom:"2099-0"+(4+index)+"-01",issuer:{...c.issuerHistory.at(-1).issuer,simplifiedEligible:!c.issuerHistory.at(-1).issuer.simplifiedEligible}},"issuer-profile-verified");
+   const text=await db.exportIssuanceSimulationBackup(),fingerprint=await db.readIssuanceBackupFingerprint();
+   return {text,fingerprint}
+  }finally{db.close()}
+ },index);
+ const ledger=await readPhase123Ledger();
+ await iu.locator("#issueBackupFile").setInputFiles({name:"current.json",mimeType:"application/json",buffer:Buffer.from(fresh.text)});
+ await iu.locator("#issueBackupVerify").click();
+ await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueBackupStatus").textContent.includes("完全一致を確認"));
+ assert.equal(await iu.locator("#issueBackupQuickRetry").getAttribute("href"),null);
+ assert.equal(await iu.locator("#issueBackupRetry").getAttribute("href"),null);
+ assert.equal(await iu.locator("#issuePeriodDownloads a").count(),0);
+ assert.equal(JSON.parse((await phase151Record()).counts).fingerprint,fresh.fingerprint);
+ assert.match(await iu.locator("#issueBackupWorkflow").textContent(),/照合記録と一致しています/);
+ assert.equal(await readPhase123Ledger(),ledger)
+}
+console.log("PASS "+name+" successful newer backup verification retires stale single and period links without changing ledger");
 console.log("PASS "+name+" closing backup reminder, one-file download, verified timestamp only after readback, reload");
 await iuContext.close();console.log("PASS "+name+" isolated issuance UI: explicit setup, committed sample, preview invalidation, correction, output recovery, search, return, print refusal, encrypted backup, exact verification, pristine restore and missing DB recovery");
 
