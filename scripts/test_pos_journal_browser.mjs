@@ -882,8 +882,14 @@ await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textCo
 iu.off("download",onStaleRetry);assert.equal(staleRetryCount,0);assert.equal(await iu.locator("#issueBackupQuickRetry").getAttribute("href"),null);assert.equal(await iu.locator("#issueBackupRetry").isHidden(),true);
 assert.deepEqual(await iu.evaluate(()=>({at:localStorage.getItem("ogb-pos-issuance-last-backup-check-v1"),counts:localStorage.getItem("ogb-pos-issuance-last-backup-counts-v1")})),beforeStaleRetryCheck);
 assert.equal(await readPhase123Ledger(),beforeStaleRetryLedger);
-await iu.locator("#issueRefresh").click();await iu.locator("#issueBackupChanges").waitFor({state:"visible"});
+// The stale retry already makes the change reminder visible via its fingerprint.
+// Wait for the explicit refresh to finish updating the transaction/event counts.
+await iu.locator("#issueRefresh").click();
+await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueStatus").textContent.includes("保存状態を再確認しました"));
+await iu.locator("#issueBackupChanges").waitFor({state:"visible"});
 assert.match(await iu.locator("#issueBackupReminderText").textContent(),/件数が変わりました/);
+assert.deepEqual(await iu.evaluate(()=>({at:localStorage.getItem("ogb-pos-issuance-last-backup-check-v1"),counts:localStorage.getItem("ogb-pos-issuance-last-backup-counts-v1")})),beforeStaleRetryCheck);
+assert.equal(await readPhase123Ledger(),beforeStaleRetryLedger);
 console.log("PASS "+name+" stale backup retry refused, links removed, verified history and ledger preserved");
 await iu.locator("#issueBackupFile").setInputFiles({name:configFile.suggestedFilename(),mimeType:"application/octet-stream",buffer:configBytes});await iu.locator("#issueBackupVerify").click();await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("処理を中止"));assert.equal(await iu.locator("#issueBackupChanges").isVisible(),true);
 console.log("PASS "+name+" closing backup reminder, one-file download, verified timestamp only after readback, reload");
