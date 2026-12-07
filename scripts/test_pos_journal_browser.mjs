@@ -920,6 +920,41 @@ console.log("PASS "+name+" cross-page backup metadata change invalidates prior a
  }finally{await peer.evaluate(()=>window.__phase154Release?.());await peer.close()}
 }
 console.log("PASS "+name+" exclusive backup metadata writer lock rejects competing tab and permits retry");
+// Simulate an interrupted metadata commit even when both legacy keys
+// already match. A reload must not promote the pending write to success.
+{
+ const before=await phase151Record(),ledger=await readPhase123Ledger();
+ const pendingKey="ogb-pos-issuance-backup-record-pending-v1";
+ await iu.evaluate(k=>localStorage.setItem(k,"synthetic-interrupted-write"),pendingKey);
+ await iu.reload();
+ await iu.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("試験専用台帳を確認")&&!document.getElementById("issueWorkspace").disabled);
+ assert.match(await iu.locator("#issueBackupCheckState").textContent(),/途中で中断/);
+ assert.match(await iu.locator("#issueBackupWorkflow").textContent(),/復元や取引の再実行は不要/);
+ assert.equal(await iu.locator("#issueBackupReminder").isVisible(),true);
+ assert.deepEqual(await phase151Record(),before);
+ assert.equal(await readPhase123Ledger(),ledger);
+ await iu.locator("#issueRefresh").click();
+ await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueStatus").textContent.includes("保存状態を再確認しました"));
+ assert.match(await iu.locator("#issueBackupCheckState").textContent(),/途中で中断/);
+ assert.equal(await iu.evaluate(k=>localStorage.getItem(k),pendingKey),"synthetic-interrupted-write");
+ await iu.locator("#issueBackupFile").setInputFiles({name:closeFile.suggestedFilename(),mimeType:"application/octet-stream",buffer:closeBytes});
+ await iu.locator("#issueBackupVerify").click();
+ await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueBackupStatus").textContent.includes("完全一致を確認"));
+ assert.equal(await iu.evaluate(k=>localStorage.getItem(k),pendingKey),null);
+ assert.match(await iu.locator("#issueBackupWorkflow").textContent(),/照合記録と一致しています/);
+ assert.equal(await readPhase123Ledger(),ledger);
+ // An orphaned half-record from older versions must not look like a first use.
+ await iu.evaluate(()=>localStorage.removeItem("ogb-pos-issuance-last-backup-check-v1"));
+ await iu.reload();
+ await iu.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("試験専用台帳を確認")&&!document.getElementById("issueWorkspace").disabled);
+ assert.match(await iu.locator("#issueBackupCheckState").textContent(),/途中で中断/);
+ await iu.locator("#issueBackupFile").setInputFiles({name:closeFile.suggestedFilename(),mimeType:"application/octet-stream",buffer:closeBytes});
+ await iu.locator("#issueBackupVerify").click();
+ await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueBackupStatus").textContent.includes("完全一致を確認"));
+ assert.equal(await iu.evaluate(k=>localStorage.getItem(k),pendingKey),null);
+ assert.equal(await readPhase123Ledger(),ledger)
+}
+console.log("PASS "+name+" interrupted backup record and orphaned metadata fail closed, explicit re-verification repairs without ledger writes");
 // A future issuer configuration changes no sales or issuance event counts.
 await iu.evaluate(async()=>{
  const {openJournal}=await import("/pos-dev/journal.mjs");
