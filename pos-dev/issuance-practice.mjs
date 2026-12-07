@@ -184,7 +184,7 @@ renderRecoveryItems();renderOutputResolution(blocked);renderDocumentSelection();
  $("issueMigrationCheck").disabled=blocked||storageInfo?.storageMode!=="single-ledger"||!storageInfo?.usedEvents;$("issueMigrationApply").disabled=blocked||!migrationPlan;
  $("issuePrintReset").disabled=blocked;$("issuePrintPreview").disabled=blocked||!selectedDoc;$("issuePrintClear").disabled=blocked||$("issuePrintPreviewBody").hidden;
  $("issuePrintExecute").disabled=blocked||cashBlocksIssuance()||!printModel||printModel.status!=="current"||!!selectedDoc?.chain.find(r=>r.document.documentId===printModel?.documentId)?.outputs.some(o=>o.resolution===null);
- $("issueRecoveryNotice").textContent=locked?"台帳は未作成、または復旧が必要です。保存ファイルを確認して復元してください。":"現在の台帳に対する完全一致確認が可能です。復元は空の初期台帳に限ります。";$("issueTxPrev").disabled=blocked||txAfter===0;$("issueTxNext").disabled=blocked||!txNext;$("issuePrev").disabled=blocked||searchDirty||page<=1;$("issueNext").disabled=blocked||searchDirty||page>=pages;$("issueCommit").disabled=blocked||cashBlocksIssuance()||!plan;$("issueActionPreview").disabled=blocked||!allowedDocumentActions().includes($("issueAction").value);renderRefundEligibility(blocked)}
+ $("issueRecoveryNotice").textContent=registerReloadRequired?"台帳の状態を再確認するため、先に画面を再読込してください。再読込するまで復元・業務復帰の操作はできません。":locked?(db?"既存台帳が見つかりました。保存ファイルを選び、復元内容を確認してください。一致する場合は取引・帳票を再復元せず業務に復帰できます。":"台帳を開けていません。保存ファイルがある場合は復元内容を確認してください。既存記録の上書きはできません。"):"現在の台帳に対する完全一致確認が可能です。復元は空の初期台帳に限ります。";$("issueTxPrev").disabled=blocked||txAfter===0;$("issueTxNext").disabled=blocked||!txNext;$("issuePrev").disabled=blocked||searchDirty||page<=1;$("issueNext").disabled=blocked||searchDirty||page>=pages;$("issueCommit").disabled=blocked||cashBlocksIssuance()||!plan;$("issueActionPreview").disabled=blocked||!allowedDocumentActions().includes($("issueAction").value);renderRefundEligibility(blocked)}
 function clearPrintSheet(){document.body.classList.remove("issue-print-authorized");$("issuePrintSheet").replaceChildren()}
 function clearPrint(){printModel=null;clearPrintSheet();const box=$("issuePrintPreviewBody");box.hidden=true;box.replaceChildren();$("issuePrintStatus").textContent=""}
 function clearTransfer(){transferPlan=null;$("issueTransferStatus").textContent=""}
@@ -1234,6 +1234,13 @@ $("issueRestoreApply").onclick=backupTask(()=>withRegisterLifecycleLock(async()=
    return rememberBackupCheck(verified)
   })
  }catch{/* A committed restore must not be repeated for a metadata failure. */}
+ // A peer may have changed the register during the final asynchronous
+ // check. A historical match must not be presented as a live unlocked UI.
+ if(registerReloadRequired||db!==active||locked){
+  locked=true;registerReloadRequired=true;currentFingerprint=null;currentCounts=null;
+  backupNotice("保存ファイルとの一致は確認済みですが、台帳の状態が変わりました。再読込して現在の状態を確認してください。");
+  notice("業務復帰の状態確認が必要です。再読込してください。");sync();return
+ }
  if(!recordSaved){
   currentFingerprint=null;backupRecordFailed=finalConfirmed;backupContentFailed=!finalConfirmed;
   backupFileAwaitingVerification=false;

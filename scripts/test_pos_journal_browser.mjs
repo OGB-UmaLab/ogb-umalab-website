@@ -698,7 +698,7 @@ await issueBackupInput(iu);await iu.locator("#issueBackupVerify").click();await 
  console.log("PASS "+name+" recovery result remains visible until dismissal, restores full document listing, preserves saved records");
  await ctx.close();console.log("PASS "+name+" durable cash preparation, confirmation, abandonment and closing survive UI failure; recovery retries read-only");
 }
-const freshIssueContext=await b.newContext(),fi=await freshIssueContext.newPage();fi.on("dialog",dialog=>dialog.accept());await fi.goto(origin+"/pos-dev/issuance-practice.html");await fi.locator("#issueInitialize").waitFor({state:"visible"});
+const freshIssueContext=await b.newContext(),fi=await freshIssueContext.newPage();fi.on("dialog",dialog=>dialog.accept());await fi.goto(origin+"/pos-dev/issuance-practice.html");await fi.locator("#issueInitialize").waitFor({state:"visible"});assert.match(await fi.locator("#issueRecoveryNotice").textContent(),/台帳を開けていません.*保存ファイルがある場合/);
 await fi.locator("#issueBackupFile").setInputFiles({...iInput,buffer:iBytes.subarray(0,iBytes.length-1)});await fi.locator("#issueBackupReadPassword").fill(ipw);await fi.locator("#issueRestoreCheck").click();await fi.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("処理を中止"));assert.equal(await fi.locator("#issueRestoreApply").isDisabled(),true);assert.equal(await fi.evaluate(()=>localStorage.getItem("ogb-pos-issuance-ui-v1")),null);
 await issueBackupInput(fi,"wrong-password-test");await fi.locator("#issueRestoreCheck").click();await fi.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("パスワードが違うか"));assert.equal(await fi.locator("#issueRestoreApply").isDisabled(),true);
 assert.ok((await fi.locator("#issueBackupSelection").textContent()).includes(iInput.name));
@@ -748,11 +748,13 @@ await issueBackupInput(fi);await fi.locator("#issueRestoreCheck").click();await 
   assert.equal(await page.locator("#issueSample").isDisabled(),true);
   assert.equal(await page.locator("#issueRestoreApply").isDisabled(),true);
   assert.equal(await page.locator("#issueRestoreCheck").isDisabled(),true);
+  assert.match(await page.locator("#issueRecoveryNotice").textContent(),/先に画面を再読込/);
   assert.equal(await page.evaluate(()=>localStorage.getItem("ogb-pos-issuance-ui-v1")),"restoring");
   assert.equal(await page.evaluate(()=>localStorage.getItem("ogb-pos-issuance-last-backup-check-v1")),null);
   const before=await readLedger();
   await page.reload();
   await page.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("初期設定・復元の中断")&&!document.getElementById("issueRestoreControls").disabled);
+  assert.match(await page.locator("#issueRecoveryNotice").textContent(),/既存台帳が見つかりました.*再復元せず業務に復帰/);
   assert.equal(await page.locator("#issueSample").isDisabled(),true);
   assert.equal(await readLedger(),before);
   await issueBackupInput(page);await page.locator("#issueRestoreCheck").click();
@@ -763,7 +765,8 @@ await issueBackupInput(fi);await fi.locator("#issueRestoreCheck").click();await 
   await page.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueBackupStatus").textContent.includes("業務復帰完了（再復元なし）"));
   assert.equal(await page.evaluate(()=>localStorage.getItem("ogb-pos-issuance-ui-v1")),"initialized");
   assert.equal(await readLedger(),before);
-  assert.match(await page.locator("#issueBackupWorkflow").textContent(),/照合記録と一致しています/)
+  assert.match(await page.locator("#issueBackupWorkflow").textContent(),/照合記録と一致しています/);
+  assert.match(await page.locator("#issueRecoveryNotice").textContent(),/現在の台帳に対する完全一致確認が可能/)
  }finally{await ctx.close()}
 }
 console.log("PASS "+name+" completed restore with failed final state marker remains locked and recovers by exact verification");
