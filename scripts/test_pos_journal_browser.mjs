@@ -998,6 +998,47 @@ console.log("PASS "+name+" exclusive backup metadata writer lock rejects competi
  assert.equal(await readPhase123Ledger(),ledger)
 }
 console.log("PASS "+name+" interrupted backup record and orphaned metadata fail closed, explicit re-verification repairs without ledger writes");
+// Silent storage failure must be detected before legacy writes and after
+// removing the interruption marker. Real recovery is a new file comparison.
+for(const operation of ["mark","unmark"]){
+ const before=await phase151Record(),ledger=await readPhase123Ledger();
+ const pendingKey="ogb-pos-issuance-backup-record-pending-v1";
+ await iu.evaluate(({operation,key})=>{
+  const set=Storage.prototype.setItem,remove=Storage.prototype.removeItem;
+  window.__phase162Ignored=false;
+  Object.defineProperty(Storage.prototype,"setItem",{configurable:true,writable:true,value:function(k,v){
+   if(this===localStorage&&k===key&&operation==="mark"){window.__phase162Ignored=true;return}
+   return set.call(this,k,v)
+  }});
+  Object.defineProperty(Storage.prototype,"removeItem",{configurable:true,writable:true,value:function(k){
+   if(this===localStorage&&k===key&&operation==="unmark"){window.__phase162Ignored=true;return}
+   return remove.call(this,k)
+  }});
+  window.__phase162Restore=()=>{Storage.prototype.setItem=set;Storage.prototype.removeItem=remove;delete window.__phase162Restore}
+ },{operation,key:pendingKey});
+ try{
+  await iu.locator("#issueBackupFile").setInputFiles({name:closeFile.suggestedFilename(),mimeType:"application/octet-stream",buffer:closeBytes});
+  await iu.locator("#issueBackupVerify").click();
+  await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueBackupStatus").textContent.includes("照合記録の保存を完了できませんでした"));
+  assert.equal(await iu.evaluate(()=>window.__phase162Ignored),true);
+  assert.doesNotMatch(await iu.locator("#issueBackupStatus").textContent(),/完全一致を確認/);
+  assert.deepEqual(await phase151Record(),before);
+  assert.equal(await readPhase123Ledger(),ledger);
+  assert.equal(await iu.evaluate(k=>localStorage.getItem(k)!==null,pendingKey),operation==="unmark")
+ }finally{await iu.evaluate(()=>window.__phase162Restore?.())}
+ if(operation==="unmark"){
+  await iu.reload();
+  await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueStatus").textContent.includes("試験専用台帳を確認"));
+  assert.match(await iu.locator("#issueBackupCheckState").textContent(),/途中で中断/)
+ }
+ await iu.locator("#issueBackupFile").setInputFiles({name:closeFile.suggestedFilename(),mimeType:"application/octet-stream",buffer:closeBytes});
+ await iu.locator("#issueBackupVerify").click();
+ await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueBackupStatus").textContent.includes("完全一致を確認"));
+ assert.equal(await iu.evaluate(k=>localStorage.getItem(k),pendingKey),null);
+ assert.match(await iu.locator("#issueBackupWorkflow").textContent(),/照合記録と一致しています/);
+ assert.equal(await readPhase123Ledger(),ledger)
+}
+console.log("PASS "+name+" pending marker silent write and removal failures refuse success and preserve previous record");
 // Invalid metadata is never a trustworthy historical timestamp or match.
 {
  const before=await phase151Record(),ledger=await readPhase123Ledger();

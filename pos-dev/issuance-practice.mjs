@@ -73,10 +73,15 @@ function rememberBackupCheck(summary){
   at=new Date().toISOString();token=crypto.randomUUID();
   attempted=JSON.stringify({at,transactions:summary.transactions,issuanceEvents:summary.issuanceEvents,fingerprint:summary.fingerprint});
   localStorage.setItem(backupPendingKey,token);marked=true;
+  // Do not touch either legacy key until the interruption guard is readable.
+  if(localStorage.getItem(backupPendingKey)!==token)throw Error("Backup record pending marker not saved");
   localStorage.setItem(backupCountsKey,attempted);wroteCounts=true;
   localStorage.setItem(backupCheckKey,at);wroteAt=true;
   if(localStorage.getItem(backupPendingKey)!==token||localStorage.getItem(backupCountsKey)!==attempted||localStorage.getItem(backupCheckKey)!==at)throw Error("Backup record changed while saving");
   localStorage.removeItem(backupPendingKey);
+  // Successful return from removeItem is not the final commit check.
+  // Never claim success with a remaining marker or a changed record.
+  if(backupRecordSnapshot()!==JSON.stringify([at,attempted,null]))throw Error("Backup record commit not confirmed");
  }catch{
   if(marked)try{
    if(localStorage.getItem(backupPendingKey)===token&&localStorage.getItem(backupCountsKey)===(wroteCounts?attempted:previous)&&localStorage.getItem(backupCheckKey)===(wroteAt?at:previousAt)){
