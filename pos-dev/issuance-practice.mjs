@@ -191,7 +191,9 @@ function clearPrint(){printModel=null;clearPrintSheet();const box=$("issuePrintP
 function clearTransfer(){transferPlan=null;$("issueTransferStatus").textContent=""}
 let commitRecovery=null;
 function clearCommitResult(){commitRecovery=null;$("issueCommitResult").hidden=true;$("issueCommitResultBody").replaceChildren();$("issueRecoverCommit").hidden=true}
-function discard(){clearCommitResult();clearTransfer();migrationPlan=null;$("issueMigrationStatus").textContent="";plan=null;$("issueReview").hidden=true;$("issueReviewBody").replaceChildren();$("issueCommit").textContent="確認した内容を試験確定";clearPrint();sync()}
+const migrationRecheckNotice="別画面から保管方式の変更通知を受けました。保管状態を再確認してください。";
+function clearMigrationStatus(){$("issueMigrationStatus").textContent=migrationLayoutRecheckRequired?migrationRecheckNotice:""}
+function discard(){clearCommitResult();clearTransfer();migrationPlan=null;clearMigrationStatus();plan=null;$("issueReview").hidden=true;$("issueReviewBody").replaceChildren();$("issueCommit").textContent="確認した内容を試験確定";clearPrint();sync()}
 function task(fn,allowCashRecovery=false){return async()=>{if(busy||cashUiRecovery&&!allowCashRecovery)return;busy=true;sync();try{await fn()}catch(e){discard();notice("処理を中止しました："+e.message)}finally{busy=false;sync()}}}
 function cashSavedDisplayFailure(message,target){
  cashRecoveryResult=null;cashUiRecovery={message:message+" 記録は保存済みですが、画面の更新を完了できませんでした。再実行せず保存状態を再確認してください。",originalMessage:message,target};
@@ -341,6 +343,7 @@ function renderClosingSnapshot(last,totals){
  if(displayedClosing)$("issueClosingTotals").textContent=last.date+" ／ 開始現金 "+yen(last.opening)+" ／ 売上 "+yen(totals.sales)+" ／ 返金 "+yen(totals.refunds)+" ／ 入金 "+yen(totals.cashIn)+" ／ 出金 "+yen(totals.cashOut)+" ／ 理論現金 "+yen(totals.expected)
 }
 async function refresh(){
+ const storageRevision=migrationNoticeRevision;
  clearTransactionDetail();transactionIssuance=null;refundEligibility=null;clearPendingDisplay();clearClosingDisplay();recoveryItems=null;renderRecoveryItems();
  clearBackupDownload();clearPeriodDownloads();
  // A successful file comparison belongs to the operation that produced it.
@@ -360,7 +363,7 @@ async function refresh(){
  renderTransactionStatuses(ids,overview.transactionStatuses);
  currentCounts={transactions:state.nextSequence-1,issuanceEvents:overview.storage.usedEvents};
  recoveryItems={transaction:!!state.pending,cash:!!cash.book.pending,outputs:overview.storage.unresolvedOutputs};renderRecoveryItems();
- if(!searchDirty)renderSearch(overview.search);renderStorageSummary(overview.storage);renderBackupReminder();
+ if(!searchDirty)renderSearch(overview.search);renderStorageSummary(overview.storage,storageRevision);renderBackupReminder();
  if(selectedDoc){if(overview.detail)renderDetail(overview.detail);else closeDocumentSelection()}
  if(selectedTx&&!locked){const status=overview.transactionStatuses.find(row=>row.transactionId===selectedTx.event.id);if(status)transactionIssuance=status;else await checkTransactionIssuance();await checkRefundEligibility();sync()}
 }
@@ -521,7 +524,7 @@ $("issueExistingDocument").onclick=task(async()=>{
 $("issueClearTx").onclick=task(async()=>{resetTransactionSelection();notice("取引の選択を解除しました。")});
 $("issueTxPrev").onclick=task(async()=>{resetTransactionSelection();txAfter=Math.max(0,txAfter-20);await transactions()});
 $("issueTxNext").onclick=task(async()=>{resetTransactionSelection();txAfter+=20;await transactions()});
-$("issueRefresh").onclick=task(async()=>{discard();await refresh();await checkBackupContent();notice("保存状態を再確認しました。")});
+$("issueRefresh").onclick=task(async()=>{discard();await refresh();await checkBackupContent();notice(migrationLayoutRecheckRequired?migrationRecheckNotice:"保存状態を再確認しました。")});
 async function ensureDay(){
  const state=await db.recover();if(state.pending)throw Error("先に試験現金処理を確認してください");
  const cash=await db.readCash(),last=cash.book.days.at(-1),date=day();
@@ -893,13 +896,16 @@ $("issuePrintExecute").onclick=task(async()=>{
 });
 async function showStorageSummary(){
  if(!db)return;const active=db,revision=migrationNoticeRevision,s=await active.readIssuanceStorage();if(db!==active||locked||revision!==migrationNoticeRevision)return;
- migrationLayoutRecheckRequired=false;
- if(recoveryItems)recoveryItems.outputs=s.unresolvedOutputs;renderRecoveryItems();renderStorageSummary(s)
+ if(recoveryItems)recoveryItems.outputs=s.unresolvedOutputs;renderRecoveryItems();renderStorageSummary(s,revision)
 }
-function renderStorageSummary(s){
+function renderStorageSummary(s,revision=migrationNoticeRevision){
+ // A read begun before a newer peer notice cannot clear that notice.
+ if(revision!==migrationNoticeRevision)return;
+ const wasPending=migrationLayoutRecheckRequired;
  const layoutChanged=!!storageInfo&&storageInfo.storageMode!==s.storageMode;
  storageInfo=s;
- if(s.storageMode==="partitioned-ledger")migrationLayoutRecheckRequired=false;
+ migrationLayoutRecheckRequired=false;
+ if(wasPending)$("issueMigrationStatus").textContent=s.storageMode==="partitioned-ledger"?"保管方式の再確認が完了しました。期間別保管への移行は不要です。":"保管方式の再確認が完了しました。必要な場合は移行内容を確認してください。";
  if(layoutChanged){
   const hadMigrationPlan=!!migrationPlan;
   migrationPlan=null;clearBackupDownload();clearPeriodDownloads();
@@ -964,7 +970,7 @@ function backupNotice(v){$("issueBackupStatus").textContent=v;$("issueBackupQuic
 $("issueBackupJump").onclick=()=>{$("issueBackupPanel").scrollIntoView({block:"start"});$("issueBackupSave").focus()};
 $("issueBackupQuickVerify").onclick=()=>{if(busy||locked||cashUiRecovery||!db)return;$("issueRestoreControls").scrollIntoView({block:"start"});$( $("issueBackupMode").value==="period"?"issuePeriodControlFile":"issueBackupFile").focus()};
 let restoreRevision=0;
-function discardRestore(){restoreRevision++;restorePlan=null;migrationPlan=null;clearRestoreSummary();$("issueMigrationStatus").textContent="";sync()}
+function discardRestore(){restoreRevision++;restorePlan=null;migrationPlan=null;clearRestoreSummary();clearMigrationStatus();sync()}
 function backupErrorMessage(error){
  const message=String(error?.message??"");
  if(/[ぁ-んァ-ヶ一-龯]/u.test(message))return message;
@@ -1358,7 +1364,7 @@ try{
   if(event.data?.type!=="storage-layout-changed"||event.data?.registerId!==registerId||!db||locked||registerReloadRequired||storageInfo?.storageMode==="partitioned-ledger")return;
   migrationNoticeRevision++;migrationLayoutRecheckRequired=true;migrationPlan=null;
   clearBackupDownload();clearPeriodDownloads();
-  $("issueMigrationStatus").textContent="別画面から保管方式の変更通知を受けました。保管状態を再確認してください。";
+  $("issueMigrationStatus").textContent=migrationRecheckNotice;
   $("issueStorageLayout").textContent="保管方式の再確認が必要です";
   $("issueStorageStatus").textContent="保管状況を更新して確認してください。";
   for(const id of ["issueStorageAreas","issueStoragePartitions","issueStorageMonths","issueStorageTransactionMonths"])$(id).replaceChildren();
