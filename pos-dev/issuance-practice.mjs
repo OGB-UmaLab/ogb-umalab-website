@@ -147,6 +147,7 @@ async function checkBackupContent(){
 let printPreferences=defaultIssuancePrintPreferences();
 const names={receipt:"通常領収書",standard:"適格請求書",simplified:"適格簡易請求書",return:"適格返還請求書",current:"現行",superseded:"訂正済み",cancelled:"取消済み","not-requested":"未出力",pending:"未確認",unknown:"結果不明",delivered:"確認済み",issue:"発行",correct:"訂正",output:"出力要求",cancel:"取消"};
 let db=null,busy=false,locked=true,restorePlan=null,migrationPlan=null,storageInfo=null,selectedTx=null,selectedDoc=null,plan=null,page=1,pages=1,txAfter=0,txNext=false,printModel=null,transferPlan=null;
+let migrationNoticeRevision=0,migrationLayoutRecheckRequired=false,migrationChannel=null;
 let searchDirty=false,appliedSearchFilters={page:1,pageSize:20},txSearchScope=null;
 let transactionIssuance=null,refundEligibility=null,displayedPendingId=null,displayedPendingEvent=null,displayedClosing=null,cashUiRecovery=null,cashRecoveryResult=null;
 const searchFieldIds=["issueQuery","issueTxFrom","issueTxTo","issueFrom","issueTo","issueMin","issueMax","issueFilterMode","issueFilterStatus","issueFilterDelivery"];
@@ -181,7 +182,7 @@ renderRecoveryItems();renderOutputResolution(blocked);renderDocumentSelection();
  for(const link of [$("issueBackupRetry"),$("issueBackupQuickRetry"),...$("issuePeriodDownloads").querySelectorAll("a")]){link.setAttribute("aria-disabled",String(blocked));link.tabIndex=blocked?-1:0}
  renderBackupReminder();
  $("issueBackupVerify").disabled=!db||locked;$("issueRestoreApply").disabled=!restorePlan||registerReloadRequired;
- $("issueMigrationCheck").disabled=blocked||storageInfo?.storageMode!=="single-ledger"||!storageInfo?.usedEvents;$("issueMigrationApply").disabled=blocked||!migrationPlan||storageInfo?.storageMode!=="single-ledger";
+ $("issueMigrationCheck").disabled=blocked||migrationLayoutRecheckRequired||storageInfo?.storageMode!=="single-ledger"||!storageInfo?.usedEvents;$("issueMigrationApply").disabled=blocked||migrationLayoutRecheckRequired||!migrationPlan||storageInfo?.storageMode!=="single-ledger";
  $("issuePrintReset").disabled=blocked;$("issuePrintPreview").disabled=blocked||!selectedDoc;$("issuePrintClear").disabled=blocked||$("issuePrintPreviewBody").hidden;
  $("issuePrintExecute").disabled=blocked||cashBlocksIssuance()||!printModel||printModel.status!=="current"||!!selectedDoc?.chain.find(r=>r.document.documentId===printModel?.documentId)?.outputs.some(o=>o.resolution===null);
  $("issueRecoveryNotice").textContent=registerReloadRequired?"台帳の状態を再確認するため、先に画面を再読込してください。再読込するまで復元・業務復帰の操作はできません。":locked?(db?"既存台帳が見つかりました。保存ファイルを選び、復元内容を確認してください。一致する場合は取引・帳票を再復元せず業務に復帰できます。":"台帳を開けていません。保存ファイルがある場合は復元内容を確認してください。既存記録の上書きはできません。"):"現在の台帳に対する完全一致確認が可能です。復元は空の初期台帳に限ります。";$("issueTxPrev").disabled=blocked||txAfter===0;$("issueTxNext").disabled=blocked||!txNext;$("issuePrev").disabled=blocked||searchDirty||page<=1;$("issueNext").disabled=blocked||searchDirty||page>=pages;$("issueCommit").disabled=blocked||cashBlocksIssuance()||!plan;$("issueActionPreview").disabled=blocked||!allowedDocumentActions().includes($("issueAction").value);renderRefundEligibility(blocked)}
@@ -891,11 +892,14 @@ $("issuePrintExecute").onclick=task(async()=>{
  }finally{clearPrintSheet()}
 });
 async function showStorageSummary(){
- if(!db)return;const active=db,s=await active.readIssuanceStorage();if(db!==active)return;if(recoveryItems)recoveryItems.outputs=s.unresolvedOutputs;renderRecoveryItems();renderStorageSummary(s)
+ if(!db)return;const active=db,revision=migrationNoticeRevision,s=await active.readIssuanceStorage();if(db!==active||locked||revision!==migrationNoticeRevision)return;
+ migrationLayoutRecheckRequired=false;
+ if(recoveryItems)recoveryItems.outputs=s.unresolvedOutputs;renderRecoveryItems();renderStorageSummary(s)
 }
 function renderStorageSummary(s){
  const layoutChanged=!!storageInfo&&storageInfo.storageMode!==s.storageMode;
  storageInfo=s;
+ if(s.storageMode==="partitioned-ledger")migrationLayoutRecheckRequired=false;
  if(layoutChanged){
   const hadMigrationPlan=!!migrationPlan;
   migrationPlan=null;clearBackupDownload();clearPeriodDownloads();
@@ -1081,8 +1085,8 @@ function migrationTask(fn){return backupTask(async()=>{try{await fn()}catch(e){d
 $("issueMigrationCheck").onclick=migrationTask(async()=>{
  discard();discardRestore();
  if(!db||locked)throw Error("台帳が利用できません");
- const active=db,inputRevision=restoreRevision;
- const ensureSelection=()=>{if(db!==active||locked||registerReloadRequired)throw Error("台帳の状態が変わりました。再読込してください。");if(restoreRevision!==inputRevision)throw Error("確認中にファイルまたは入力内容が変わりました。移行内容を再確認してください。")};
+ const active=db,inputRevision=restoreRevision,noticeRevision=migrationNoticeRevision;
+ const ensureSelection=()=>{if(db!==active||locked||registerReloadRequired)throw Error("台帳の状態が変わりました。再読込してください。");if(migrationLayoutRecheckRequired||noticeRevision!==migrationNoticeRevision)throw Error("別画面から保管方式の変更通知を受けました。保管状態を再確認してください。");if(restoreRevision!==inputRevision)throw Error("確認中にファイルまたは入力内容が変わりました。移行内容を再確認してください。")};
  const f=await readBackup();ensureSelection();
  if(f.mode!=="period")throw Error("新しいバックアップファイルまたは期間別バックアップを選択してください");
  const p=await active.previewIssuanceStorageMigration(f.controlText,f.partTexts,{password:f.password});
@@ -1122,6 +1126,9 @@ $("issueMigrationApply").onclick=migrationTask(()=>withRegisterLifecycleLock(asy
   // actionable, including when a different connection changed it.
   requireMigrationReload("今回の移行完了を確認できませんでした。現在の保管方式を再確認するため、移行を繰り返さず再読込してください。");return
  }
+ // Notify peers only after the journal reports a committed migration.
+ // The message is a hint, never proof of the current storage layout.
+ try{migrationChannel?.postMessage({type:"storage-layout-changed",registerId})}catch{/* Preflight remains mandatory without notifications. */}
  // The migration transaction has committed before this UI read. A failed
  // refresh must not imply that the migration can safely be performed again.
  try{
@@ -1343,5 +1350,21 @@ window.addEventListener("storage",e=>{
  notice("別画面で台帳状態が変更されました。再読み込みしてください。");sync()
 });
 window.addEventListener("storage",e=>{if(e.key===printPreferenceKey&&!busy){discard();loadPrintPreferences()}if(e.storageArea===localStorage&&(e.key===backupCheckKey||e.key===backupCountsKey||e.key===backupPendingKey||e.key===null))invalidateExternalBackupRecord()});
+// Optional notification channel. Losing a message does not weaken the
+// verified preflight or the atomic journal-side comparison.
+try{
+ migrationChannel=new BroadcastChannel("ogb-pos-issuance-storage-layout-v1");
+ migrationChannel.onmessage=event=>{
+  if(event.data?.type!=="storage-layout-changed"||event.data?.registerId!==registerId||!db||locked||registerReloadRequired||storageInfo?.storageMode==="partitioned-ledger")return;
+  migrationNoticeRevision++;migrationLayoutRecheckRequired=true;migrationPlan=null;
+  clearBackupDownload();clearPeriodDownloads();
+  $("issueMigrationStatus").textContent="別画面から保管方式の変更通知を受けました。保管状態を再確認してください。";
+  $("issueStorageLayout").textContent="保管方式の再確認が必要です";
+  $("issueStorageStatus").textContent="保管状況を更新して確認してください。";
+  for(const id of ["issueStorageAreas","issueStoragePartitions","issueStorageMonths","issueStorageTransactionMonths"])$(id).replaceChildren();
+  sync()
+ };
+ window.addEventListener("pagehide",()=>migrationChannel?.close(),{once:true})
+}catch{/* Unsupported environment: keep the existing verified read path. */}
 loadPrintPreferences();
 await task(start)();
