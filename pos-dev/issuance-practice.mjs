@@ -1084,13 +1084,29 @@ $("issueMigrationCheck").onclick=migrationTask(async()=>{
  migrationPlan={token:p.token,active,inputRevision};
  $("issueMigrationStatus").textContent="移行前確認：発行履歴 "+p.events+"件 ／ 分割 "+p.partitions+"区画 ／ 次回発行番号 "+p.nextNumber+"。現行台帳との完全一致を確認しました。まだ台帳を書き換えていません。"
 });
+function requireMigrationReload(message){
+ locked=true;registerReloadRequired=true;storageInfo=null;currentCounts=null;currentFingerprint=null;recoveryItems=null;
+ clearBackupDownload();clearPeriodDownloads();clearPendingDisplay();clearClosingDisplay();
+ resetTransactionSelection();invalidateSearch("台帳の状態を再確認してください。");$("issueTransactions").replaceChildren();
+ $("issueCashStatus").textContent="台帳の状態を再確認してください。";
+ $("issueStorageLayout").textContent="保管方式未確認";$("issueStorageStatus").textContent="再読込して保管状態を確認してください。";
+ $("issueStorageAreas").replaceChildren();$("issueStoragePartitions").replaceChildren();
+ $("issueMigrationStatus").textContent=message;
+ notice("期間別保管への移行後の状態確認が必要です。再読込してください。");sync()
+}
 $("issueMigrationApply").onclick=migrationTask(()=>withRegisterLifecycleLock(async()=>{
  const p=migrationPlan;if(!p||!db||locked)throw Error("移行内容を確認してください");
  if(!confirm("確認した台帳を期間別保管に移行しますか？ 過去の記録を削除せず、容量上限は変わりません。"))return;
  if(db!==p.active||locked||registerReloadRequired||localStorage.getItem(marker)!=="initialized")throw Error("台帳の状態が変わりました。再読込してください。");
  if(migrationPlan!==p||restoreRevision!==p.inputRevision)throw Error("確認後に台帳または入力内容が変わりました。移行内容を再確認してください。");
  discardRestore();discard();
- const result=await p.active.migrateIssuanceStorage(p.token,"issuance-storage-migration-verified");
+ let result;
+ try{result=await p.active.migrateIssuanceStorage(p.token,"issuance-storage-migration-verified")}
+ catch{
+  // An aborted or rejected attempt must not leave the old physical layout
+  // actionable, including when a different connection changed it.
+  requireMigrationReload("今回の移行完了を確認できませんでした。現在の保管方式を再確認するため、移行を繰り返さず再読込してください。");return
+ }
  // The migration transaction has committed before this UI read. A failed
  // refresh must not imply that the migration can safely be performed again.
  try{
@@ -1098,10 +1114,7 @@ $("issueMigrationApply").onclick=migrationTask(()=>withRegisterLifecycleLock(asy
   await refresh();
   if(db!==p.active||locked||registerReloadRequired||localStorage.getItem(marker)!=="initialized"||storageInfo?.storageMode!=="partitioned-ledger")throw Error("Migration display unconfirmed")
  }catch{
-  locked=true;registerReloadRequired=true;storageInfo=null;currentCounts=null;currentFingerprint=null;recoveryItems=null;
-  clearBackupDownload();clearPeriodDownloads();
-  $("issueMigrationStatus").textContent="移行前後の完全一致は確認済みです。画面の更新を完了できませんでした。移行を繰り返さず再読込してください。";
-  notice("期間別保管への移行後の状態確認が必要です。再読込してください。");sync();return
+  requireMigrationReload("移行前後の完全一致は確認済みです。画面の更新を完了できませんでした。移行を繰り返さず再読込してください。");return
  }
  $("issueMigrationStatus").textContent="移行完了：発行履歴 "+result.events+"件 ／ "+result.partitions+"区画。移行前後の完全一致を確認しました。";
 }));

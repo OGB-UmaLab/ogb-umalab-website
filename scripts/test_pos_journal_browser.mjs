@@ -1049,6 +1049,37 @@ await iu.reload();await iu.waitForFunction(()=>!document.getElementById("issueWo
 assert.match(await iu.locator("#issueStorageLayout").textContent(),/単一台帳/);
 await periodInput(iu);await iu.locator("#issueMigrationCheck").click();await iu.waitForFunction(()=>document.getElementById("issueMigrationStatus").textContent.includes("まだ台帳を書き換えていません"));
 console.log("PASS "+name+" shared lifecycle lock refuses competing migration and permits a newly verified attempt");
+// Abort a real migration write transaction before it can commit.
+const phase176Before=await iu.evaluate(()=>[localStorage.getItem("ogb-pos-issuance-ui-v1"),localStorage.getItem("ogb-pos-issuance-last-backup-check-v1"),localStorage.getItem("ogb-pos-issuance-last-backup-counts-v1")]);
+await iu.evaluate(()=>{
+ const original=IDBDatabase.prototype.transaction;
+ window.__phase176Aborted=false;
+ IDBDatabase.prototype.transaction=function(...args){
+  const tx=original.apply(this,args);
+  if(this.name==="ogb-pos-development-tax-issuance-ui-v1"&&args[1]==="readwrite"){
+   IDBDatabase.prototype.transaction=original;
+   tx.addEventListener("abort",()=>{window.__phase176Aborted=true},{once:true});
+   queueMicrotask(()=>tx.abort())
+  }
+  return tx
+ }
+});
+await iu.locator("#issueMigrationApply").click();
+await iu.waitForFunction(()=>document.getElementById("issueMigrationStatus").textContent.includes("今回の移行完了を確認できませんでした"));
+assert.equal(await iu.evaluate(()=>window.__phase176Aborted),true);
+assert.equal(await iu.locator("#issueSample").isDisabled(),true);
+assert.equal(await iu.locator("#issueRestoreCheck").isDisabled(),true);
+assert.equal(await iu.locator("#issueMigrationCheck").isDisabled(),true);
+assert.equal(await iu.locator("#issueBackupRetry").getAttribute("href"),null);
+assert.equal(await iu.locator("#issuePeriodDownloads a").count(),0);
+assert.equal(await iu.locator("#issueStorageLayout").textContent(),"保管方式未確認");
+assert.equal(await iu.locator("#issueStorageAreas").textContent(),"");
+assert.equal(await iu.locator("#issueStoragePartitions").textContent(),"");
+assert.deepEqual(await iu.evaluate(()=>[localStorage.getItem("ogb-pos-issuance-ui-v1"),localStorage.getItem("ogb-pos-issuance-last-backup-check-v1"),localStorage.getItem("ogb-pos-issuance-last-backup-counts-v1")]),phase176Before);
+await iu.reload();await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueStatus").textContent.includes("試験専用台帳を確認"));
+assert.match(await iu.locator("#issueStorageLayout").textContent(),/単一台帳/);
+await periodInput(iu);await iu.locator("#issueMigrationCheck").click();await iu.waitForFunction(()=>document.getElementById("issueMigrationStatus").textContent.includes("まだ台帳を書き換えていません"));
+console.log("PASS "+name+" aborted migration clears stale state and recovers without ledger change");
 // Fail the first readonly transaction after the real migration commits.
 await iu.evaluate(()=>{
  const original=IDBDatabase.prototype.transaction;
@@ -1065,6 +1096,8 @@ await iu.evaluate(()=>{
 await iu.locator("#issueMigrationApply").click();
 await iu.waitForFunction(()=>document.getElementById("issueMigrationStatus").textContent.includes("移行を繰り返さず再読込してください"));
 assert.equal(await iu.evaluate(()=>window.__phase174Committed&&window.__phase174Failed),true);
+assert.equal(await iu.locator("#issueStorageLayout").textContent(),"保管方式未確認");
+assert.equal(await iu.locator("#issueStoragePartitions").textContent(),"");
 assert.equal(await iu.locator("#issueSample").isDisabled(),true);
 assert.equal(await iu.locator("#issueMigrationApply").isDisabled(),true);
 assert.equal(await iu.locator("#issueRestoreCheck").isDisabled(),true);
