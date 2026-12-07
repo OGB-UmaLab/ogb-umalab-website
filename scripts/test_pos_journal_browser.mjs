@@ -996,6 +996,38 @@ console.log("PASS "+name+" exclusive backup metadata writer lock rejects competi
  assert.equal(await readPhase123Ledger(),ledger)
 }
 console.log("PASS "+name+" interrupted backup record and orphaned metadata fail closed, explicit re-verification repairs without ledger writes");
+// Invalid metadata is never a trustworthy historical timestamp or match.
+{
+ const before=await phase151Record(),ledger=await readPhase123Ledger();
+ for(const variant of ["future","invalid-date","mismatched-date","negative-count","bad-fingerprint"]){
+  await iu.evaluate(({before,variant})=>{
+   const ck="ogb-pos-issuance-last-backup-check-v1",mk="ogb-pos-issuance-last-backup-counts-v1",m=JSON.parse(before.counts);
+   let at=before.at;
+   if(variant==="future"){at="9999-12-31T00:00:00.000Z";m.at=at}
+   if(variant==="invalid-date"){at="not-a-date";m.at=at}
+   if(variant==="mismatched-date")m.at=new Date(Date.parse(at)-1000).toISOString();
+   if(variant==="negative-count")m.transactions=-1;
+   if(variant==="bad-fingerprint")m.fingerprint="bad";
+   localStorage.setItem(ck,at);localStorage.setItem(mk,JSON.stringify(m))
+  },{before,variant});
+  const invalid=await phase151Record();
+  await iu.locator("#issueRefresh").click();
+  await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueStatus").textContent.includes("保存状態を再確認しました"));
+  assert.match(await iu.locator("#issueBackupCheckState").textContent(),/照合記録に異常.*現在の内容は未確認/);
+  assert.match(await iu.locator("#issueBackupLastCheck").textContent(),/照合日時は確認できません/);
+  assert.equal(await iu.locator("#issueBackupReminder").isVisible(),true);
+  assert.deepEqual(await phase151Record(),invalid);assert.equal(await readPhase123Ledger(),ledger)
+ }
+ await iu.reload();await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueStatus").textContent.includes("試験専用台帳を確認"));
+ assert.match(await iu.locator("#issueBackupCheckState").textContent(),/照合記録に異常/);
+ await iu.locator("#issueBackupFile").setInputFiles({name:closeFile.suggestedFilename(),mimeType:"application/octet-stream",buffer:closeBytes});
+ await iu.locator("#issueBackupVerify").click();
+ await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueBackupStatus").textContent.includes("完全一致を確認"));
+ assert.match(await iu.locator("#issueBackupLastCheck").textContent(),/照合時点の記録/);
+ assert.match(await iu.locator("#issueBackupWorkflow").textContent(),/照合記録と一致しています/);
+ assert.equal(await readPhase123Ledger(),ledger)
+}
+console.log("PASS "+name+" malformed and contradictory backup metadata rejected without editing records; saved-file re-verification repairs");
 // A future issuer configuration changes no sales or issuance event counts.
 await iu.evaluate(async()=>{
  const {openJournal}=await import("/pos-dev/journal.mjs");

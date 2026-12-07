@@ -9,33 +9,36 @@ const printPreferenceKey="ogb-pos-issuance-print-settings-v1",backupCheckKey="og
 let closedDay=false,currentCounts=null,currentFingerprint=null,backupContentFailed=false,backupRecordFailed=false,recoveryItems=null,backupFileAwaitingVerification=false,backupVerifyFailure=null;
 let backupRecordRevision=0,backupRecordExternalChange=false;
 const validFingerprint=v=>typeof v==="string"&&/^[0-9a-f]{64}$/.test(v);
-function backupCounts(at){
- try{const v=JSON.parse(localStorage.getItem(backupCountsKey));
-  return !!at&&v?.at===at&&Number.isSafeInteger(v.transactions)&&v.transactions>=0&&Number.isSafeInteger(v.issuanceEvents)&&v.issuanceEvents>=0?v:null
- }catch{return null}
-}
-function lastBackupCheck(){
- try{const v=localStorage.getItem(backupCheckKey);return v&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString()===v&&Date.parse(v)<=Date.now()?v:null}catch{return null}
-}
-function backupRecordInterrupted(){
+// Treat the timestamp and metadata as one logical record. Do not present
+// a partially written, malformed or future timestamp as a trusted history.
+function parseBackupRecord(snapshot){
+ const invalid={last:null,counts:null,interrupted:false,invalid:true};
  try{
-  if(localStorage.getItem(backupPendingKey)!==null)return true;
-  // A legacy orphaned half-record is also incomplete.
-  return (localStorage.getItem(backupCheckKey)===null)!==(localStorage.getItem(backupCountsKey)===null)
- }catch{return true}
+  const [at,raw,pending]=JSON.parse(snapshot);
+  if(pending!==null||(at===null)!==(raw===null))return {...invalid,interrupted:true,invalid:false};
+  if(at===null)return {last:null,counts:null,interrupted:false,invalid:false};
+  if(typeof at!=="string"||!Number.isFinite(Date.parse(at))||new Date(at).toISOString()!==at||Date.parse(at)>Date.now())return invalid;
+  const counts=JSON.parse(raw);
+  if(counts?.at!==at||!Number.isSafeInteger(counts.transactions)||counts.transactions<0||!Number.isSafeInteger(counts.issuanceEvents)||counts.issuanceEvents<0)return invalid;
+  // Older records may legitimately lack a fingerprint; they are historical only.
+  if(Object.hasOwn(counts,"fingerprint")&&!validFingerprint(counts.fingerprint))return invalid;
+  return {last:at,counts,interrupted:false,invalid:false}
+ }catch{return invalid}
+}
+function readBackupRecord(){
+ try{return parseBackupRecord(backupRecordSnapshot())}
+ catch{return {last:null,counts:null,interrupted:false,invalid:true}}
 }
 function renderBackupReminder(){
- const last=lastBackupCheck();
- $("issueBackupLastCheck").textContent=last?"最後の保存ファイル照合："+new Intl.DateTimeFormat("ja-JP",{timeZone:"Asia/Tokyo",dateStyle:"medium",timeStyle:"short"}).format(new Date(last))+"（照合時点の記録）":"保存ファイルの照合日時は記録されていません。";
- const counts=backupCounts(last);
+ const {last,counts,interrupted,invalid}=readBackupRecord();
+ $("issueBackupLastCheck").textContent=interrupted||invalid?"保存ファイルの照合日時は確認できません。":last?"最後の保存ファイル照合："+new Intl.DateTimeFormat("ja-JP",{timeZone:"Asia/Tokyo",dateStyle:"medium",timeStyle:"short"}).format(new Date(last))+"（照合時点の記録）":"保存ファイルの照合日時は記録されていません。";
  const countChanged=!!(counts&&currentCounts&&(counts.transactions!==currentCounts.transactions||counts.issuanceEvents!==currentCounts.issuanceEvents));
  const contentChanged=!!(validFingerprint(counts?.fingerprint)&&validFingerprint(currentFingerprint)&&counts.fingerprint!==currentFingerprint);
- const interrupted=backupRecordInterrupted();
- const changed=!interrupted&&!backupRecordExternalChange&&(countChanged||contentChanged);
- const uncertain=interrupted||backupRecordExternalChange||backupContentFailed||backupRecordFailed||!!(last&&!validFingerprint(counts?.fingerprint));
+ const changed=!invalid&&!interrupted&&!backupRecordExternalChange&&(countChanged||contentChanged);
+ const uncertain=invalid||interrupted||backupRecordExternalChange||backupContentFailed||backupRecordFailed||!!(last&&!validFingerprint(counts?.fingerprint));
  const matched=!changed&&!uncertain&&!!last&&validFingerprint(counts?.fingerprint)&&counts.fingerprint===currentFingerprint;
  const status=$("issueBackupCheckState");
- status.textContent=backupRecordFailed?"照合記録を端末に保存できませんでした。保存ファイルは再照合できます。":interrupted?"照合記録の保存が途中で中断された可能性があります。保存ファイルを再照合してください。":backupRecordExternalChange?"別画面で照合記録が変更されました。再読込して確認してください。":backupContentFailed?"保存対象の内容を確認できませんでした。再読込または保存ファイルの照合を行ってください。":changed?"前回照合時から保存対象が変更されています。":!last?"保存ファイルを照合していません。":!validFingerprint(counts?.fingerprint)?"以前の照合記録のため現在の内容は未確認です。保存ファイルを再照合してください。":!validFingerprint(currentFingerprint)?"現在の内容は未確認です。必要に応じて再読込してください。":"直近の内容確認では前回の照合記録と一致しました。";
+ status.textContent=backupRecordFailed?"照合記録を端末に保存できませんでした。保存ファイルは再照合できます。":interrupted?"照合記録の保存が途中で中断された可能性があります。保存ファイルを再照合してください。":invalid?"照合記録に異常があります。現在の内容は未確認です。保存ファイルを再照合してください。":backupRecordExternalChange?"別画面で照合記録が変更されました。再読込して確認してください。":backupContentFailed?"保存対象の内容を確認できませんでした。再読込または保存ファイルの照合を行ってください。":changed?"前回照合時から保存対象が変更されています。":!last?"保存ファイルを照合していません。":!validFingerprint(counts?.fingerprint)?"以前の照合記録のため現在の内容は未確認です。保存ファイルを再照合してください。":!validFingerprint(currentFingerprint)?"現在の内容は未確認です。必要に応じて再読込してください。":"直近の内容確認では前回の照合記録と一致しました。";
  $("issueBackupChanges").hidden=!changed||locked;
  $("issueBackupReminder").hidden=(!closedDay&&!changed&&!uncertain&&!backupFileAwaitingVerification&&!backupVerifyFailure)||locked;
  $("issueBackupWorkflow").textContent=backupRecordFailed?"保存ファイルの内容は一致しましたが、照合記録の保存を完了できませんでした。保存したファイルを再照合してください。":interrupted?"照合記録が未完了です。復元や取引の再実行は不要です。保存したファイルを再照合してください。":backupRecordExternalChange?"別画面で照合記録が変更されたため、現在の一致状態は未確認です。再読込して確認してください。":backupVerifyFailure?("今回の照合は未完了です。"+backupVerifyFailure+" 前回の照合記録は更新していません。"):backupFileAwaitingVerification?"保存操作済み・保存ファイルの照合待ち。実際に保存されたファイルを選んで確認してください。":changed?"新しいバックアップが必要です。":uncertain?"保存状態の再確認が必要です。":matched?"直近の内容確認は照合記録と一致しています。保存先のファイルが残っていることも確認してください。":!last?"バックアップの保存と照合が必要です。":"現在の内容が前回の保存ファイルと一致するか再確認してください。";
@@ -96,8 +99,8 @@ async function checkBackupContent(){
  // Bind the asynchronous fingerprint check to the exact metadata pair read
  // before it started. An intervening storage event or changed pair invalidates it.
  try{
-  const snapshot=backupRecordSnapshot(),record=backupCounts(lastBackupCheck());
-  if(!active||backupRecordInterrupted()||!validFingerprint(record?.fingerprint)){renderBackupReminder();return}
+  const snapshot=backupRecordSnapshot(),record=parseBackupRecord(snapshot);
+  if(!active||record.interrupted||record.invalid||!validFingerprint(record.counts?.fingerprint)){renderBackupReminder();return}
   const fingerprint=await active.readIssuanceBackupFingerprint();
   if(!validFingerprint(fingerprint))throw Error("Invalid verified fingerprint");
   // Startup intentionally remains UI-locked until its read-only checks finish.
