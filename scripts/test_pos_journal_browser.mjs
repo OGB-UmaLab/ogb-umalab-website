@@ -822,6 +822,51 @@ assert.match(await iu.locator("#issueBackupWorkflow").textContent(),/照合記�
 assert.ok(Date.parse((await phase151Record()).at)>=Date.parse(phase151Previous.at));
 assert.equal(await readPhase123Ledger(),phase151Ledger);
 console.log("PASS "+name+" backup metadata write failures refuse completion, preserve previous records and allow successful re-verification");
+// Real second-page storage events must invalidate an already matched state
+// and an in-flight fingerprint check without touching the journal.
+{
+ const peer=await iuContext.newPage();await peer.goto(origin);
+ const baseline=await phase151Record(),ledger=await readPhase123Ledger();
+ const updatePeer=()=>peer.evaluate(()=>{
+  const ck="ogb-pos-issuance-last-backup-check-v1",mk="ogb-pos-issuance-last-backup-counts-v1",m=JSON.parse(localStorage.getItem(mk));
+  m.at=new Date(Date.parse(m.at)-1000).toISOString();
+  localStorage.setItem(mk,JSON.stringify(m));localStorage.setItem(ck,m.at)
+ });
+ try{
+  await updatePeer();
+  await iu.waitForFunction(()=>document.getElementById("issueBackupCheckState").textContent.includes("別画面で照合記録が変更"));
+  assert.doesNotMatch(await iu.locator("#issueBackupStatus").textContent(),/完全一致を確認/);
+  assert.match(await iu.locator("#issueBackupWorkflow").textContent(),/現在の一致状態は未確認/);
+  await iu.locator("#issueRefresh").click();
+  await iu.waitForFunction(()=>document.getElementById("issueBackupCheckState").textContent.includes("一致しました")&&!document.getElementById("issueWorkspace").disabled);
+  // Pause the full snapshot digest, change metadata from a real peer, then release.
+  await iu.evaluate(()=>{
+   const subtle=crypto.subtle,original=subtle.digest;
+   window.__phase152Paused=false;
+   Object.defineProperty(subtle,"digest",{configurable:true,value:async function(algorithm,data){
+    const bytes=new Uint8Array(data.buffer??data,data.byteOffset??0,data.byteLength);
+    const text=new TextDecoder().decode(bytes.subarray(0,64)),result=await original.call(this,algorithm,data);
+    if(text.startsWith('{"environment":"issuance-simulation","notice":')&&Object.hasOwn(JSON.parse(new TextDecoder().decode(bytes)),"ledger")){
+     delete subtle.digest;
+     await new Promise(resolve=>{window.__phase152Release=resolve;window.__phase152Paused=true})
+    }
+    return result
+   }})
+  });
+  await iu.locator("#issueRefresh").click();await iu.waitForFunction(()=>window.__phase152Paused);
+  await updatePeer();
+  await iu.waitForFunction(()=>document.getElementById("issueBackupCheckState").textContent.includes("別画面で照合記録が変更"));
+  await iu.evaluate(()=>window.__phase152Release());
+  await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled);
+  assert.match(await iu.locator("#issueBackupCheckState").textContent(),/別画面で照合記録が変更/);
+  assert.match(await iu.locator("#issueBackupWorkflow").textContent(),/現在の一致状態は未確認/);
+  assert.equal(await readPhase123Ledger(),ledger);
+  await iu.locator("#issueRefresh").click();
+  await iu.waitForFunction(()=>document.getElementById("issueBackupCheckState").textContent.includes("一致しました")&&!document.getElementById("issueWorkspace").disabled);
+  assert.notDeepEqual(await phase151Record(),baseline);assert.equal(await readPhase123Ledger(),ledger)
+ }finally{await iu.evaluate(()=>{window.__phase152Release?.();delete crypto.subtle.digest});await peer.close()}
+}
+console.log("PASS "+name+" cross-page backup metadata change invalidates prior and in-flight matches, explicit refresh recovers");
 // A future issuer configuration changes no sales or issuance event counts.
 await iu.evaluate(async()=>{
  const {openJournal}=await import("/pos-dev/journal.mjs");
