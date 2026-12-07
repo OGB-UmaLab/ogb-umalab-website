@@ -1076,10 +1076,14 @@ for(const variant of ["ignored-counts","ignored-time","throw-after-counts","thro
   assert.equal(await readPhase123Ledger(),ledger);
   if(variant==="rollback-ignored"){
    const partial=await phase151Record();assert.equal(partial.at,before.at);assert.notEqual(partial.counts,before.counts);
-   assert.ok(await iu.evaluate(k=>localStorage.getItem(k),pendingKey))
+   assert.ok(await iu.evaluate(k=>localStorage.getItem(k),pendingKey));
+   assert.match(await iu.locator("#issueBackupWorkflow").textContent(),/変更前の照合記録を保持できたか確認できません/);
+   assert.doesNotMatch(await iu.locator("#issueBackupCheckState").textContent(),/保持されていることを確認しました/)
   }else{
    assert.deepEqual(await phase151Record(),before);
-   assert.equal(await iu.evaluate(k=>localStorage.getItem(k),pendingKey),null)
+   assert.equal(await iu.evaluate(k=>localStorage.getItem(k),pendingKey),null);
+   assert.match(await iu.locator("#issueBackupWorkflow").textContent(),/変更前の照合記録が保持されていることを確認しました/);
+   assert.match(await iu.locator("#issueBackupCheckState").textContent(),/変更前の照合記録が保持されていることを確認しました/)
   }
  }finally{await iu.evaluate(()=>window.__phase163Restore?.())}
  if(variant==="rollback-ignored"){
@@ -1093,7 +1097,7 @@ for(const variant of ["ignored-counts","ignored-time","throw-after-counts","thro
  assert.match(await iu.locator("#issueBackupWorkflow").textContent(),/照合記録と一致しています/);
  assert.equal(await readPhase123Ledger(),ledger)
 }
-console.log("PASS "+name+" actual-value metadata rollback handles ignored writes, post-write exceptions and failed rollback");
+console.log("PASS "+name+" actual-value metadata rollback handles ignored writes, post-write exceptions and failed rollback; confirmed preservation and uncertain recovery are distinguished");
 // Invalid metadata is never a trustworthy historical timestamp or match.
 {
  const before=await phase151Record(),ledger=await readPhase123Ledger();
