@@ -50,6 +50,14 @@ function renderBackupReminder(){
  $("issueBackupWorkflow").textContent=backupRecordFailed?"保存ファイルの内容は一致しましたが、照合記録の保存を完了できませんでした。"+recoveryNote+" 保存したファイルを再照合してください。":interrupted?"照合記録が未完了です。復元や取引の再実行は不要です。保存したファイルを再照合してください。":backupRecordExternalChange?"別画面で照合記録が変更されたため、現在の一致状態は未確認です。再読込して確認してください。":backupVerifyFailure?("今回の照合は未完了です。"+backupVerifyFailure+" 前回の照合記録は更新していません。"):backupFileAwaitingVerification?"保存操作済み・保存ファイルの照合待ち。実際に保存されたファイルを選んで確認してください。":changed?"新しいバックアップが必要です。":uncertain?"保存状態の再確認が必要です。":matched?"直近の内容確認は照合記録と一致しています。保存先のファイルが残っていることも確認してください。":!last?"バックアップの保存と照合が必要です。":"現在の内容が前回の保存ファイルと一致するか再確認してください。";
  $("issueBackupReminderText").textContent=changed?(countChanged?"前回のバックアップ照合後に取引・帳票履歴の件数が変わりました。新しいバックアップを保存してください。":"前回のバックアップ照合後に保存対象の内容が変わりました。新しいバックアップを保存してください。"):uncertain?"バックアップの確認状況を確かめてください。"+status.textContent:"営業終了後はバックアップを端末外に保存してください。保存したファイルの照合まで行うと、内容を確認できます。";
 }
+const registerLifecycleLockName="ogb-pos-issuance-register-lifecycle-v1";
+async function withRegisterLifecycleLock(fn){
+ if(!navigator.locks?.request)throw Error("安全な台帳初期設定・復元に対応していないブラウザです。対応ブラウザで操作してください。");
+ return navigator.locks.request(registerLifecycleLockName,{mode:"exclusive",ifAvailable:true},lock=>{
+  if(!lock)throw Error("別画面で台帳の初期設定・復元を実行中です。処理完了後に再読込してください。");
+  return fn()
+ })
+}
 const backupRecordLockName="ogb-pos-issuance-backup-record-v1";
 async function withBackupRecordLock(fn){
  // Never wait indefinitely for a suspended tab, and never silently fall
@@ -247,10 +255,10 @@ async function start(){
  }catch(e){
   db?.close();db=null;locked=true;$("issueSetup").hidden=true;discard();sync();
   if(e.message==="Existing register database missing"&&saved===null){$("issueSetup").hidden=false;notice("新規の試験専用台帳を作成、または保存ファイルから復元できます。")}
-  else{notice("試験台帳を確認できません。新規作成は停止しました。 "+e.message);sync();if(e.message==="Existing register database missing")localStorage.setItem(marker,"restore-required")}
+  else{notice("試験台帳を確認できません。新規作成は停止しました。 "+e.message);sync();if(e.message==="Existing register database missing")try{await withRegisterLifecycleLock(()=>{if(!registerReloadRequired&&localStorage.getItem(marker)===saved)localStorage.setItem(marker,"restore-required")})}catch{/* Another lifecycle operation owns the state. Do not change it. */}}
  }
 }
-$("issueInitialize").onclick=task(async()=>{
+$("issueInitialize").onclick=task(()=>withRegisterLifecycleLock(async()=>{
  const ensureNew=()=>{if(registerReloadRequired||db||restorePlan||localStorage.getItem(marker)!==null)throw Error("初期化済み、または復旧が必要です。再読込してください。")};
  ensureNew();
  if(!confirm("架空取引専用の新規台帳を作成しますか？"))return;
@@ -277,7 +285,7 @@ $("issueInitialize").onclick=task(async()=>{
   locked=true;registerReloadRequired=true;active?.close();if(db===active)db=null;
   throw e
  }
-});
+}));
 function clearPendingDisplay(){
  displayedPendingId=null;displayedPendingEvent=null;
  $("issuePending").hidden=true;$("issuePendingInfo").textContent="";$("issuePendingSummary").replaceChildren();
@@ -1168,7 +1176,7 @@ $("issueRestoreCheck").onclick=backupTask(async()=>{
  renderRestoreSummary(payload,summary);
  backupNotice("復元前確認："+describe(summary)+"。まだ台帳を書き換えていません。")
 });
-$("issueRestoreApply").onclick=backupTask(async()=>{
+$("issueRestoreApply").onclick=backupTask(()=>withRegisterLifecycleLock(async()=>{
  const p=restorePlan;if(!p||!confirm("表示された対象期間・取引件数・帳票件数を確認しましたか？ この試験台帳を復元します。既存の記録は上書きしません。"))return;
  if(registerReloadRequired||db!==p.active||localStorage.getItem(marker)!==p.saved)throw Error("復元前確認後に台帳の状態が変わりました。再読込してください。");
  backupRecordRecovery=null;
@@ -1223,7 +1231,7 @@ $("issueRestoreApply").onclick=backupTask(async()=>{
  // When the final check is unavailable, direct the operator to the live panel.
  const followup=!finalConfirmed?"現在の未確定処理は画面上部の案内を確認してください。":verified.pendingId||verified.cashPendingId||verified.unresolvedOutputs?"確認が必要な処理があります。画面上部の案内を確認してください。":"確認待ちの現金処理・帳票出力はありません。";
  backupNotice(result+followup);notice("試験台帳の復元が完了しました。")
-});
+}));
 function renderBackupSelection(){
  const status=$("issueBackupSelection"),period=$("issueBackupMode").value==="period";
  if(!period){

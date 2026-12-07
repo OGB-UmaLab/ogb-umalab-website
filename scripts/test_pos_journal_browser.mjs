@@ -725,6 +725,44 @@ await issueBackupInput(fi);await fi.locator("#issueRestoreCheck").click();await 
 await fi.goto(origin);await fi.evaluate(()=>new Promise((resolve,reject)=>{const q=indexedDB.deleteDatabase("ogb-pos-development-tax-issuance-ui-v1");q.onsuccess=resolve;q.onerror=()=>reject(q.error);q.onblocked=()=>reject(Error("Delete blocked"))}));
 await fi.goto(origin+"/pos-dev/issuance-practice.html");await fi.waitForFunction(()=>localStorage.getItem("ogb-pos-issuance-ui-v1")==="restore-required"&&document.getElementById("issueStatus").textContent.includes("新規作成は停止しました"));assert.equal(await fi.locator("#issueWorkspace").evaluate(e=>e.disabled),true);assert.equal(await fi.locator("#issueSample").isDisabled(),true);assert.equal(await fi.locator("#issuePreview").isDisabled(),true);assert.equal(await fi.locator("#issueInitialize").isHidden(),true);
 await issueBackupInput(fi);await fi.locator("#issueRestoreCheck").click();await fi.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("まだ台帳を書き換えていません"));assert.equal(await fi.locator("#issueWorkspace").evaluate(e=>e.disabled),true);assert.equal(await fi.locator("#issueSample").isDisabled(),true);await fi.locator("#issueRestoreApply").click();await fi.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("復元完了"));assert.match(await fi.locator("#issueSearchInfo").textContent(),/^3件/);await fi.reload();await fi.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("試験専用台帳を確認"));await freshIssueContext.close();
+// Initialization and restoration use the same exclusive lifecycle lock.
+{
+ const ctx=await b.newContext(),page=await ctx.newPage(),peer=await ctx.newPage();
+ page.on("dialog",d=>d.accept());
+ try{
+  await page.goto(origin+"/pos-dev/issuance-practice.html");await page.locator("#issueInitialize").waitFor({state:"visible"});
+  await peer.goto(origin);
+  await peer.evaluate(()=>{
+   window.__phase168Held=false;
+   window.__phase168Lock=navigator.locks.request("ogb-pos-issuance-register-lifecycle-v1",{mode:"exclusive"},()=>new Promise(resolve=>{window.__phase168Release=resolve;window.__phase168Held=true}))
+  });
+  await peer.waitForFunction(()=>window.__phase168Held);
+  await page.locator("#issueInitialize").click();
+  await page.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("別画面で台帳の初期設定・復元を実行中"));
+  assert.equal(await page.evaluate(()=>localStorage.getItem("ogb-pos-issuance-ui-v1")),null);
+  await issueBackupInput(page);await page.locator("#issueRestoreCheck").click();
+  await page.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("まだ台帳を書き換えていません"));
+  await page.locator("#issueRestoreApply").click();
+  await page.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("別画面で台帳の初期設定・復元を実行中"));
+  assert.equal(await page.locator("#issueRestoreApply").isDisabled(),true);
+  assert.equal(await page.evaluate(()=>localStorage.getItem("ogb-pos-issuance-ui-v1")),null);
+  assert.equal(await page.locator("#issueSample").isDisabled(),true);
+  await assert.rejects(()=>peer.evaluate(async()=>{
+   const {openJournal}=await import("/pos-dev/journal.mjs");
+   const db=await openJournal({registerId:"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",name:"ogb-pos-development-tax-issuance-ui-v1",experimentalTax:true,experimentalPartialReturn:true,experimentalIssuance:true,allowCreate:false});db.close()
+  }),/Existing register database missing/);
+  await peer.evaluate(async()=>{window.__phase168Release();await window.__phase168Lock});
+  await page.reload();await page.locator("#issueInitialize").waitFor({state:"visible"});
+  await issueBackupInput(page);await page.locator("#issueRestoreCheck").click();
+  await page.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("まだ台帳を書き換えていません"));
+  await page.locator("#issueRestoreApply").click();
+  await page.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueBackupStatus").textContent.includes("復元完了"));
+  assert.equal(await page.evaluate(()=>localStorage.getItem("ogb-pos-issuance-ui-v1")),"initialized");
+  assert.match(await page.locator("#issueBackupWorkflow").textContent(),/照合記録と一致しています/);
+  assert.match(await page.locator("#issueSearchInfo").textContent(),/^3件/)
+ }finally{await peer.evaluate(()=>window.__phase168Release?.()).catch(()=>{});await ctx.close()}
+}
+console.log("PASS "+name+" common lifecycle lock refuses concurrent initialization and restore without creating a database");
 // A stale new-register screen must never configure a database that
 // has appeared since startup. Also refuse creation if the marker write is ignored.
 {
