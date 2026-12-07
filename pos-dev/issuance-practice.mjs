@@ -1182,7 +1182,10 @@ $("issueRestoreApply").onclick=backupTask(()=>withRegisterLifecycleLock(async()=
  backupRecordRecovery=null;
  const revision=backupRecordRevision;let recordSnapshot;
  try{recordSnapshot=backupRecordSnapshot()}catch{/* Restore may proceed without recording a successful verification. */}
- discardRestore();discard();locked=true;localStorage.setItem(marker,"restoring");$("issueSetup").hidden=true;sync();
+ discardRestore();discard();locked=true;
+ localStorage.setItem(marker,"restoring");
+ if(localStorage.getItem(marker)!=="restoring")throw Error("復元開始の状態記録を保存できません。台帳はまだ書き換えていません。再読込してください。");
+ $("issueSetup").hidden=true;sync();
  if(p.create){
   const opened=await openJournal(opts);
   if(registerReloadRequired||localStorage.getItem(marker)!=="restoring"){opened.close();throw Error("台帳の状態が変わりました。再読込してください。")}
@@ -1204,11 +1207,19 @@ $("issueRestoreApply").onclick=backupTask(()=>withRegisterLifecycleLock(async()=
  ensureRestoring();
  resetTransactionSelection();closeDocumentSelection();txAfter=0;page=1;
  clearSearchFields();appliedSearchFilters={page:1,pageSize:20};searchDirty=false;
- const restoredConnection=db;
- await refresh();
- if(db!==restoredConnection||localStorage.getItem(marker)!=="restoring")throw Error("台帳の状態が変わりました。復元を繰り返さず再読込してください。");
- localStorage.setItem(marker,"initialized");
- if(localStorage.getItem(marker)!=="initialized")throw Error("台帳状態の記録を保存できません。保存ファイルで再確認してください。");
+ // At this point the restored file and journal have matched. A later
+ // UI refresh or state-marker failure does not undo the committed data.
+ try{
+  await refresh();ensureRestoring();
+  localStorage.setItem(marker,"initialized");
+  if(localStorage.getItem(marker)!=="initialized")throw Error("台帳状態の記録を保存できません。")
+ }catch{
+  locked=true;registerReloadRequired=true;
+  currentFingerprint=null;currentCounts=null;recoveryItems=null;
+  clearBackupDownload();clearPeriodDownloads();
+  backupNotice("復元直後の一致は確認済みです。通常業務への復帰を完了できませんでした。復元を繰り返さず再読込し、必要に応じて保存ファイルとの完全一致を確認してください。");
+  notice("復元後の状態確認が必要です。再読込してください。");sync();return
+ }
  locked=false;
  const active=db;let recordSaved=false,finalConfirmed=false;
  try{

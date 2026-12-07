@@ -725,6 +725,46 @@ await issueBackupInput(fi);await fi.locator("#issueRestoreCheck").click();await 
 await fi.goto(origin);await fi.evaluate(()=>new Promise((resolve,reject)=>{const q=indexedDB.deleteDatabase("ogb-pos-development-tax-issuance-ui-v1");q.onsuccess=resolve;q.onerror=()=>reject(q.error);q.onblocked=()=>reject(Error("Delete blocked"))}));
 await fi.goto(origin+"/pos-dev/issuance-practice.html");await fi.waitForFunction(()=>localStorage.getItem("ogb-pos-issuance-ui-v1")==="restore-required"&&document.getElementById("issueStatus").textContent.includes("新規作成は停止しました"));assert.equal(await fi.locator("#issueWorkspace").evaluate(e=>e.disabled),true);assert.equal(await fi.locator("#issueSample").isDisabled(),true);assert.equal(await fi.locator("#issuePreview").isDisabled(),true);assert.equal(await fi.locator("#issueInitialize").isHidden(),true);
 await issueBackupInput(fi);await fi.locator("#issueRestoreCheck").click();await fi.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("まだ台帳を書き換えていません"));assert.equal(await fi.locator("#issueWorkspace").evaluate(e=>e.disabled),true);assert.equal(await fi.locator("#issueSample").isDisabled(),true);await fi.locator("#issueRestoreApply").click();await fi.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("復元完了"));assert.match(await fi.locator("#issueSearchInfo").textContent(),/^3件/);await fi.reload();await fi.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("試験専用台帳を確認"));await freshIssueContext.close();
+// A restore may have committed before its final state marker fails.
+{
+ const ctx=await b.newContext(),page=await ctx.newPage();
+ page.on("dialog",d=>d.accept());
+ const readLedger=()=>page.evaluate(async()=>{
+  const {openJournal}=await import("/pos-dev/journal.mjs");
+  const db=await openJournal({registerId:"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",name:"ogb-pos-development-tax-issuance-ui-v1",experimentalTax:true,experimentalPartialReturn:true,experimentalIssuance:true,allowCreate:false});
+  try{return JSON.stringify(await db.readIssuanceLedger())}finally{db.close()}
+ });
+ try{
+  await page.goto(origin+"/pos-dev/issuance-practice.html");await page.locator("#issueInitialize").waitFor({state:"visible"});
+  await issueBackupInput(page);await page.locator("#issueRestoreCheck").click();
+  await page.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("まだ台帳を書き換えていません"));
+  await page.evaluate(()=>{
+   const original=Storage.prototype.setItem;
+   Storage.prototype.setItem=function(k,v){if(this===localStorage&&k==="ogb-pos-issuance-ui-v1"&&v==="initialized")return;return original.call(this,k,v)}
+  });
+  await page.locator("#issueRestoreApply").click();
+  await page.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("通常業務への復帰を完了できませんでした"));
+  assert.match(await page.locator("#issueBackupStatus").textContent(),/復元直後の一致は確認済み.*復元を繰り返さず/);
+  assert.equal(await page.locator("#issueSample").isDisabled(),true);
+  assert.equal(await page.locator("#issueRestoreApply").isDisabled(),true);
+  assert.equal(await page.locator("#issueRestoreCheck").isDisabled(),true);
+  assert.equal(await page.evaluate(()=>localStorage.getItem("ogb-pos-issuance-ui-v1")),"restoring");
+  assert.equal(await page.evaluate(()=>localStorage.getItem("ogb-pos-issuance-last-backup-check-v1")),null);
+  const before=await readLedger();
+  await page.reload();
+  await page.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("初期設定・復元の中断")&&!document.getElementById("issueRestoreControls").disabled);
+  assert.equal(await page.locator("#issueSample").isDisabled(),true);
+  assert.equal(await readLedger(),before);
+  await issueBackupInput(page);await page.locator("#issueRestoreCheck").click();
+  await page.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("まだ台帳を書き換えていません"));
+  await page.locator("#issueRestoreApply").click();
+  await page.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueBackupStatus").textContent.includes("復元完了"));
+  assert.equal(await page.evaluate(()=>localStorage.getItem("ogb-pos-issuance-ui-v1")),"initialized");
+  assert.equal(await readLedger(),before);
+  assert.match(await page.locator("#issueBackupWorkflow").textContent(),/照合記録と一致しています/)
+ }finally{await ctx.close()}
+}
+console.log("PASS "+name+" completed restore with failed final state marker remains locked and recovers by exact verification");
 // Initialization and restoration use the same exclusive lifecycle lock.
 {
  const ctx=await b.newContext(),page=await ctx.newPage(),peer=await ctx.newPage();
