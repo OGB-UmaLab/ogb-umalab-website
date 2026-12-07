@@ -760,18 +760,18 @@ await iu.locator("#issueBackupJump").click();assert.equal(await iu.locator("#iss
 const closeDownload=iu.waitForEvent("download");await iu.locator("#issueBackupQuickSave").click();const closeFile=await closeDownload,closeBytes=await fs.readFile(await closeFile.path());
 await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("保存操作を実行"));
 assert.equal(await iu.evaluate(()=>localStorage.getItem("ogb-pos-issuance-last-backup-check-v1")),recorded);
-assert.match(await iu.locator("#issueBackupQuickStatus").textContent(),/保存操作を実行/);
+assert.match(await iu.locator("#issueBackupQuickStatus").textContent(),/保存操作を実行/);assert.match(await iu.locator("#issueBackupWorkflow").textContent(),/照合待ち/);
 await iu.locator("#issueBackupQuickRetry").waitFor({state:"visible"});
 assert.equal(await iu.locator("#issueBackupQuickRetry").getAttribute("href"),await iu.locator("#issueBackupRetry").getAttribute("href"));
 const quickRetryDownload=iu.waitForEvent("download");await iu.locator("#issueBackupQuickRetry").click();const quickRetryFile=await quickRetryDownload;
 assert.equal(quickRetryFile.suggestedFilename(),closeFile.suggestedFilename());assert.deepEqual(await fs.readFile(await quickRetryFile.path()),closeBytes);
-await iu.locator("#issueBackupMode").selectOption("single");await iu.locator("#issueBackupFile").setInputFiles({name:closeFile.suggestedFilename(),mimeType:"application/octet-stream",buffer:closeBytes});await iu.locator("#issueBackupVerify").click();await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("完全一致を確認"));
+await iu.locator("#issueBackupMode").selectOption("single");await iu.locator("#issueBackupQuickVerify").click();assert.equal(await iu.locator("#issueBackupFile").evaluate(e=>document.activeElement===e),true);await iu.locator("#issueBackupFile").setInputFiles({name:closeFile.suggestedFilename(),mimeType:"application/octet-stream",buffer:closeBytes});await iu.locator("#issueBackupVerify").click();await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("完全一致を確認"));
 assert.ok(Date.parse(await iu.evaluate(()=>localStorage.getItem("ogb-pos-issuance-last-backup-check-v1")))>=Date.parse(recorded));
 await iu.reload();await iu.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("試験専用台帳を確認"));await iu.locator("#issueBackupReminder").waitFor({state:"visible"});assert.match(await iu.locator("#issueBackupLastCheck").textContent(),/照合時点の記録/);
 assert.equal(await iu.locator("#issueBackupChanges").isHidden(),true);
 assert.equal(await iu.locator("#issueBackupQuickRetry").isHidden(),true);assert.equal(await iu.locator("#issueBackupQuickRetry").getAttribute("href"),null);
 assert.equal(await iu.locator("#issueBackupQuickStatus").textContent(),"");
-assert.match(await iu.locator("#issueBackupCheckState").textContent(),/一致しました/);
+assert.match(await iu.locator("#issueBackupCheckState").textContent(),/一致しました/);assert.match(await iu.locator("#issueBackupWorkflow").textContent(),/照合記録と一致しています/);
 // Simulate a failure only in the complete snapshot digest, not in ordinary
 // transactions or the browser's other integrity mechanisms.
 await iu.evaluate(()=>{
@@ -785,7 +785,7 @@ await iu.evaluate(()=>{
 await iu.locator("#issueRefresh").click();
 await iu.waitForFunction(()=>document.getElementById("issueBackupCheckState").textContent.includes("確認できませんでした"));
 assert.equal(await iu.locator("#issueWorkspace").isDisabled(),false);
-assert.equal(await iu.locator("#issueBackupChanges").isHidden(),true);
+assert.equal(await iu.locator("#issueBackupChanges").isHidden(),true);assert.match(await iu.locator("#issueBackupWorkflow").textContent(),/再確認が必要/);
 await iu.evaluate(()=>delete crypto.subtle.digest);
 await iu.locator("#issueRefresh").click();await iu.waitForFunction(()=>document.getElementById("issueBackupCheckState").textContent.includes("一致しました"));
 const previousRecord=await iu.evaluate(()=>{const key="ogb-pos-issuance-last-backup-counts-v1",old=localStorage.getItem(key);localStorage.setItem(key,"broken");return old});
