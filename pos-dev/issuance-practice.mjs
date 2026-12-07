@@ -953,7 +953,8 @@ function retireMismatchedDownloads(fingerprint){
 function backupNotice(v){$("issueBackupStatus").textContent=v;$("issueBackupQuickStatus").textContent=v}
 $("issueBackupJump").onclick=()=>{$("issueBackupPanel").scrollIntoView({block:"start"});$("issueBackupSave").focus()};
 $("issueBackupQuickVerify").onclick=()=>{if(busy||locked||cashUiRecovery||!db)return;$("issueRestoreControls").scrollIntoView({block:"start"});$( $("issueBackupMode").value==="period"?"issuePeriodControlFile":"issueBackupFile").focus()};
-function discardRestore(){restorePlan=null;migrationPlan=null;clearRestoreSummary();$("issueMigrationStatus").textContent="";sync()}
+let restoreRevision=0;
+function discardRestore(){restoreRevision++;restorePlan=null;migrationPlan=null;clearRestoreSummary();$("issueMigrationStatus").textContent="";sync()}
 function backupErrorMessage(error){
  const message=String(error?.message??"");
  if(/[ぁ-んァ-ヶ一-龯]/u.test(message))return message;
@@ -1153,8 +1154,11 @@ function renderRestoreSummary(payload,summary,verifyOnly=false){
 }
 $("issueRestoreCheck").onclick=backupTask(async()=>{
  discard();discardRestore();
- const active=db,saved=localStorage.getItem(marker);
- const ensureTarget=()=>{if(registerReloadRequired||db!==active||localStorage.getItem(marker)!==saved)throw Error("台帳の状態が変わりました。再読込してください。")};
+ const active=db,saved=localStorage.getItem(marker),revision=restoreRevision;
+ const ensureTarget=()=>{
+  if(registerReloadRequired||db!==active||localStorage.getItem(marker)!==saved)throw Error("台帳の状態が変わりました。再読込してください。");
+  if(restoreRevision!==revision)throw Error("確認中にファイルまたは入力内容が変わりました。復元内容を再確認してください。")
+ };
  ensureTarget();
  const f=await readBackup(),payload=await decodeSelected(f),summary=issuanceBackupSummary(payload,registerId);
  ensureTarget();
@@ -1175,13 +1179,14 @@ $("issueRestoreCheck").onclick=backupTask(async()=>{
   candidate={...f,create:true}
  }
  ensureTarget();
- restorePlan={...candidate,active,saved};
+ restorePlan={...candidate,active,saved,revision};
  renderRestoreSummary(payload,summary,!!candidate.verifyOnly);
  backupNotice((candidate.verifyOnly?"既存台帳の確認・業務復帰：保存ファイルと一致しました。取引・帳票を再復元する必要はありません。":"復元前確認：")+describe(summary)+"。まだ台帳を書き換えていません。")
 });
 $("issueRestoreApply").onclick=backupTask(()=>withRegisterLifecycleLock(async()=>{
  const p=restorePlan;if(!p||!confirm(p.verifyOnly?"既存台帳と保存ファイルの一致を再確認し、通常業務に戻ります。取引・帳票は書き換えません。よろしいですか？":"表示された対象期間・取引件数・帳票件数を確認しましたか？ この試験台帳を復元します。既存の記録は上書きしません。"))return;
  if(registerReloadRequired||db!==p.active||localStorage.getItem(marker)!==p.saved)throw Error("復元前確認後に台帳の状態が変わりました。再読込してください。");
+ if(restorePlan!==p||restoreRevision!==p.revision)throw Error("確認後に入力内容が変わりました。復元内容を再確認してください。");
  backupRecordRecovery=null;
  const revision=backupRecordRevision;let recordSnapshot;
  try{recordSnapshot=backupRecordSnapshot()}catch{/* Restore may proceed without recording a successful verification. */}

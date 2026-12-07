@@ -709,6 +709,34 @@ await fi.locator("#issueRestoreCheck").click();await fi.waitForFunction(()=>docu
 await issueBackupInput(fi,"");await fi.locator("#issueRestoreCheck").click();await fi.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("保存時のパスワードを入力"));
 assert.equal(await fi.locator("#issueRestoreApply").isDisabled(),true);assert.equal(await fi.evaluate(()=>localStorage.getItem("ogb-pos-issuance-ui-v1")),null);
 console.log("PASS "+name+" backup selection: filename, size, mode clearing, missing file and Japanese password guidance");
+ // Simulate a delayed file read and an input event while the check is pending.
+ // Dispatch on the disabled input deliberately to exercise queued/stale events.
+ await issueBackupInput(fi);
+ await fi.evaluate(()=>{
+  const original=Blob.prototype.text;
+  window.__phase172Paused=false;
+  Blob.prototype.text=async function(){
+   const result=await original.call(this);
+   if(!window.__phase172Paused){await new Promise(resolve=>{window.__phase172Release=resolve;window.__phase172Paused=true})}
+   return result
+  };
+  window.__phase172Reset=()=>{Blob.prototype.text=original}
+ });
+ await fi.locator("#issueRestoreCheck").click();
+ await fi.waitForFunction(()=>window.__phase172Paused);
+ await fi.evaluate(()=>{
+  const input=document.getElementById("issueBackupReadPassword");
+  input.value="changed-during-check";
+  input.dispatchEvent(new Event("input",{bubbles:true}));
+  window.__phase172Release()
+ });
+ await fi.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("確認中にファイルまたは入力内容が変わりました")&&!document.getElementById("issueRestoreControls").disabled);
+ await fi.evaluate(()=>window.__phase172Reset());
+ assert.equal(await fi.locator("#issueRestoreApply").isDisabled(),true);
+ assert.equal(await fi.locator("#issueRestoreSummary").isHidden(),true);
+ assert.equal(await fi.locator("#issueRestoreSummaryRows tr").count(),0);
+ assert.equal(await fi.evaluate(()=>localStorage.getItem("ogb-pos-issuance-ui-v1")),null);
+ console.log("PASS "+name+" input change during asynchronous restore check invalidates stale preview");
 await issueBackupInput(fi);await fi.locator("#issueRestoreCheck").click();await fi.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("帳票 3件"));assert.equal(await fi.evaluate(()=>localStorage.getItem("ogb-pos-issuance-ui-v1")),null);
 await fi.locator("#issueRestoreSummary").waitFor({state:"visible"});
 const sourceDay=(await iu.locator("#issueCashStatus").textContent()).match(/\d{4}-\d{2}-\d{2}/)[0];
