@@ -154,7 +154,7 @@ function sync(){ const blocked=busy||!db||locked||!!cashUiRecovery;
  $("issueCashSavedRecovery").hidden=!cashUiRecovery;$("issueCashSavedMessage").textContent=cashUiRecovery?.message??"";$("issueCashRecover").disabled=busy||!db||locked||!cashUiRecovery;
  $("issueCashGate").hidden=!db||locked||!cashBlocksIssuance();
  $("issueCashGate").textContent=recoveryItems?"未確定の現金処理があるため、帳票の発行・訂正・出力・交付確認・取消は停止しています。取引・帳票の閲覧はできます。":"現金処理の状態が未確認です。再読込してから帳票操作を行ってください。";
-renderRecoveryItems();renderOutputResolution(blocked);renderDocumentSelection();renderAllowedActions(blocked);renderTransactionSelection(blocked);$("issueWorkspace").disabled=blocked;$("issueInitialize").disabled=busy||!!restorePlan||!!cashUiRecovery;
+renderRecoveryItems();renderOutputResolution(blocked);renderDocumentSelection();renderAllowedActions(blocked);renderTransactionSelection(blocked);$("issueWorkspace").disabled=blocked;$("issueInitialize").disabled=busy||!!restorePlan||!!cashUiRecovery||registerReloadRequired;
  for(const id of ["issueRefresh","issueSearch","issueDiscard"])$(id).disabled=blocked;
  $("issueSample").disabled=blocked||cashBlocksIssuance();
  renderClosingControls(blocked);
@@ -250,7 +250,34 @@ async function start(){
   else{notice("試験台帳を確認できません。新規作成は停止しました。 "+e.message);sync();if(e.message==="Existing register database missing")localStorage.setItem(marker,"restore-required")}
  }
 }
-$("issueInitialize").onclick=task(async()=>{if(db||restorePlan||localStorage.getItem(marker)!==null)throw Error("初期化済み、または復旧が必要です");if(!confirm("架空取引専用の新規台帳を作成しますか？"))return;localStorage.setItem(marker,"initializing");$("issueSetup").hidden=true;db=await openJournal(opts);await configure();await refresh();localStorage.setItem(marker,"initialized");locked=false;notice("試験台帳を作成しました。")});
+$("issueInitialize").onclick=task(async()=>{
+ const ensureNew=()=>{if(registerReloadRequired||db||restorePlan||localStorage.getItem(marker)!==null)throw Error("初期化済み、または復旧が必要です。再読込してください。")};
+ ensureNew();
+ if(!confirm("架空取引専用の新規台帳を作成しますか？"))return;
+ // A stale setup screen may outlive the creation of a database elsewhere.
+ // Check again without allowing creation or modifying an existing register.
+ let existing;
+ try{existing=await openJournal({...opts,allowCreate:false})}
+ catch(e){if(e.message!=="Existing register database missing")throw e}
+ if(existing){existing.close();registerReloadRequired=true;$("issueSetup").hidden=true;throw Error("既存台帳が見つかりました。新規作成を停止しました。再読込してください。")}
+ ensureNew();
+ localStorage.setItem(marker,"initializing");
+ if(localStorage.getItem(marker)!=="initializing")throw Error("初期設定の状態記録を保存できません。新規作成を停止しました。");
+ $("issueSetup").hidden=true;
+ let active;
+ const ensureInitializing=()=>{if(registerReloadRequired||db!==active||localStorage.getItem(marker)!=="initializing")throw Error("台帳の状態が変わりました。初期設定を繰り返さず再読込してください。")};
+ try{
+  active=await openJournal(opts);
+  if(registerReloadRequired||localStorage.getItem(marker)!=="initializing")throw Error("台帳の状態が変わりました。再読込してください。");
+  db=active;ensureInitializing();await configure();ensureInitializing();await refresh();ensureInitializing();
+  localStorage.setItem(marker,"initialized");
+  if(localStorage.getItem(marker)!=="initialized")throw Error("台帳状態の記録を保存できません。再読込してください。");
+  locked=false;notice("試験台帳を作成しました。")
+ }catch(e){
+  locked=true;registerReloadRequired=true;active?.close();if(db===active)db=null;
+  throw e
+ }
+});
 function clearPendingDisplay(){
  displayedPendingId=null;displayedPendingEvent=null;
  $("issuePending").hidden=true;$("issuePendingInfo").textContent="";$("issuePendingSummary").replaceChildren();
