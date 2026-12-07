@@ -832,10 +832,35 @@ assert.equal(await iu.locator("#issueBackupQuickRetry").isHidden(),true);assert.
 assert.match(await iu.locator("#issueBackupWorkflow").textContent(),/作成中に保存対象が変更/);
 assert.deepEqual(await iu.evaluate(()=>({at:localStorage.getItem("ogb-pos-issuance-last-backup-check-v1"),counts:localStorage.getItem("ogb-pos-issuance-last-backup-counts-v1")})),beforeOldBackupCheck);
 assert.equal(await readPhase123Ledger(),beforeOldBackupLedger);
+const initialConfigDownload=iu.waitForEvent("download");await iu.locator("#issueBackupQuickSave").click();const initialConfigFile=await initialConfigDownload,initialConfigBytes=await fs.readFile(await initialConfigFile.path());
+await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("保存操作を実行")&&!document.getElementById("issueWorkspace").disabled);
+await iu.locator("#issueBackupFile").setInputFiles({name:initialConfigFile.suggestedFilename(),mimeType:"application/octet-stream",buffer:initialConfigBytes});
+// Change the catalog after exact comparison, during the full snapshot digest.
+// Period control hashes also begin with environment/notice; distinguish them
+// from the actual whole-journal fingerprint by the top-level ledger field.
+await iu.evaluate(()=>{
+ const subtle=crypto.subtle,original=subtle.digest;
+ Object.defineProperty(subtle,"digest",{configurable:true,value:async function(algorithm,data){
+  const bytes=new Uint8Array(data.buffer??data,data.byteOffset??0,data.byteLength),prefix=new TextDecoder().decode(bytes.subarray(0,64));
+  const result=await original.call(this,algorithm,data);
+  if(prefix.startsWith('{"environment":"issuance-simulation","notice":')&&Object.hasOwn(JSON.parse(new TextDecoder().decode(bytes)),"ledger")){
+   delete subtle.digest;
+   const {openJournal}=await import("/pos-dev/journal.mjs"),other=await openJournal({registerId:"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",name:"ogb-pos-development-tax-issuance-ui-v1",experimentalTax:true,experimentalPartialReturn:true,experimentalIssuance:true,allowCreate:false});
+   try{const c=await other.readCatalog();await other.saveIssuerProfile(c.revision,{effectiveFrom:"2099-03-01",issuer:{...c.issuerHistory.at(-1).issuer,simplifiedEligible:false}},"issuer-profile-verified")}finally{other.close()}
+  }
+  return result
+ }})
+});
+await iu.locator("#issueBackupVerify").click();await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("照合中に保存対象が変更されました")&&!document.getElementById("issueWorkspace").disabled);
+assert.match(await iu.locator("#issueBackupWorkflow").textContent(),/今回の照合は未完了.*照合中に保存対象が変更/);
+assert.equal(await iu.locator("#issueBackupQuickRetry").getAttribute("href"),null);
+assert.deepEqual(await iu.evaluate(()=>({at:localStorage.getItem("ogb-pos-issuance-last-backup-check-v1"),counts:localStorage.getItem("ogb-pos-issuance-last-backup-counts-v1")})),beforeOldBackupCheck);
+assert.equal(await readPhase123Ledger(),beforeOldBackupLedger);
 const configDownload=iu.waitForEvent("download");await iu.locator("#issueBackupQuickSave").click();const configFile=await configDownload,configBytes=await fs.readFile(await configFile.path());
 await iu.locator("#issueBackupFile").setInputFiles({name:configFile.suggestedFilename(),mimeType:"application/octet-stream",buffer:configBytes});await iu.locator("#issueBackupVerify").click();await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("完全一致を確認"));await iu.locator("#issueBackupChanges").waitFor({state:"hidden"});assert.match(await iu.locator("#issueBackupWorkflow").textContent(),/照合記録と一致しています/);
 console.log("PASS "+name+" stale backup verification failure does not replace previous successful check, correct file clears failure");
 console.log("PASS "+name+" concurrent export change refuses stale download, preserves check record, fresh save verifies");
+console.log("PASS "+name+" concurrent verification change after snapshot comparison refuses success record and stale links, latest file verifies");
 // Another connection completes the unresolved output after the verified copy.
 // No source transaction or issued document is changed; a new event is appended.
 await iu.evaluate(async()=>{

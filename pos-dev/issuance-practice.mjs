@@ -960,6 +960,16 @@ $("issueBackupVerify").onclick=backupTask(async()=>{
   if(db!==active||locked)throw Error("台帳の状態が変わりました。再読込してください");
   const s=await verifySelected(f,active);
   if(db!==active||locked||!s.identical||!validFingerprint(s.fingerprint))throw Error("照合結果を確認できませんでした。再読込してください");
+  // The snapshot comparison and its digest are asynchronous. Recheck
+  // immediately before recording success; never treat a stale match as current.
+  let latest;
+  try{latest=await active.readIssuanceBackupFingerprint();if(!validFingerprint(latest))throw Error("Invalid verified fingerprint")}
+  catch{backupContentFailed=true;throw Error("照合結果の再確認ができませんでした。保存ファイルを再照合してください。")}
+  if(db!==active||locked)throw Error("台帳の状態が変わりました。再読込してください");
+  if(latest!==s.fingerprint){
+   clearBackupDownload();clearPeriodDownloads();
+   throw Error("照合中に保存対象が変更されました。最新のバックアップを保存して再照合してください。")
+  }
   rememberBackupCheck(s);backupNotice("完全一致を確認（確認時点）："+describe(s))
  }catch(e){
   backupVerifyFailure=backupErrorMessage(e);currentFingerprint=null;renderBackupReminder();throw e
