@@ -33,6 +33,16 @@ function renderBackupReminder(){
  $("issueBackupWorkflow").textContent=backupRecordFailed?"保存ファイルの内容は一致しましたが、照合記録の保存を完了できませんでした。保存したファイルを再照合してください。":backupRecordExternalChange?"別画面で照合記録が変更されたため、現在の一致状態は未確認です。再読込して確認してください。":backupVerifyFailure?("今回の照合は未完了です。"+backupVerifyFailure+" 前回の照合記録は更新していません。"):backupFileAwaitingVerification?"保存操作済み・保存ファイルの照合待ち。実際に保存されたファイルを選んで確認してください。":changed?"新しいバックアップが必要です。":uncertain?"保存状態の再確認が必要です。":matched?"直近の内容確認は照合記録と一致しています。保存先のファイルが残っていることも確認してください。":!last?"バックアップの保存と照合が必要です。":"現在の内容が前回の保存ファイルと一致するか再確認してください。";
  $("issueBackupReminderText").textContent=changed?(countChanged?"前回のバックアップ照合後に取引・帳票履歴の件数が変わりました。新しいバックアップを保存してください。":"前回のバックアップ照合後に保存対象の内容が変わりました。新しいバックアップを保存してください。"):uncertain?"バックアップの確認状況を確かめてください。"+status.textContent:"営業終了後はバックアップを端末外に保存してください。保存したファイルの照合まで行うと、内容を確認できます。";
 }
+const backupRecordLockName="ogb-pos-issuance-backup-record-v1";
+async function withBackupRecordLock(fn){
+ // Never wait indefinitely for a suspended tab, and never silently fall
+ // back to an unprotected two-key write on an unsupported browser.
+ if(!navigator.locks?.request)throw Error("照合記録の安全な保存を利用できません。この環境では照合記録を更新せず、対応ブラウザで再照合してください。");
+ return navigator.locks.request(backupRecordLockName,{mode:"exclusive",ifAvailable:true},lock=>{
+  if(!lock)throw Error("別画面で照合記録を保存中です。今回の照合記録は更新せず、再照合してください。");
+  return fn()
+ })
+}
 function rememberBackupCheck(summary){
  backupVerifyFailure=null;backupFileAwaitingVerification=false;
  currentFingerprint=validFingerprint(summary.fingerprint)?summary.fingerprint:null;
@@ -988,24 +998,23 @@ $("issueBackupVerify").onclick=backupTask(async()=>{
   if(db!==active||locked)throw Error("台帳の状態が変わりました。再読込してください");
   const s=await verifySelected(f,active);
   if(db!==active||locked||!s.identical||!validFingerprint(s.fingerprint))throw Error("照合結果を確認できませんでした。再読込してください");
-  // The snapshot comparison and its digest are asynchronous. Recheck
-  // immediately before recording success; never treat a stale match as current.
-  let latest;
-  try{latest=await active.readIssuanceBackupFingerprint();if(!validFingerprint(latest))throw Error("Invalid verified fingerprint")}
-  catch{backupContentFailed=true;throw Error("照合結果の再確認ができませんでした。保存ファイルを再照合してください。")}
-  if(db!==active||locked)throw Error("台帳の状態が変わりました。再読込してください");
-  if(latest!==s.fingerprint){
-   clearBackupDownload();clearPeriodDownloads();
-   throw Error("照合中に保存対象が変更されました。最新のバックアップを保存して再照合してください。")
-  }
-  // Do not overwrite metadata saved by another page during this operation.
-  // Compare actual storage as well as delivered storage events.
-  if(revision!==backupRecordRevision||snapshot!==backupRecordSnapshot()){
-   invalidateExternalBackupRecord();
-   throw Error("照合中に別画面で照合記録が変更されました。今回の照合記録は保存せず、再照合してください。")
-  }
-  if(!rememberBackupCheck(s)){backupNotice("照合記録の保存を完了できませんでした。保存ファイルの内容は一致していますが、照合記録の再確認が必要です。");return}
-  backupNotice("完全一致を確認（確認時点）："+describe(s))
+  await withBackupRecordLock(async()=>{
+   // Recheck the ledger and metadata inside the shared writer lock.
+   let latest;
+   try{latest=await active.readIssuanceBackupFingerprint();if(!validFingerprint(latest))throw Error("Invalid verified fingerprint")}
+   catch{backupContentFailed=true;throw Error("照合結果の再確認ができませんでした。保存ファイルを再照合してください。")}
+   if(db!==active||locked)throw Error("台帳の状態が変わりました。再読込してください");
+   if(latest!==s.fingerprint){
+    clearBackupDownload();clearPeriodDownloads();
+    throw Error("照合中に保存対象が変更されました。最新のバックアップを保存して再照合してください。")
+   }
+   if(revision!==backupRecordRevision||snapshot!==backupRecordSnapshot()){
+    invalidateExternalBackupRecord();
+    throw Error("照合中に別画面で照合記録が変更されました。今回の照合記録は保存せず、再照合してください。")
+   }
+   if(!rememberBackupCheck(s)){backupNotice("照合記録の保存を完了できませんでした。保存ファイルの内容は一致していますが、照合記録の再確認が必要です。");return}
+   backupNotice("完全一致を確認（確認時点）："+describe(s))
+  })
  }catch(e){
   backupVerifyFailure=backupErrorMessage(e);currentFingerprint=null;renderBackupReminder();throw e
  }
@@ -1051,6 +1060,8 @@ $("issueRestoreCheck").onclick=backupTask(async()=>{
 });
 $("issueRestoreApply").onclick=backupTask(async()=>{
  const p=restorePlan;if(!p||!confirm("表示された対象期間・取引件数・帳票件数を確認しましたか？ この試験台帳を復元します。既存の記録は上書きしません。"))return;
+ const revision=backupRecordRevision;let recordSnapshot;
+ try{recordSnapshot=backupRecordSnapshot()}catch{/* Restore may proceed without recording a successful verification. */}
  discardRestore();discard();locked=true;localStorage.setItem(marker,"restoring");$("issueSetup").hidden=true;sync();
  if(p.create)db=await openJournal(opts);
  if(!db)throw Error("試験台帳を開けません");
@@ -1063,7 +1074,18 @@ $("issueRestoreApply").onclick=backupTask(async()=>{
  }
  resetTransactionSelection();closeDocumentSelection();txAfter=0;page=1;
  clearSearchFields();appliedSearchFilters={page:1,pageSize:20};searchDirty=false;
- await refresh();localStorage.setItem(marker,"initialized");locked=false;rememberBackupCheck(verified);renderRecoveryItems();backupNotice("復元完了：全取引・発行履歴の完全一致を確認しました。"+(verified.pendingId||verified.cashPendingId||verified.unresolvedOutputs?"確認が必要な処理があります。画面上部の案内を確認してください。":"確認待ちの現金処理・帳票出力はありません。"));notice("試験台帳の復元が完了しました。")
+ await refresh();localStorage.setItem(marker,"initialized");locked=false;
+ const active=db;let recordSaved=false;
+ try{
+  recordSaved=await withBackupRecordLock(async()=>{
+   const latest=await active.readIssuanceBackupFingerprint();
+   if(db!==active||locked||!validFingerprint(latest)||latest!==verified.fingerprint||revision!==backupRecordRevision||recordSnapshot!==backupRecordSnapshot())return false;
+   return rememberBackupCheck(verified)
+  })
+ }catch{/* A committed restore must not be repeated for a metadata failure. */}
+ if(!recordSaved){currentFingerprint=null;backupRecordFailed=true;backupFileAwaitingVerification=true}
+ renderRecoveryItems();renderBackupReminder();
+ backupNotice("復元完了：全取引・発行履歴の完全一致を確認しました。"+(recordSaved?"":"照合記録の保存は未完了です。復元を繰り返さず、保存ファイルを再照合してください。")+(verified.pendingId||verified.cashPendingId||verified.unresolvedOutputs?"確認が必要な処理があります。画面上部の案内を確認してください。":"確認待ちの現金処理・帳票出力はありません。"));notice("試験台帳の復元が完了しました。")
 });
 function renderBackupSelection(){
  const status=$("issueBackupSelection"),period=$("issueBackupMode").value==="period";

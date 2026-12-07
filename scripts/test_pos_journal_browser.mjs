@@ -896,6 +896,30 @@ console.log("PASS "+name+" backup metadata write failures refuse completion, pre
  }finally{await iu.evaluate(()=>{window.__phase152Release?.();delete crypto.subtle.digest});await peer.close()}
 }
 console.log("PASS "+name+" cross-page backup metadata change invalidates prior and in-flight matches, explicit refresh recovers");
+// A real competing tab holds the same writer lock. A verification must
+// refuse immediately, preserve both metadata keys, and recover after release.
+{
+ const peer=await iuContext.newPage();await peer.goto(origin);
+ const before=await phase151Record(),ledger=await readPhase123Ledger();
+ try{
+  await peer.evaluate(()=>{
+   window.__phase154Held=false;
+   window.__phase154Lock=navigator.locks.request("ogb-pos-issuance-backup-record-v1",{mode:"exclusive"},()=>new Promise(resolve=>{window.__phase154Release=resolve;window.__phase154Held=true}))
+  });
+  await peer.waitForFunction(()=>window.__phase154Held);
+  await iu.locator("#issueBackupFile").setInputFiles({name:closeFile.suggestedFilename(),mimeType:"application/octet-stream",buffer:closeBytes});
+  await iu.locator("#issueBackupVerify").click();
+  await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueBackupStatus").textContent.includes("別画面で照合記録を保存中"));
+  assert.deepEqual(await phase151Record(),before);assert.equal(await readPhase123Ledger(),ledger);
+  assert.doesNotMatch(await iu.locator("#issueBackupStatus").textContent(),/完全一致を確認/);
+  await peer.evaluate(async()=>{window.__phase154Release();await window.__phase154Lock});
+  await iu.locator("#issueBackupVerify").click();
+  await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueBackupStatus").textContent.includes("完全一致を確認"));
+  assert.match(await iu.locator("#issueBackupWorkflow").textContent(),/照合記録と一致しています/);
+  assert.equal(await readPhase123Ledger(),ledger)
+ }finally{await peer.evaluate(()=>window.__phase154Release?.());await peer.close()}
+}
+console.log("PASS "+name+" exclusive backup metadata writer lock rejects competing tab and permits retry");
 // A future issuer configuration changes no sales or issuance event counts.
 await iu.evaluate(async()=>{
  const {openJournal}=await import("/pos-dev/journal.mjs");
