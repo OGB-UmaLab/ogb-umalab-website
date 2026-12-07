@@ -1053,6 +1053,48 @@ console.log("PASS "+name+" malformed and contradictory backup metadata rejected 
  assert.equal(await readPhase123Ledger(),ledger)
 }
 console.log("PASS "+name+" same-snapshot backup counts and digest distinguish inconsistent metadata from ledger change");
+// A failed final snapshot digest after successful file comparison must
+// invalidate both kinds of offered download without editing prior records.
+for(const mode of ["single","period"]){
+ const before=await phase151Record(),ledger=await readPhase123Ledger();
+ await iu.locator("#issueBackupMode").selectOption("single");
+ if(mode==="single"){
+  const dl=iu.waitForEvent("download");await iu.locator("#issueBackupQuickSave").click();await dl;
+  await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueBackupStatus").textContent.includes("保存操作を実行"));
+  assert.ok(await iu.locator("#issueBackupQuickRetry").getAttribute("href"))
+ }else{
+  await iu.locator("#issuePeriodSave").click();
+  await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.querySelectorAll("#issuePeriodDownloads a").length>=2)
+ }
+ await iu.locator("#issueBackupFile").setInputFiles({name:closeFile.suggestedFilename(),mimeType:"application/octet-stream",buffer:closeBytes});
+ await iu.evaluate(()=>{
+  const subtle=crypto.subtle,original=subtle.digest;let whole=0;
+  window.__phase159Rejected=false;
+  Object.defineProperty(subtle,"digest",{configurable:true,value:async function(algorithm,data){
+   const bytes=new Uint8Array(data.buffer??data,data.byteOffset??0,data.byteLength);
+   const prefix=new TextDecoder().decode(bytes.subarray(0,64));
+   if(prefix.startsWith('{"environment":"issuance-simulation","notice":')&&Object.hasOwn(JSON.parse(new TextDecoder().decode(bytes)),"ledger")&&++whole===2){
+    window.__phase159Rejected=true;throw Error("Synthetic final fingerprint read failure")
+   }
+   return original.call(this,algorithm,data)
+  }})
+ });
+ try{
+  await iu.locator("#issueBackupVerify").click();
+  await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueBackupStatus").textContent.includes("照合結果の再確認ができませんでした"));
+  assert.equal(await iu.evaluate(()=>window.__phase159Rejected),true);
+  assert.equal(await iu.locator("#issueBackupQuickRetry").getAttribute("href"),null);
+  assert.equal(await iu.locator("#issueBackupRetry").getAttribute("href"),null);
+  assert.equal(await iu.locator("#issuePeriodDownloads a").count(),0);
+  assert.match(await iu.locator("#issueBackupWorkflow").textContent(),/今回の照合は未完了/);
+  assert.deepEqual(await phase151Record(),before);assert.equal(await readPhase123Ledger(),ledger)
+ }finally{await iu.evaluate(()=>delete crypto.subtle.digest)}
+ await iu.locator("#issueBackupVerify").click();
+ await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueBackupStatus").textContent.includes("完全一致を確認"));
+ assert.match(await iu.locator("#issueBackupWorkflow").textContent(),/照合記録と一致しています/);
+ assert.equal(await readPhase123Ledger(),ledger)
+}
+console.log("PASS "+name+" final fingerprint failure revokes single and period download links; saved-file recheck preserves ledger");
 // A future issuer configuration changes no sales or issuance event counts.
 await iu.evaluate(async()=>{
  const {openJournal}=await import("/pos-dev/journal.mjs");

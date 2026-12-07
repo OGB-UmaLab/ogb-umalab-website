@@ -1024,7 +1024,13 @@ $("issueBackupVerify").onclick=backupTask(async()=>{
    // Recheck the ledger and metadata inside the shared writer lock.
    let latest;
    try{latest=await active.readIssuanceBackupFingerprint();if(!validFingerprint(latest))throw Error("Invalid verified fingerprint")}
-   catch{backupContentFailed=true;throw Error("照合結果の再確認ができませんでした。保存ファイルを再照合してください。")}
+   catch{
+    // A failed final ledger read cannot establish that any offered download
+    // still represents the current ledger. Revoke both kinds of links.
+    clearBackupDownload();clearPeriodDownloads();
+    backupContentFailed=true;currentFingerprint=null;
+    throw Error("照合結果の再確認ができませんでした。古い保存リンクを無効にしました。保存ファイルを再照合してください。")
+   }
    if(db!==active||locked)throw Error("台帳の状態が変わりました。再読込してください");
    if(latest!==s.fingerprint){
     clearBackupDownload();clearPeriodDownloads();
