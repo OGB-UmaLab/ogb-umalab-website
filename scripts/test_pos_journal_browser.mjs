@@ -1095,6 +1095,24 @@ for(const mode of ["single","period"]){
  assert.equal(await readPhase123Ledger(),ledger)
 }
 console.log("PASS "+name+" final fingerprint failure revokes single and period download links; saved-file recheck preserves ledger");
+// A refresh must retire the transient file-comparison result while
+// retaining the validated historical record and current comparison state.
+{
+ const before=await phase151Record(),ledger=await readPhase123Ledger();
+ assert.match(await iu.locator("#issueBackupStatus").textContent(),/完全一致を確認/);
+ await iu.locator("#issueRefresh").click();
+ await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueStatus").textContent.includes("保存状態を再確認しました"));
+ assert.doesNotMatch(await iu.locator("#issueBackupStatus").textContent(),/完全一致を確認/);
+ assert.doesNotMatch(await iu.locator("#issueBackupQuickStatus").textContent(),/完全一致を確認/);
+ assert.match(await iu.locator("#issueBackupCheckState").textContent(),/一致しました/);
+ assert.match(await iu.locator("#issueBackupLastCheck").textContent(),/照合時点の記録/);
+ assert.deepEqual(await phase151Record(),before);assert.equal(await readPhase123Ledger(),ledger);
+ await iu.locator("#issueBackupVerify").click();
+ await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueBackupStatus").textContent.includes("完全一致を確認"));
+ assert.match(await iu.locator("#issueBackupWorkflow").textContent(),/照合記録と一致しています/);
+ assert.equal(await readPhase123Ledger(),ledger)
+}
+console.log("PASS "+name+" refresh retires transient success notice while retaining verified history");
 // A future issuer configuration changes no sales or issuance event counts.
 await iu.evaluate(async()=>{
  const {openJournal}=await import("/pos-dev/journal.mjs");
@@ -1105,7 +1123,7 @@ await iu.evaluate(async()=>{
   const after=await db.readIssuanceBackupFingerprint();if(before===after)throw Error("Unchanged-count catalog fingerprint missed")
  }finally{db.close()}
 });
-await iu.locator("#issueRefresh").click();await iu.locator("#issueBackupChanges").waitFor({state:"visible"});assert.match(await iu.locator("#issueBackupReminderText").textContent(),/保存対象の内容が変わりました/);
+await iu.locator("#issueRefresh").click();await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueStatus").textContent.includes("保存状態を再確認しました"));await iu.locator("#issueBackupChanges").waitFor({state:"visible"});assert.match(await iu.locator("#issueBackupReminderText").textContent(),/保存対象の内容が変わりました/);assert.doesNotMatch(await iu.locator("#issueBackupStatus").textContent(),/完全一致を確認/);assert.doesNotMatch(await iu.locator("#issueBackupQuickStatus").textContent(),/完全一致を確認/);
 const beforeOldBackupCheck=await iu.evaluate(()=>({at:localStorage.getItem("ogb-pos-issuance-last-backup-check-v1"),counts:localStorage.getItem("ogb-pos-issuance-last-backup-counts-v1")}));
 const beforeOldBackupLedger=await readPhase123Ledger();
 await iu.locator("#issueBackupFile").setInputFiles({name:closeFile.suggestedFilename(),mimeType:"application/octet-stream",buffer:closeBytes});

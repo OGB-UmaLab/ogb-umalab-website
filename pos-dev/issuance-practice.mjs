@@ -38,6 +38,9 @@ function renderBackupReminder(){
  const changed=!contradictory&&!invalid&&!interrupted&&!backupRecordExternalChange&&(countChanged||contentChanged);
  const uncertain=contradictory||invalid||interrupted||backupRecordExternalChange||backupContentFailed||backupRecordFailed||!!(last&&!validFingerprint(counts?.fingerprint));
  const matched=!changed&&!uncertain&&!!last&&validFingerprint(counts?.fingerprint)&&counts.fingerprint===currentFingerprint;
+ // Never leave a previous success notice beside an unconfirmed status.
+ // Keep failure details and restore completion notices intact.
+ if(!matched&&$("issueBackupStatus").textContent.startsWith("完全一致を確認"))backupNotice("");
  const status=$("issueBackupCheckState");
  status.textContent=backupRecordFailed?"照合記録を端末に保存できませんでした。保存ファイルは再照合できます。":interrupted?"照合記録の保存が途中で中断された可能性があります。保存ファイルを再照合してください。":invalid?"照合記録に異常があります。現在の内容は未確認です。保存ファイルを再照合してください。":contradictory?"照合記録の件数と内容が矛盾しています。保存ファイルを再照合してください。":backupRecordExternalChange?"別画面で照合記録が変更されました。再読込して確認してください。":backupContentFailed?"保存対象の内容を確認できませんでした。再読込または保存ファイルの照合を行ってください。":changed?"前回照合時から保存対象が変更されています。":!last?"保存ファイルを照合していません。":!validFingerprint(counts?.fingerprint)?"以前の照合記録のため現在の内容は未確認です。保存ファイルを再照合してください。":!validFingerprint(currentFingerprint)?"現在の内容は未確認です。必要に応じて再読込してください。":"直近の内容確認では前回の照合記録と一致しました。";
  $("issueBackupChanges").hidden=!changed||locked;
@@ -278,7 +281,12 @@ function renderClosingSnapshot(last,totals){
 }
 async function refresh(){
  clearTransactionDetail();transactionIssuance=null;refundEligibility=null;clearPendingDisplay();clearClosingDisplay();recoveryItems=null;renderRecoveryItems();
- clearBackupDownload();clearPeriodDownloads();$("issueBackupQuickStatus").textContent="";currentFingerprint=null;
+ clearBackupDownload();clearPeriodDownloads();
+ // A successful file comparison belongs to the operation that produced it.
+ // On any new journal read retire its transient success notice, even if the
+ // new read fails; the validated historical record remains available.
+ if($("issueBackupStatus").textContent.startsWith("完全一致を確認"))backupNotice("");
+ $("issueBackupQuickStatus").textContent="";currentFingerprint=null;
  const source=db,state=await source.recover(),cash=await source.readCash(),last=cash.book.days.at(-1);if(db!==source)return;
  closedDay=!!last?.close;
  displayedClosing=!state.pending&&!cash.book.pending&&last&&!last.close&&cash.totals?{date:last.date,totals:structuredClone(cash.totals),day:structuredClone(last)}:null;
