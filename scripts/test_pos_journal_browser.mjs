@@ -771,8 +771,10 @@ await issueBackupInput(fi);await fi.locator("#issueRestoreCheck").click();await 
   assert.equal(await page.locator("#issueBackupVerify").isDisabled(),true);
   assert.equal(await readLedger(),restored);
   await page.reload();
-  await page.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("台帳状態記録の消失"));
-  assert.equal(await page.locator("#issueWorkspace").isDisabled(),true);
+  await page.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("台帳状態記録の消失")&&document.getElementById("issueWorkspace").disabled&&!document.getElementById("issueRestoreControls").disabled);
+  assert.equal(await page.locator("#issueWorkspace").evaluate(e=>e.disabled),true);
+  assert.equal(await page.locator("#issueSample").isDisabled(),true);
+  assert.equal(await page.locator("#issueBackupVerify").isDisabled(),true);
   assert.equal(await page.locator("#issueInitialize").isHidden(),true);
   await issueBackupInput(page,"wrong-password-test");await page.locator("#issueRestoreCheck").click();
   await page.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("パスワードが違うか"));
