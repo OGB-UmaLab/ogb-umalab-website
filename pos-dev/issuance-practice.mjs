@@ -881,6 +881,18 @@ function downloadBackup(blob){
  // links remain disabled until that operation finishes.
  const a=el("a");a.href=singleBackupUrl;a.download=filename;document.body.append(a);try{a.click()}finally{a.remove()}
 }
+async function checkExportCurrent(active,fingerprint){
+ if(db!==active||locked)throw Error("台帳の状態が変わりました。再読込してください");
+ let latest;
+ try{latest=await active.readIssuanceBackupFingerprint();if(!validFingerprint(latest)||!validFingerprint(fingerprint))throw Error("Invalid fingerprint")}
+ catch(e){currentFingerprint=null;backupContentFailed=true;renderBackupReminder();throw Error("保存直前の台帳を確認できませんでした。保存をやり直してください。")}
+ if(db!==active||locked)throw Error("台帳の状態が変わりました。再読込してください");
+ currentFingerprint=latest;backupContentFailed=false;
+ if(latest!==fingerprint){
+  backupVerifyFailure="バックアップ作成中に保存対象が変更されました。新しいバックアップを保存してください。";renderBackupReminder();
+  throw Error(backupVerifyFailure)
+ }
+}
 const saveBackup=backupTask(async()=>{
  clearBackupDownload();clearPeriodDownloads();backupNotice("");
  discard();discardRestore();if(!db||locked)throw Error("台帳が利用できません");
@@ -888,9 +900,9 @@ const saveBackup=backupTask(async()=>{
  const password=passwordOf("issueBackupPassword");if((password??"")!==$("issueBackupRepeat").value)throw Error("保存パスワードが一致しません");
  if(!password&&!confirm("暗号化なしで試験バックアップを保存しますか？"))return;
  backupNotice("バックアップファイルを作成しています。");
- const bundle=await active.exportIssuancePeriods({password}),blob=packIssuancePeriods(bundle);
- if(db!==active||locked)throw Error("台帳の状態が変わりました。再読込してください");
- downloadBackup(blob);backupFileAwaitingVerification=true;renderBackupReminder();backupNotice("バックアップファイル1件（"+nf.format(blob.size)+"バイト）の保存操作を実行しました。実際の保存先を確認し、保存したファイルで照合してください。受け取れなかった場合は、同じファイルを再保存できます。")
+ const {bundle,fingerprint}=await active.exportIssuancePeriods({password,includeFingerprint:true}),blob=packIssuancePeriods(bundle);
+ await checkExportCurrent(active,fingerprint);
+ downloadBackup(blob);backupVerifyFailure=null;backupFileAwaitingVerification=true;renderBackupReminder();backupNotice("バックアップファイル1件（"+nf.format(blob.size)+"バイト）の保存操作を実行しました。実際の保存先を確認し、保存したファイルで照合してください。受け取れなかった場合は、同じファイルを再保存できます。")
 });
 $("issueBackupSave").onclick=saveBackup;
 $("issueBackupQuickSave").onclick=saveBackup;
@@ -898,12 +910,13 @@ $("issuePeriodSave").onclick=backupTask(async()=>{
  clearBackupDownload();discard();discardRestore();clearPeriodDownloads();if(!db||locked)throw Error("台帳が利用できません");
  const password=passwordOf("issueBackupPassword");if((password??"")!==$("issueBackupRepeat").value)throw Error("保存パスワードが一致しません");
  if(!password&&!confirm("暗号化なしで期間別試験バックアップを作成しますか？"))return;
- const bundle=await db.exportIssuancePeriods({password}),prefix="OGB-POS-ISSUANCE-PERIOD-"+day()+"-"+crypto.randomUUID();
+ const active=db,{bundle,fingerprint}=await active.exportIssuancePeriods({password,includeFingerprint:true}),prefix="OGB-POS-ISSUANCE-PERIOD-"+day()+"-"+crypto.randomUUID();
  const files=[[prefix+"-control.json",bundle.controlText,"管理ファイルを保存"],...bundle.partTexts.map((text,i)=>[prefix+"-part-"+String(i+1).padStart(4,"0")+".json",text,"分割 "+(i+1)+" を保存"])];
  const blobs=files.map(([filename,text,label])=>({filename,label,blob:new Blob([text],{type:"application/json"})}));
  const info=validateIssuancePeriodTransport(blobs[0].blob.size,blobs.slice(1).map(x=>x.blob.size));
+ await checkExportCurrent(active,fingerprint);
  for(const {filename,label,blob} of blobs){const url=URL.createObjectURL(blob);periodUrls.push(url);const a=el("a",label+"（"+nf.format(blob.size)+"バイト）");a.href=url;a.download=filename;const row=el("p");row.append(a);$("issuePeriodDownloads").append(row)}
- backupFileAwaitingVerification=true;renderBackupReminder();backupNotice("管理ファイル1件・分割ファイル"+bundle.partTexts.length+"件、合計"+nf.format(info.totalBytes)+"バイトを作成しました。すべて保存してから完全一致を確認してください。")
+ backupVerifyFailure=null;backupFileAwaitingVerification=true;renderBackupReminder();backupNotice("管理ファイル1件・分割ファイル"+bundle.partTexts.length+"件、合計"+nf.format(info.totalBytes)+"バイトを作成しました。すべて保存してから完全一致を確認してください。")
 });
 function migrationTask(fn){return backupTask(async()=>{try{await fn()}catch(e){discardRestore();$("issueMigrationStatus").textContent="処理を中止しました："+backupErrorMessage(e)}})}
 $("issueMigrationCheck").onclick=migrationTask(async()=>{

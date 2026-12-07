@@ -578,8 +578,11 @@ async function verifyIssuanceSimulationBackup(text,{password,includeFingerprint=
  if(!equal(incoming,current))throw error("Issuance backup differs from current register");
  return {identical:true,...issuanceBackupSummary(current,registerId,issuanceProfile),...(includeFingerprint?{fingerprint:await issuanceBackupFingerprint(current)}:{})}
 }
-async function exportIssuancePeriods({password,maxEvents}={}){
- const {full,ledger}=await readIssuanceBackupPayload();return encodeIssuancePeriodBackup(full,ledger,registerId,{password,maxEvents,profile:issuanceProfile})
+async function exportIssuancePeriods({password,maxEvents,includeFingerprint=false}={}){
+ const payload=await readIssuanceBackupPayload(),{full,ledger}=payload;
+ const fingerprint=includeFingerprint?await issuanceBackupFingerprint(payload):null;
+ const bundle=await encodeIssuancePeriodBackup(full,ledger,registerId,{password,maxEvents,profile:issuanceProfile});
+ return includeFingerprint?{bundle,fingerprint}:bundle
 }
 async function verifyIssuancePeriods(controlText,partTexts,{password,includeFingerprint=false}={}){
  const incoming=await decodeIssuancePeriodBackup(controlText,partTexts,registerId,{password,profile:issuanceProfile}),current=await readIssuanceBackupPayload();

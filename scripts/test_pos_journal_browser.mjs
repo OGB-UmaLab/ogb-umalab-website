@@ -811,9 +811,31 @@ await iu.locator("#issueBackupVerify").click();await iu.waitForFunction(()=>docu
 assert.match(await iu.locator("#issueBackupWorkflow").textContent(),/今回の照合は未完了.*一致しません.*前回の照合記録は更新していません/);
 assert.deepEqual(await iu.evaluate(()=>({at:localStorage.getItem("ogb-pos-issuance-last-backup-check-v1"),counts:localStorage.getItem("ogb-pos-issuance-last-backup-counts-v1")})),beforeOldBackupCheck);
 assert.equal(await readPhase123Ledger(),beforeOldBackupLedger);
+// A catalog change on another connection after export snapshot creation.
+await iu.evaluate(()=>{
+ const subtle=crypto.subtle,original=subtle.digest;
+ Object.defineProperty(subtle,"digest",{configurable:true,value:async function(algorithm,data){
+  const prefix=new TextDecoder().decode(new Uint8Array(data.buffer??data,data.byteOffset??0,Math.min(data.byteLength,64)));
+  const result=await original.call(this,algorithm,data);
+  if(prefix.startsWith('{"environment":"issuance-simulation","notice":')){
+   delete subtle.digest;
+   const {openJournal}=await import("/pos-dev/journal.mjs"),other=await openJournal({registerId:"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",name:"ogb-pos-development-tax-issuance-ui-v1",experimentalTax:true,experimentalPartialReturn:true,experimentalIssuance:true,allowCreate:false});
+   try{const c=await other.readCatalog();await other.saveIssuerProfile(c.revision,{effectiveFrom:"2099-02-01",issuer:{...c.issuerHistory.at(-1).issuer,simplifiedEligible:true}},"issuer-profile-verified")}finally{other.close()}
+  }
+  return result
+ }})
+});
+let staleExportDownloads=0;const staleExportDownload=()=>staleExportDownloads++;iu.on("download",staleExportDownload);
+await iu.locator("#issueBackupQuickSave").click();await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("作成中に保存対象が変更されました")&&!document.getElementById("issueWorkspace").disabled);
+iu.off("download",staleExportDownload);assert.equal(staleExportDownloads,0);
+assert.equal(await iu.locator("#issueBackupQuickRetry").isHidden(),true);assert.equal(await iu.locator("#issueBackupQuickRetry").getAttribute("href"),null);
+assert.match(await iu.locator("#issueBackupWorkflow").textContent(),/作成中に保存対象が変更/);
+assert.deepEqual(await iu.evaluate(()=>({at:localStorage.getItem("ogb-pos-issuance-last-backup-check-v1"),counts:localStorage.getItem("ogb-pos-issuance-last-backup-counts-v1")})),beforeOldBackupCheck);
+assert.equal(await readPhase123Ledger(),beforeOldBackupLedger);
 const configDownload=iu.waitForEvent("download");await iu.locator("#issueBackupQuickSave").click();const configFile=await configDownload,configBytes=await fs.readFile(await configFile.path());
 await iu.locator("#issueBackupFile").setInputFiles({name:configFile.suggestedFilename(),mimeType:"application/octet-stream",buffer:configBytes});await iu.locator("#issueBackupVerify").click();await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("完全一致を確認"));await iu.locator("#issueBackupChanges").waitFor({state:"hidden"});assert.match(await iu.locator("#issueBackupWorkflow").textContent(),/照合記録と一致しています/);
 console.log("PASS "+name+" stale backup verification failure does not replace previous successful check, correct file clears failure");
+console.log("PASS "+name+" concurrent export change refuses stale download, preserves check record, fresh save verifies");
 // Another connection completes the unresolved output after the verified copy.
 // No source transaction or issued document is changed; a new event is appended.
 await iu.evaluate(async()=>{
