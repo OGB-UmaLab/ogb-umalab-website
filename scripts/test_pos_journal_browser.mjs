@@ -1039,6 +1039,61 @@ for(const operation of ["mark","unmark"]){
  assert.equal(await readPhase123Ledger(),ledger)
 }
 console.log("PASS "+name+" pending marker silent write and removal failures refuse success and preserve previous record");
+// Do not trust a storage method's return or exception as proof of what
+// was written. Roll back only our own values, and retain the pending
+// token when recovery itself cannot be confirmed.
+for(const variant of ["ignored-counts","ignored-time","throw-after-counts","throw-after-time","rollback-ignored"]){
+ const before=await phase151Record(),ledger=await readPhase123Ledger();
+ const pendingKey="ogb-pos-issuance-backup-record-pending-v1";
+ await iu.waitForFunction(at=>Date.now()>Date.parse(at),before.at);
+ await iu.evaluate(variant=>{
+  const original=Storage.prototype.setItem,ck="ogb-pos-issuance-last-backup-check-v1",mk="ogb-pos-issuance-last-backup-counts-v1";
+  let counts=0,times=0;window.__phase163Injected=false;
+  Object.defineProperty(Storage.prototype,"setItem",{configurable:true,writable:true,value:function(k,v){
+   if(this!==localStorage)return original.call(this,k,v);
+   if(k===mk){
+    counts++;
+    if(variant==="ignored-counts"&&counts===1){window.__phase163Injected=true;return}
+    if(variant==="throw-after-counts"&&counts===1){original.call(this,k,v);window.__phase163Injected=true;throw Error("Synthetic post-write failure")}
+    if(variant==="rollback-ignored"&&counts===2)return
+   }
+   if(k===ck){
+    times++;
+    if(variant==="ignored-time"&&times===1){window.__phase163Injected=true;return}
+    if(variant==="throw-after-time"&&times===1){original.call(this,k,v);window.__phase163Injected=true;throw Error("Synthetic post-write failure")}
+    if(variant==="rollback-ignored"&&times===1){window.__phase163Injected=true;throw Error("Synthetic write failure")}
+   }
+   return original.call(this,k,v)
+  }});
+  window.__phase163Restore=()=>{Storage.prototype.setItem=original;delete window.__phase163Restore}
+ },variant);
+ try{
+  await iu.locator("#issueBackupFile").setInputFiles({name:closeFile.suggestedFilename(),mimeType:"application/octet-stream",buffer:closeBytes});
+  await iu.locator("#issueBackupVerify").click();
+  await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueBackupStatus").textContent.includes("照合記録の保存を完了できませんでした"));
+  assert.equal(await iu.evaluate(()=>window.__phase163Injected),true);
+  assert.doesNotMatch(await iu.locator("#issueBackupStatus").textContent(),/完全一致を確認/);
+  assert.equal(await readPhase123Ledger(),ledger);
+  if(variant==="rollback-ignored"){
+   const partial=await phase151Record();assert.equal(partial.at,before.at);assert.notEqual(partial.counts,before.counts);
+   assert.ok(await iu.evaluate(k=>localStorage.getItem(k),pendingKey))
+  }else{
+   assert.deepEqual(await phase151Record(),before);
+   assert.equal(await iu.evaluate(k=>localStorage.getItem(k),pendingKey),null)
+  }
+ }finally{await iu.evaluate(()=>window.__phase163Restore?.())}
+ if(variant==="rollback-ignored"){
+  await iu.reload();await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueStatus").textContent.includes("試験専用台帳を確認"));
+  assert.match(await iu.locator("#issueBackupCheckState").textContent(),/途中で中断/)
+ }
+ await iu.locator("#issueBackupFile").setInputFiles({name:closeFile.suggestedFilename(),mimeType:"application/octet-stream",buffer:closeBytes});
+ await iu.locator("#issueBackupVerify").click();
+ await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueBackupStatus").textContent.includes("完全一致を確認"));
+ assert.equal(await iu.evaluate(k=>localStorage.getItem(k),pendingKey),null);
+ assert.match(await iu.locator("#issueBackupWorkflow").textContent(),/照合記録と一致しています/);
+ assert.equal(await readPhase123Ledger(),ledger)
+}
+console.log("PASS "+name+" actual-value metadata rollback handles ignored writes, post-write exceptions and failed rollback");
 // Invalid metadata is never a trustworthy historical timestamp or match.
 {
  const before=await phase151Record(),ledger=await readPhase123Ledger();

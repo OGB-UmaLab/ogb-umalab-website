@@ -66,28 +66,32 @@ function rememberBackupCheck(summary){
  // Mark the update before either legacy key is written. A process that
  // stops before the final removal leaves an incomplete record on restart.
  // All cooperating writers already hold the shared exclusive lock.
- let previous=null,previousAt=null,previousPending=null,attempted=null,at=null,token=null,marked=false,wroteCounts=false,wroteAt=false;
+ let previous=null,previousAt=null,previousPending=null,attempted=null,at=null,token=null;
  const restoreKey=(key,value)=>{if(value===null)localStorage.removeItem(key);else localStorage.setItem(key,value)};
  try{
   previous=localStorage.getItem(backupCountsKey);previousAt=localStorage.getItem(backupCheckKey);previousPending=localStorage.getItem(backupPendingKey);
   at=new Date().toISOString();token=crypto.randomUUID();
   attempted=JSON.stringify({at,transactions:summary.transactions,issuanceEvents:summary.issuanceEvents,fingerprint:summary.fingerprint});
-  localStorage.setItem(backupPendingKey,token);marked=true;
+  localStorage.setItem(backupPendingKey,token);
   // Do not touch either legacy key until the interruption guard is readable.
   if(localStorage.getItem(backupPendingKey)!==token)throw Error("Backup record pending marker not saved");
-  localStorage.setItem(backupCountsKey,attempted);wroteCounts=true;
-  localStorage.setItem(backupCheckKey,at);wroteAt=true;
+  localStorage.setItem(backupCountsKey,attempted);
+  localStorage.setItem(backupCheckKey,at);
   if(localStorage.getItem(backupPendingKey)!==token||localStorage.getItem(backupCountsKey)!==attempted||localStorage.getItem(backupCheckKey)!==at)throw Error("Backup record changed while saving");
   localStorage.removeItem(backupPendingKey);
   // Successful return from removeItem is not the final commit check.
   // Never claim success with a remaining marker or a changed record.
   if(backupRecordSnapshot()!==JSON.stringify([at,attempted,null]))throw Error("Backup record commit not confirmed");
  }catch{
-  if(marked)try{
-   if(localStorage.getItem(backupPendingKey)===token&&localStorage.getItem(backupCountsKey)===(wroteCounts?attempted:previous)&&localStorage.getItem(backupCheckKey)===(wroteAt?at:previousAt)){
-    if(wroteCounts)restoreKey(backupCountsKey,previous);
-    if(wroteAt)restoreKey(backupCheckKey,previousAt);
-    if(localStorage.getItem(backupCountsKey)===previous&&localStorage.getItem(backupCheckKey)===previousAt)restoreKey(backupPendingKey,previousPending)
+  if(token!==null)try{
+   // A failed call may have changed storage before throwing; conversely
+   // a call that returned may have been ignored. Inspect actual values,
+   // and restore only our own attempted values under our pending token.
+   const storedCounts=localStorage.getItem(backupCountsKey),storedAt=localStorage.getItem(backupCheckKey);
+   if(localStorage.getItem(backupPendingKey)===token&&[previous,attempted].includes(storedCounts)&&[previousAt,at].includes(storedAt)){
+    if(storedCounts!==previous)restoreKey(backupCountsKey,previous);
+    if(storedAt!==previousAt)restoreKey(backupCheckKey,previousAt);
+    if(backupRecordSnapshot()===JSON.stringify([previousAt,previous,token]))restoreKey(backupPendingKey,previousPending)
    }
   }catch{/* Leave the pending marker if rollback cannot be completed. */}
   backupRecordFailed=true;currentFingerprint=null;backupFileAwaitingVerification=true;
