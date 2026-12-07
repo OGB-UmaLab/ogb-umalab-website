@@ -34,11 +34,12 @@ function renderBackupReminder(){
  $("issueBackupLastCheck").textContent=interrupted||invalid?"保存ファイルの照合日時は確認できません。":last?"最後の保存ファイル照合："+new Intl.DateTimeFormat("ja-JP",{timeZone:"Asia/Tokyo",dateStyle:"medium",timeStyle:"short"}).format(new Date(last))+"（照合時点の記録）":"保存ファイルの照合日時は記録されていません。";
  const countChanged=!!(counts&&currentCounts&&(counts.transactions!==currentCounts.transactions||counts.issuanceEvents!==currentCounts.issuanceEvents));
  const contentChanged=!!(validFingerprint(counts?.fingerprint)&&validFingerprint(currentFingerprint)&&counts.fingerprint!==currentFingerprint);
- const changed=!invalid&&!interrupted&&!backupRecordExternalChange&&(countChanged||contentChanged);
- const uncertain=invalid||interrupted||backupRecordExternalChange||backupContentFailed||backupRecordFailed||!!(last&&!validFingerprint(counts?.fingerprint));
+ const contradictory=!!(countChanged&&validFingerprint(currentFingerprint)&&counts?.fingerprint===currentFingerprint);
+ const changed=!contradictory&&!invalid&&!interrupted&&!backupRecordExternalChange&&(countChanged||contentChanged);
+ const uncertain=contradictory||invalid||interrupted||backupRecordExternalChange||backupContentFailed||backupRecordFailed||!!(last&&!validFingerprint(counts?.fingerprint));
  const matched=!changed&&!uncertain&&!!last&&validFingerprint(counts?.fingerprint)&&counts.fingerprint===currentFingerprint;
  const status=$("issueBackupCheckState");
- status.textContent=backupRecordFailed?"照合記録を端末に保存できませんでした。保存ファイルは再照合できます。":interrupted?"照合記録の保存が途中で中断された可能性があります。保存ファイルを再照合してください。":invalid?"照合記録に異常があります。現在の内容は未確認です。保存ファイルを再照合してください。":backupRecordExternalChange?"別画面で照合記録が変更されました。再読込して確認してください。":backupContentFailed?"保存対象の内容を確認できませんでした。再読込または保存ファイルの照合を行ってください。":changed?"前回照合時から保存対象が変更されています。":!last?"保存ファイルを照合していません。":!validFingerprint(counts?.fingerprint)?"以前の照合記録のため現在の内容は未確認です。保存ファイルを再照合してください。":!validFingerprint(currentFingerprint)?"現在の内容は未確認です。必要に応じて再読込してください。":"直近の内容確認では前回の照合記録と一致しました。";
+ status.textContent=backupRecordFailed?"照合記録を端末に保存できませんでした。保存ファイルは再照合できます。":interrupted?"照合記録の保存が途中で中断された可能性があります。保存ファイルを再照合してください。":invalid?"照合記録に異常があります。現在の内容は未確認です。保存ファイルを再照合してください。":contradictory?"照合記録の件数と内容が矛盾しています。保存ファイルを再照合してください。":backupRecordExternalChange?"別画面で照合記録が変更されました。再読込して確認してください。":backupContentFailed?"保存対象の内容を確認できませんでした。再読込または保存ファイルの照合を行ってください。":changed?"前回照合時から保存対象が変更されています。":!last?"保存ファイルを照合していません。":!validFingerprint(counts?.fingerprint)?"以前の照合記録のため現在の内容は未確認です。保存ファイルを再照合してください。":!validFingerprint(currentFingerprint)?"現在の内容は未確認です。必要に応じて再読込してください。":"直近の内容確認では前回の照合記録と一致しました。";
  $("issueBackupChanges").hidden=!changed||locked;
  $("issueBackupReminder").hidden=(!closedDay&&!changed&&!uncertain&&!backupFileAwaitingVerification&&!backupVerifyFailure)||locked;
  $("issueBackupWorkflow").textContent=backupRecordFailed?"保存ファイルの内容は一致しましたが、照合記録の保存を完了できませんでした。保存したファイルを再照合してください。":interrupted?"照合記録が未完了です。復元や取引の再実行は不要です。保存したファイルを再照合してください。":backupRecordExternalChange?"別画面で照合記録が変更されたため、現在の一致状態は未確認です。再読込して確認してください。":backupVerifyFailure?("今回の照合は未完了です。"+backupVerifyFailure+" 前回の照合記録は更新していません。"):backupFileAwaitingVerification?"保存操作済み・保存ファイルの照合待ち。実際に保存されたファイルを選んで確認してください。":changed?"新しいバックアップが必要です。":uncertain?"保存状態の再確認が必要です。":matched?"直近の内容確認は照合記録と一致しています。保存先のファイルが残っていることも確認してください。":!last?"バックアップの保存と照合が必要です。":"現在の内容が前回の保存ファイルと一致するか再確認してください。";
@@ -57,6 +58,7 @@ async function withBackupRecordLock(fn){
 function rememberBackupCheck(summary){
  backupVerifyFailure=null;backupFileAwaitingVerification=false;
  currentFingerprint=validFingerprint(summary.fingerprint)?summary.fingerprint:null;
+ currentCounts={transactions:summary.transactions,issuanceEvents:summary.issuanceEvents};
  backupContentFailed=false;backupRecordFailed=false;backupRecordExternalChange=false;
  // Mark the update before either legacy key is written. A process that
  // stops before the final removal leaves an incomplete record on restart.
@@ -101,13 +103,13 @@ async function checkBackupContent(){
  try{
   const snapshot=backupRecordSnapshot(),record=parseBackupRecord(snapshot);
   if(!active||record.interrupted||record.invalid||!validFingerprint(record.counts?.fingerprint)){renderBackupReminder();return}
-  const fingerprint=await active.readIssuanceBackupFingerprint();
-  if(!validFingerprint(fingerprint))throw Error("Invalid verified fingerprint");
+  const {fingerprint,transactions,issuanceEvents}=await active.readIssuanceBackupFingerprint({includeCounts:true});
+  if(!validFingerprint(fingerprint)||!Number.isSafeInteger(transactions)||transactions<0||!Number.isSafeInteger(issuanceEvents)||issuanceEvents<0)throw Error("Invalid verified fingerprint");
   // Startup intentionally remains UI-locked until its read-only checks finish.
   // A closed/replaced connection is still rejected.
   if(db!==active)return;
   if(revision!==backupRecordRevision||snapshot!==backupRecordSnapshot()){invalidateExternalBackupRecord();return}
-  currentFingerprint=fingerprint;backupRecordExternalChange=false
+  currentCounts={transactions,issuanceEvents};currentFingerprint=fingerprint;backupRecordExternalChange=false
  }catch{if(db===active){currentFingerprint=null;backupContentFailed=true}}
  renderBackupReminder()
 }
@@ -939,11 +941,14 @@ function downloadBackup(blob,fingerprint){
 function triggerBackupDownload(url,filename){const a=el("a");a.href=url;a.download=filename;document.body.append(a);try{a.click()}finally{a.remove()}}
 async function checkExportCurrent(active,fingerprint){
  if(db!==active||locked)throw Error("台帳の状態が変わりました。再読込してください");
- let latest;
- try{latest=await active.readIssuanceBackupFingerprint();if(!validFingerprint(latest)||!validFingerprint(fingerprint))throw Error("Invalid fingerprint")}
- catch(e){currentFingerprint=null;backupContentFailed=true;renderBackupReminder();throw Error("保存直前の台帳を確認できませんでした。保存をやり直してください。")}
+ let latest,counts;
+ try{
+  const s=await active.readIssuanceBackupFingerprint({includeCounts:true});latest=s.fingerprint;
+  if(!validFingerprint(latest)||!validFingerprint(fingerprint)||!Number.isSafeInteger(s.transactions)||s.transactions<0||!Number.isSafeInteger(s.issuanceEvents)||s.issuanceEvents<0)throw Error("Invalid fingerprint");
+  counts={transactions:s.transactions,issuanceEvents:s.issuanceEvents}
+ }catch(e){currentFingerprint=null;backupContentFailed=true;renderBackupReminder();throw Error("保存直前の台帳を確認できませんでした。保存をやり直してください。")}
  if(db!==active||locked)throw Error("台帳の状態が変わりました。再読込してください");
- currentFingerprint=latest;backupContentFailed=false;
+ currentCounts=counts;currentFingerprint=latest;backupContentFailed=false;
  if(latest!==fingerprint){
   backupVerifyFailure="バックアップ作成中に保存対象が変更されました。新しいバックアップを保存してください。";renderBackupReminder();
   throw Error(backupVerifyFailure)

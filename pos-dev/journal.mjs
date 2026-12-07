@@ -569,7 +569,10 @@ function pristineIssuanceTarget(v){
  if(f.journal.nextSequence!==1||f.journal.entries.length||f.journal.abandoned.length||f.journal.pending||!equal(f.catalog,emptyCatalog(registerId))||!equal(f.cashbook,emptyCashBook(registerId))||!equal(v.ledger,emptyIssuanceSimulation(registerId)))throw error("Issuance restore requires a pristine register; overwrite refused")
 }
 function readIssuanceBackupPayload(){return transact("readonly",(c,s)=>issuanceBackupRead(c,s,c.done))}
-async function readIssuanceBackupFingerprint(){return issuanceBackupFingerprint(await readIssuanceBackupPayload())}
+async function readIssuanceBackupFingerprint({includeCounts=false}={}){
+  const payload=await readIssuanceBackupPayload(),fingerprint=await issuanceBackupFingerprint(payload);
+  return includeCounts?{fingerprint,transactions:payload.full.journal.entries.length,issuanceEvents:payload.ledger.events.length}:fingerprint
+ }
 async function exportIssuanceSimulationBackup({password}={}){
  const {full,ledger}=await readIssuanceBackupPayload();return encodeIssuanceBackup(full,ledger,registerId,{password,profile:issuanceProfile})
 }

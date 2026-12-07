@@ -871,10 +871,12 @@ console.log("PASS "+name+" backup metadata write failures refuse completion, pre
  const updatePeer=()=>peer.evaluate(()=>{
   const ck="ogb-pos-issuance-last-backup-check-v1",mk="ogb-pos-issuance-last-backup-counts-v1",m=JSON.parse(localStorage.getItem(mk));
   m.at=new Date(Date.parse(m.at)-1000).toISOString();
-  localStorage.setItem(mk,JSON.stringify(m));localStorage.setItem(ck,m.at)
+  const counts=JSON.stringify(m);localStorage.setItem(mk,counts);localStorage.setItem(ck,m.at);
+  return {at:m.at,counts}
  });
+ const waitPeerRecord=expected=>iu.waitForFunction(({at,counts})=>localStorage.getItem("ogb-pos-issuance-last-backup-check-v1")===at&&localStorage.getItem("ogb-pos-issuance-last-backup-counts-v1")===counts,expected);
  try{
-  await updatePeer();
+  await waitPeerRecord(await updatePeer());
   await iu.waitForFunction(()=>document.getElementById("issueBackupCheckState").textContent.includes("別画面で照合記録が変更"));
   assert.doesNotMatch(await iu.locator("#issueBackupStatus").textContent(),/完全一致を確認/);
   assert.match(await iu.locator("#issueBackupWorkflow").textContent(),/現在の一致状態は未確認/);
@@ -895,7 +897,7 @@ console.log("PASS "+name+" backup metadata write failures refuse completion, pre
    }})
   });
   await iu.locator("#issueRefresh").click();await iu.waitForFunction(()=>window.__phase152Paused);
-  await updatePeer();
+  await waitPeerRecord(await updatePeer());
   await iu.waitForFunction(()=>document.getElementById("issueBackupCheckState").textContent.includes("別画面で照合記録が変更"));
   await iu.evaluate(()=>window.__phase152Release());
   await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled);
@@ -921,7 +923,7 @@ console.log("PASS "+name+" backup metadata write failures refuse completion, pre
    }})
   });
   await iu.locator("#issueBackupVerify").click();await iu.waitForFunction(()=>window.__phase152Paused);
-  await updatePeer();const peerRecord=await phase151Record();
+  const peerRecord=await updatePeer();await waitPeerRecord(peerRecord);
   await iu.waitForFunction(()=>document.getElementById("issueBackupCheckState").textContent.includes("別画面で照合記録が変更"));
   await iu.evaluate(()=>window.__phase152Release());
   await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueBackupStatus").textContent.includes("照合中に別画面で照合記録が変更"));
@@ -1028,6 +1030,29 @@ console.log("PASS "+name+" interrupted backup record and orphaned metadata fail 
  assert.equal(await readPhase123Ledger(),ledger)
 }
 console.log("PASS "+name+" malformed and contradictory backup metadata rejected without editing records; saved-file re-verification repairs");
+// Matching digest with inconsistent counts is metadata corruption, not a ledger change.
+{
+ const before=await phase151Record(),ledger=await readPhase123Ledger();
+ await iu.evaluate(()=>{
+  const key="ogb-pos-issuance-last-backup-counts-v1",m=JSON.parse(localStorage.getItem(key));
+  m.transactions++;m.issuanceEvents++;localStorage.setItem(key,JSON.stringify(m))
+ });
+ const bad=await phase151Record();
+ await iu.locator("#issueRefresh").click();
+ await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueStatus").textContent.includes("保存状態を再確認しました"));
+ assert.match(await iu.locator("#issueBackupCheckState").textContent(),/件数と内容が矛盾/);
+ assert.equal(await iu.locator("#issueBackupChanges").isHidden(),true);
+ assert.equal(await iu.locator("#issueBackupReminder").isVisible(),true);
+ assert.deepEqual(await phase151Record(),bad);assert.equal(await readPhase123Ledger(),ledger);
+ await iu.locator("#issueBackupFile").setInputFiles({name:closeFile.suggestedFilename(),mimeType:"application/octet-stream",buffer:closeBytes});
+ await iu.locator("#issueBackupVerify").click();
+ await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueBackupStatus").textContent.includes("完全一致を確認"));
+ const fixed=JSON.parse((await phase151Record()).counts),original=JSON.parse(before.counts);
+ assert.deepEqual([fixed.transactions,fixed.issuanceEvents,fixed.fingerprint],[original.transactions,original.issuanceEvents,original.fingerprint]);
+ assert.match(await iu.locator("#issueBackupWorkflow").textContent(),/照合記録と一致しています/);
+ assert.equal(await readPhase123Ledger(),ledger)
+}
+console.log("PASS "+name+" same-snapshot backup counts and digest distinguish inconsistent metadata from ledger change");
 // A future issuer configuration changes no sales or issuance event counts.
 await iu.evaluate(async()=>{
  const {openJournal}=await import("/pos-dev/journal.mjs");
