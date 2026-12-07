@@ -725,6 +725,47 @@ await issueBackupInput(fi);await fi.locator("#issueRestoreCheck").click();await 
 await fi.goto(origin);await fi.evaluate(()=>new Promise((resolve,reject)=>{const q=indexedDB.deleteDatabase("ogb-pos-development-tax-issuance-ui-v1");q.onsuccess=resolve;q.onerror=()=>reject(q.error);q.onblocked=()=>reject(Error("Delete blocked"))}));
 await fi.goto(origin+"/pos-dev/issuance-practice.html");await fi.waitForFunction(()=>localStorage.getItem("ogb-pos-issuance-ui-v1")==="restore-required"&&document.getElementById("issueStatus").textContent.includes("新規作成は停止しました"));assert.equal(await fi.locator("#issueWorkspace").evaluate(e=>e.disabled),true);assert.equal(await fi.locator("#issueSample").isDisabled(),true);assert.equal(await fi.locator("#issuePreview").isDisabled(),true);assert.equal(await fi.locator("#issueInitialize").isHidden(),true);
 await issueBackupInput(fi);await fi.locator("#issueRestoreCheck").click();await fi.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("まだ台帳を書き換えていません"));assert.equal(await fi.locator("#issueWorkspace").evaluate(e=>e.disabled),true);assert.equal(await fi.locator("#issueSample").isDisabled(),true);await fi.locator("#issueRestoreApply").click();await fi.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("復元完了"));assert.match(await fi.locator("#issueSearchInfo").textContent(),/^3件/);await fi.reload();await fi.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("試験専用台帳を確認"));await freshIssueContext.close();
+// A completed restore is not repeated if its final verification record
+// cannot be saved. Exercise a real writer lock in an isolated new register.
+{
+ const ctx=await b.newContext(),page=await ctx.newPage(),peer=await ctx.newPage();
+ page.on("dialog",d=>d.accept());
+ const readLedger=()=>page.evaluate(async()=>{
+  const {openJournal}=await import("/pos-dev/journal.mjs");
+  const db=await openJournal({registerId:"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",name:"ogb-pos-development-tax-issuance-ui-v1",experimentalTax:true,experimentalPartialReturn:true,experimentalIssuance:true,allowCreate:false});
+  try{return JSON.stringify(await db.readIssuanceLedger())}finally{db.close()}
+ });
+ try{
+  await page.goto(origin+"/pos-dev/issuance-practice.html");await page.locator("#issueInitialize").waitFor({state:"visible"});
+  await peer.goto(origin);
+  await peer.evaluate(()=>{
+   window.__phase156Held=false;
+   window.__phase156Lock=navigator.locks.request("ogb-pos-issuance-backup-record-v1",{mode:"exclusive"},()=>new Promise(resolve=>{window.__phase156Release=resolve;window.__phase156Held=true}))
+  });
+  await peer.waitForFunction(()=>window.__phase156Held);
+  await issueBackupInput(page);await page.locator("#issueRestoreCheck").click();
+  await page.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("まだ台帳を書き換えていません"));
+  await page.locator("#issueRestoreApply").click();
+  await page.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueBackupStatus").textContent.includes("復元完了"));
+  const message=await page.locator("#issueBackupStatus").textContent();
+  assert.match(message,/最終再確認および照合記録の保存は未完了/);
+  assert.match(message,/復元を繰り返さず/);assert.doesNotMatch(message,/確認待ちの現金処理・帳票出力はありません/);
+  assert.match(await page.locator("#issueBackupWorkflow").textContent(),/復元を繰り返さず/);
+  assert.match(await page.locator("#issueSearchInfo").textContent(),/^3件/);
+  assert.equal(await page.locator("#issueRestoreApply").isDisabled(),true);
+  assert.equal(await page.evaluate(()=>localStorage.getItem("ogb-pos-issuance-last-backup-check-v1")),null);
+  const restored=await readLedger();
+  await peer.evaluate(async()=>{window.__phase156Release();await window.__phase156Lock});
+  await issueBackupInput(page);await page.locator("#issueBackupVerify").click();
+  await page.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueBackupStatus").textContent.includes("完全一致を確認"));
+  assert.equal(await readLedger(),restored);
+  assert.ok(await page.evaluate(()=>localStorage.getItem("ogb-pos-issuance-last-backup-check-v1")));
+  assert.match(await page.locator("#issueBackupWorkflow").textContent(),/照合記録と一致しています/);
+  await page.reload();await page.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueStatus").textContent.includes("試験専用台帳を確認"));
+  assert.equal(await readLedger(),restored)
+ }finally{await peer.evaluate(()=>window.__phase156Release?.()).catch(()=>{});await ctx.close()}
+}
+console.log("PASS "+name+" completed restore survives verification-record lock conflict, explicit read-only recheck avoids duplicate restoration");
 // Period save and restore through the same explicit pristine-target workflow.
 await iu.locator("#issueBackupPassword").fill(ipw);await iu.locator("#issueBackupRepeat").fill(ipw);await iu.locator("#issuePeriodSave").click();await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("分割ファイル"));
 const periodLinks=iu.locator("#issuePeriodDownloads a"),periodInputs=[];

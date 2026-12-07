@@ -1089,17 +1089,27 @@ $("issueRestoreApply").onclick=backupTask(async()=>{
  resetTransactionSelection();closeDocumentSelection();txAfter=0;page=1;
  clearSearchFields();appliedSearchFilters={page:1,pageSize:20};searchDirty=false;
  await refresh();localStorage.setItem(marker,"initialized");locked=false;
- const active=db;let recordSaved=false;
+ const active=db;let recordSaved=false,finalConfirmed=false;
  try{
   recordSaved=await withBackupRecordLock(async()=>{
    const latest=await active.readIssuanceBackupFingerprint();
-   if(db!==active||locked||!validFingerprint(latest)||latest!==verified.fingerprint||revision!==backupRecordRevision||recordSnapshot!==backupRecordSnapshot())return false;
+   if(db!==active||locked||!validFingerprint(latest)||latest!==verified.fingerprint)return false;
+   finalConfirmed=true;
+   if(revision!==backupRecordRevision||recordSnapshot!==backupRecordSnapshot())return false;
    return rememberBackupCheck(verified)
   })
  }catch{/* A committed restore must not be repeated for a metadata failure. */}
- if(!recordSaved){currentFingerprint=null;backupRecordFailed=true;backupFileAwaitingVerification=true}
+ if(!recordSaved){
+  currentFingerprint=null;backupRecordFailed=finalConfirmed;backupContentFailed=!finalConfirmed;
+  backupFileAwaitingVerification=false;
+  backupVerifyFailure="復元済みです。"+(finalConfirmed?"照合記録の保存は未完了です。":"現在の台帳との最終再確認および照合記録の保存は未完了です。")+"復元を繰り返さず、保存ファイルを再照合してください。"
+ }
  renderRecoveryItems();renderBackupReminder();
- backupNotice("復元完了：全取引・発行履歴の完全一致を確認しました。"+(recordSaved?"":"照合記録の保存は未完了です。復元を繰り返さず、保存ファイルを再照合してください。")+(verified.pendingId||verified.cashPendingId||verified.unresolvedOutputs?"確認が必要な処理があります。画面上部の案内を確認してください。":"確認待ちの現金処理・帳票出力はありません。"));notice("試験台帳の復元が完了しました。")
+ const result=recordSaved?"復元完了：全取引・発行履歴の完全一致を確認しました。":"復元完了：復元直後の一致は確認済みです。"+(finalConfirmed?"照合記録の保存は未完了です。":"現在の台帳との最終再確認および照合記録の保存は未完了です。")+"復元を繰り返さず、保存ファイルを再照合してください。";
+ // The earlier verified snapshot is not a current pending-operation check.
+ // When the final check is unavailable, direct the operator to the live panel.
+ const followup=!finalConfirmed?"現在の未確定処理は画面上部の案内を確認してください。":verified.pendingId||verified.cashPendingId||verified.unresolvedOutputs?"確認が必要な処理があります。画面上部の案内を確認してください。":"確認待ちの現金処理・帳票出力はありません。";
+ backupNotice(result+followup);notice("試験台帳の復元が完了しました。")
 });
 function renderBackupSelection(){
  const status=$("issueBackupSelection"),period=$("issueBackupMode").value==="period";
