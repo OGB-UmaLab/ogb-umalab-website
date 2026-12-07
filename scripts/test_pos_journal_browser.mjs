@@ -849,8 +849,17 @@ await iu.evaluate(async()=>{
   const p=await db.previewIssuanceCommand(cmd);await db.commitIssuanceCommand(p.token,"issuance-simulation-commit-verified")
  }finally{db.close()}
 });
+const beforeStaleRetryCheck=await iu.evaluate(()=>({at:localStorage.getItem("ogb-pos-issuance-last-backup-check-v1"),counts:localStorage.getItem("ogb-pos-issuance-last-backup-counts-v1")}));
+const beforeStaleRetryLedger=await readPhase123Ledger();
+let staleRetryCount=0;const onStaleRetry=()=>staleRetryCount++;iu.on("download",onStaleRetry);
+await iu.locator("#issueBackupQuickRetry").click();
+await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("再保存できませんでした")&&!document.getElementById("issueWorkspace").disabled);
+iu.off("download",onStaleRetry);assert.equal(staleRetryCount,0);assert.equal(await iu.locator("#issueBackupQuickRetry").getAttribute("href"),null);assert.equal(await iu.locator("#issueBackupRetry").isHidden(),true);
+assert.deepEqual(await iu.evaluate(()=>({at:localStorage.getItem("ogb-pos-issuance-last-backup-check-v1"),counts:localStorage.getItem("ogb-pos-issuance-last-backup-counts-v1")})),beforeStaleRetryCheck);
+assert.equal(await readPhase123Ledger(),beforeStaleRetryLedger);
 await iu.locator("#issueRefresh").click();await iu.locator("#issueBackupChanges").waitFor({state:"visible"});
 assert.match(await iu.locator("#issueBackupReminderText").textContent(),/件数が変わりました/);
+console.log("PASS "+name+" stale backup retry refused, links removed, verified history and ledger preserved");
 await iu.locator("#issueBackupFile").setInputFiles({name:configFile.suggestedFilename(),mimeType:"application/octet-stream",buffer:configBytes});await iu.locator("#issueBackupVerify").click();await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("処理を中止"));assert.equal(await iu.locator("#issueBackupChanges").isVisible(),true);
 console.log("PASS "+name+" closing backup reminder, one-file download, verified timestamp only after readback, reload");
 await iuContext.close();console.log("PASS "+name+" isolated issuance UI: explicit setup, committed sample, preview invalidation, correction, output recovery, search, return, print refusal, encrypted backup, exact verification, pristine restore and missing DB recovery");
