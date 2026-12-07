@@ -1026,6 +1026,29 @@ console.log("PASS "+name+" changed backup selection refuses stale verification r
 await periodInput(iu);await iu.locator("#issueMigrationCheck").click();await iu.waitForFunction(()=>document.getElementById("issueMigrationStatus").textContent.includes("まだ台帳を書き換えていません"));assert.match(await iu.locator("#issueStorageLayout").textContent(),/単一台帳/);
 await iu.locator("#issueBackupReadPassword").fill("changed-password");assert.equal(await iu.locator("#issueMigrationApply").isDisabled(),true);
 await periodInput(iu);await iu.locator("#issueMigrationCheck").click();await iu.waitForFunction(()=>document.getElementById("issueMigrationStatus").textContent.includes("まだ台帳を書き換えていません"));
+// Another tab holding the lifecycle lock must prevent a confirmed migration.
+{
+ const peer=await iuContext.newPage();
+ const before=await iu.evaluate(()=>[localStorage.getItem("ogb-pos-issuance-ui-v1"),localStorage.getItem("ogb-pos-issuance-last-backup-check-v1"),localStorage.getItem("ogb-pos-issuance-last-backup-counts-v1")]);
+ try{
+  await peer.goto(origin);
+  await peer.evaluate(()=>{
+   window.__phase175Held=false;
+   window.__phase175Lock=navigator.locks.request("ogb-pos-issuance-register-lifecycle-v1",{mode:"exclusive"},()=>new Promise(resolve=>{window.__phase175Release=resolve;window.__phase175Held=true}))
+  });
+  await peer.waitForFunction(()=>window.__phase175Held);
+  await iu.locator("#issueMigrationApply").click();
+  await iu.waitForFunction(()=>document.getElementById("issueMigrationStatus").textContent.includes("別画面で台帳の初期設定・復元を実行中")&&!document.getElementById("issueBackupControls").disabled);
+  assert.equal(await iu.locator("#issueMigrationApply").isDisabled(),true);
+  assert.match(await iu.locator("#issueStorageLayout").textContent(),/単一台帳/);
+  assert.deepEqual(await iu.evaluate(()=>[localStorage.getItem("ogb-pos-issuance-ui-v1"),localStorage.getItem("ogb-pos-issuance-last-backup-check-v1"),localStorage.getItem("ogb-pos-issuance-last-backup-counts-v1")]),before);
+  await peer.evaluate(async()=>{window.__phase175Release();await window.__phase175Lock});
+ }finally{await peer.evaluate(()=>window.__phase175Release?.()).catch(()=>{});await peer.close()}
+}
+await iu.reload();await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueStatus").textContent.includes("試験専用台帳を確認"));
+assert.match(await iu.locator("#issueStorageLayout").textContent(),/単一台帳/);
+await periodInput(iu);await iu.locator("#issueMigrationCheck").click();await iu.waitForFunction(()=>document.getElementById("issueMigrationStatus").textContent.includes("まだ台帳を書き換えていません"));
+console.log("PASS "+name+" shared lifecycle lock refuses competing migration and permits a newly verified attempt");
 // Fail the first readonly transaction after the real migration commits.
 await iu.evaluate(()=>{
  const original=IDBDatabase.prototype.transaction;

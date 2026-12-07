@@ -52,9 +52,9 @@ function renderBackupReminder(){
 }
 const registerLifecycleLockName="ogb-pos-issuance-register-lifecycle-v1";
 async function withRegisterLifecycleLock(fn){
- if(!navigator.locks?.request)throw Error("安全な台帳初期設定・復元に対応していないブラウザです。対応ブラウザで操作してください。");
+ if(!navigator.locks?.request)throw Error("安全な台帳初期設定・復元・期間別保管移行に対応していないブラウザです。対応ブラウザで操作してください。");
  return navigator.locks.request(registerLifecycleLockName,{mode:"exclusive",ifAvailable:true},lock=>{
-  if(!lock)throw Error("別画面で台帳の初期設定・復元を実行中です。処理完了後に再読込してください。");
+  if(!lock)throw Error("別画面で台帳の初期設定・復元を実行中、または期間別保管へ移行中です。処理完了後に再読込してください。");
   return fn()
  })
 }
@@ -1084,18 +1084,19 @@ $("issueMigrationCheck").onclick=migrationTask(async()=>{
  migrationPlan={token:p.token,active,inputRevision};
  $("issueMigrationStatus").textContent="移行前確認：発行履歴 "+p.events+"件 ／ 分割 "+p.partitions+"区画 ／ 次回発行番号 "+p.nextNumber+"。現行台帳との完全一致を確認しました。まだ台帳を書き換えていません。"
 });
-$("issueMigrationApply").onclick=migrationTask(async()=>{
+$("issueMigrationApply").onclick=migrationTask(()=>withRegisterLifecycleLock(async()=>{
  const p=migrationPlan;if(!p||!db||locked)throw Error("移行内容を確認してください");
  if(!confirm("確認した台帳を期間別保管に移行しますか？ 過去の記録を削除せず、容量上限は変わりません。"))return;
- if(db!==p.active||locked||registerReloadRequired||migrationPlan!==p||restoreRevision!==p.inputRevision)throw Error("確認後に台帳または入力内容が変わりました。移行内容を再確認してください。");
+ if(db!==p.active||locked||registerReloadRequired||localStorage.getItem(marker)!=="initialized")throw Error("台帳の状態が変わりました。再読込してください。");
+ if(migrationPlan!==p||restoreRevision!==p.inputRevision)throw Error("確認後に台帳または入力内容が変わりました。移行内容を再確認してください。");
  discardRestore();discard();
  const result=await p.active.migrateIssuanceStorage(p.token,"issuance-storage-migration-verified");
  // The migration transaction has committed before this UI read. A failed
  // refresh must not imply that the migration can safely be performed again.
  try{
-  if(db!==p.active||locked||registerReloadRequired)throw Error("Register changed");
+  if(db!==p.active||locked||registerReloadRequired||localStorage.getItem(marker)!=="initialized")throw Error("Register changed");
   await refresh();
-  if(db!==p.active||locked||registerReloadRequired||storageInfo?.storageMode!=="partitioned-ledger")throw Error("Migration display unconfirmed")
+  if(db!==p.active||locked||registerReloadRequired||localStorage.getItem(marker)!=="initialized"||storageInfo?.storageMode!=="partitioned-ledger")throw Error("Migration display unconfirmed")
  }catch{
   locked=true;registerReloadRequired=true;storageInfo=null;currentCounts=null;currentFingerprint=null;recoveryItems=null;
   clearBackupDownload();clearPeriodDownloads();
@@ -1103,7 +1104,7 @@ $("issueMigrationApply").onclick=migrationTask(async()=>{
   notice("期間別保管への移行後の状態確認が必要です。再読込してください。");sync();return
  }
  $("issueMigrationStatus").textContent="移行完了：発行履歴 "+result.events+"件 ／ "+result.partitions+"区画。移行前後の完全一致を確認しました。";
-});
+}));
 $("issueBackupVerify").onclick=backupTask(async()=>{
  discardRestore();if(!db||locked)throw Error("台帳が利用できません");const active=db,revision=backupRecordRevision,inputRevision=restoreRevision;
  const ensureSelection=()=>{
