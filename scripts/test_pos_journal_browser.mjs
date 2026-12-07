@@ -863,7 +863,36 @@ console.log("PASS "+name+" backup metadata write failures refuse completion, pre
   assert.equal(await readPhase123Ledger(),ledger);
   await iu.locator("#issueRefresh").click();
   await iu.waitForFunction(()=>document.getElementById("issueBackupCheckState").textContent.includes("一致しました")&&!document.getElementById("issueWorkspace").disabled);
-  assert.notDeepEqual(await phase151Record(),baseline);assert.equal(await readPhase123Ledger(),ledger)
+  assert.notDeepEqual(await phase151Record(),baseline);assert.equal(await readPhase123Ledger(),ledger);
+  // Repeat the race during saved-file verification, not merely a refresh.
+  await iu.locator("#issueBackupFile").setInputFiles({name:closeFile.suggestedFilename(),mimeType:"application/octet-stream",buffer:closeBytes});
+  await iu.evaluate(()=>{
+   const subtle=crypto.subtle,original=subtle.digest;
+   window.__phase152Paused=false;delete window.__phase152Release;
+   Object.defineProperty(subtle,"digest",{configurable:true,value:async function(algorithm,data){
+    const bytes=new Uint8Array(data.buffer??data,data.byteOffset??0,data.byteLength);
+    const text=new TextDecoder().decode(bytes.subarray(0,64)),result=await original.call(this,algorithm,data);
+    if(text.startsWith('{"environment":"issuance-simulation","notice":')&&Object.hasOwn(JSON.parse(new TextDecoder().decode(bytes)),"ledger")){
+     delete subtle.digest;
+     await new Promise(resolve=>{window.__phase152Release=resolve;window.__phase152Paused=true})
+    }
+    return result
+   }})
+  });
+  await iu.locator("#issueBackupVerify").click();await iu.waitForFunction(()=>window.__phase152Paused);
+  await updatePeer();const peerRecord=await phase151Record();
+  await iu.waitForFunction(()=>document.getElementById("issueBackupCheckState").textContent.includes("別画面で照合記録が変更"));
+  await iu.evaluate(()=>window.__phase152Release());
+  await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueBackupStatus").textContent.includes("照合中に別画面で照合記録が変更"));
+  assert.deepEqual(await phase151Record(),peerRecord);
+  assert.doesNotMatch(await iu.locator("#issueBackupStatus").textContent(),/完全一致を確認/);
+  assert.equal(await readPhase123Ledger(),ledger);
+  await iu.locator("#issueBackupVerify").click();
+  await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueBackupStatus").textContent.includes("完全一致を確認"));
+  assert.match(await iu.locator("#issueBackupWorkflow").textContent(),/照合記録と一致しています/);
+  assert.ok(Date.parse((await phase151Record()).at)>=Date.parse(peerRecord.at));
+  assert.equal(await readPhase123Ledger(),ledger);
+  console.log("PASS "+name+" concurrent saved-file verification preserves peer metadata, refuses stale completion and re-verifies")
  }finally{await iu.evaluate(()=>{window.__phase152Release?.();delete crypto.subtle.digest});await peer.close()}
 }
 console.log("PASS "+name+" cross-page backup metadata change invalidates prior and in-flight matches, explicit refresh recovers");

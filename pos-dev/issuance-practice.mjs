@@ -76,7 +76,9 @@ async function checkBackupContent(){
   if(!active||!validFingerprint(record?.fingerprint)){renderBackupReminder();return}
   const fingerprint=await active.readIssuanceBackupFingerprint();
   if(!validFingerprint(fingerprint))throw Error("Invalid verified fingerprint");
-  if(db!==active||locked)return;
+  // Startup intentionally remains UI-locked until its read-only checks finish.
+  // A closed/replaced connection is still rejected.
+  if(db!==active)return;
   if(revision!==backupRecordRevision||snapshot!==backupRecordSnapshot()){invalidateExternalBackupRecord();return}
   currentFingerprint=fingerprint;backupRecordExternalChange=false
  }catch{if(db===active){currentFingerprint=null;backupContentFailed=true}}
@@ -980,9 +982,9 @@ $("issueMigrationApply").onclick=migrationTask(async()=>{
  $("issueMigrationStatus").textContent="移行完了：発行履歴 "+result.events+"件 ／ "+result.partitions+"区画。移行前後の完全一致を確認しました。";
 });
 $("issueBackupVerify").onclick=backupTask(async()=>{
- discardRestore();if(!db||locked)throw Error("台帳が利用できません");const active=db;
+ discardRestore();if(!db||locked)throw Error("台帳が利用できません");const active=db,revision=backupRecordRevision;
  try{
-  const f=await readBackup();
+  const snapshot=backupRecordSnapshot(),f=await readBackup();
   if(db!==active||locked)throw Error("台帳の状態が変わりました。再読込してください");
   const s=await verifySelected(f,active);
   if(db!==active||locked||!s.identical||!validFingerprint(s.fingerprint))throw Error("照合結果を確認できませんでした。再読込してください");
@@ -995,6 +997,12 @@ $("issueBackupVerify").onclick=backupTask(async()=>{
   if(latest!==s.fingerprint){
    clearBackupDownload();clearPeriodDownloads();
    throw Error("照合中に保存対象が変更されました。最新のバックアップを保存して再照合してください。")
+  }
+  // Do not overwrite metadata saved by another page during this operation.
+  // Compare actual storage as well as delivered storage events.
+  if(revision!==backupRecordRevision||snapshot!==backupRecordSnapshot()){
+   invalidateExternalBackupRecord();
+   throw Error("照合中に別画面で照合記録が変更されました。今回の照合記録は保存せず、再照合してください。")
   }
   if(!rememberBackupCheck(s)){backupNotice("照合記録の保存を完了できませんでした。保存ファイルの内容は一致していますが、照合記録の再確認が必要です。");return}
   backupNotice("完全一致を確認（確認時点）："+describe(s))
