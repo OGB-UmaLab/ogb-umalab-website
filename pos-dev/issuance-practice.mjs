@@ -181,7 +181,7 @@ renderRecoveryItems();renderOutputResolution(blocked);renderDocumentSelection();
  for(const link of [$("issueBackupRetry"),$("issueBackupQuickRetry"),...$("issuePeriodDownloads").querySelectorAll("a")]){link.setAttribute("aria-disabled",String(blocked));link.tabIndex=blocked?-1:0}
  renderBackupReminder();
  $("issueBackupVerify").disabled=!db||locked;$("issueRestoreApply").disabled=!restorePlan||registerReloadRequired;
- $("issueMigrationCheck").disabled=blocked||storageInfo?.storageMode!=="single-ledger"||!storageInfo?.usedEvents;$("issueMigrationApply").disabled=blocked||!migrationPlan;
+ $("issueMigrationCheck").disabled=blocked||storageInfo?.storageMode!=="single-ledger"||!storageInfo?.usedEvents;$("issueMigrationApply").disabled=blocked||!migrationPlan||storageInfo?.storageMode!=="single-ledger";
  $("issuePrintReset").disabled=blocked;$("issuePrintPreview").disabled=blocked||!selectedDoc;$("issuePrintClear").disabled=blocked||$("issuePrintPreviewBody").hidden;
  $("issuePrintExecute").disabled=blocked||cashBlocksIssuance()||!printModel||printModel.status!=="current"||!!selectedDoc?.chain.find(r=>r.document.documentId===printModel?.documentId)?.outputs.some(o=>o.resolution===null);
  $("issueRecoveryNotice").textContent=registerReloadRequired?"台帳の状態を再確認するため、先に画面を再読込してください。再読込するまで復元・業務復帰の操作はできません。":locked?(db?"既存台帳が見つかりました。保存ファイルを選び、復元内容を確認してください。一致する場合は取引・帳票を再復元せず業務に復帰できます。":"台帳を開けていません。保存ファイルがある場合は復元内容を確認してください。既存記録の上書きはできません。"):"現在の台帳に対する完全一致確認が可能です。復元は空の初期台帳に限ります。";$("issueTxPrev").disabled=blocked||txAfter===0;$("issueTxNext").disabled=blocked||!txNext;$("issuePrev").disabled=blocked||searchDirty||page<=1;$("issueNext").disabled=blocked||searchDirty||page>=pages;$("issueCommit").disabled=blocked||cashBlocksIssuance()||!plan;$("issueActionPreview").disabled=blocked||!allowedDocumentActions().includes($("issueAction").value);renderRefundEligibility(blocked)}
@@ -894,7 +894,13 @@ async function showStorageSummary(){
  if(!db)return;const active=db,s=await active.readIssuanceStorage();if(db!==active)return;if(recoveryItems)recoveryItems.outputs=s.unresolvedOutputs;renderRecoveryItems();renderStorageSummary(s)
 }
 function renderStorageSummary(s){
+ const layoutChanged=!!storageInfo&&storageInfo.storageMode!==s.storageMode;
  storageInfo=s;
+ if(layoutChanged){
+  const hadMigrationPlan=!!migrationPlan;
+  migrationPlan=null;clearBackupDownload();clearPeriodDownloads();
+  if(hadMigrationPlan)$("issueMigrationStatus").textContent="保管方式が変更されたため、以前の移行確認を解除しました。現在の保管状態を確認してください。"
+ }
  const a=s.areas,partitioned=s.storageMode==="partitioned-ledger",fmt=n=>nf.format(n);
  $("issueStorageLayout").textContent=partitioned?"期間別分割保管（"+s.partitions.length+"区画）":"単一台帳";
  const areas=$("issueStorageAreas");areas.replaceChildren();
@@ -1090,7 +1096,7 @@ function requireMigrationReload(message){
  resetTransactionSelection();invalidateSearch("台帳の状態を再確認してください。");$("issueTransactions").replaceChildren();
  $("issueCashStatus").textContent="台帳の状態を再確認してください。";
  $("issueStorageLayout").textContent="保管方式未確認";$("issueStorageStatus").textContent="再読込して保管状態を確認してください。";
- $("issueStorageAreas").replaceChildren();$("issueStoragePartitions").replaceChildren();
+ for(const id of ["issueStorageAreas","issueStoragePartitions","issueStorageMonths","issueStorageTransactionMonths"])$(id).replaceChildren();
  $("issueMigrationStatus").textContent=message;
  notice("期間別保管への移行後の状態確認が必要です。再読込してください。");sync()
 }
@@ -1099,6 +1105,15 @@ $("issueMigrationApply").onclick=migrationTask(()=>withRegisterLifecycleLock(asy
  if(!confirm("確認した台帳を期間別保管に移行しますか？ 過去の記録を削除せず、容量上限は変わりません。"))return;
  if(db!==p.active||locked||registerReloadRequired||localStorage.getItem(marker)!=="initialized")throw Error("台帳の状態が変わりました。再読込してください。");
  if(migrationPlan!==p||restoreRevision!==p.inputRevision)throw Error("確認後に台帳または入力内容が変わりました。移行内容を再確認してください。");
+ let latestStorage;
+ try{latestStorage=await p.active.readIssuanceStorage()}
+ catch{requireMigrationReload("移行前の保管状態を確認できませんでした。再読込して確認してください。");return}
+ if(db!==p.active||locked||registerReloadRequired||localStorage.getItem(marker)!=="initialized"){requireMigrationReload("台帳の状態が変わりました。再読込して確認してください。");return}
+ if(migrationPlan!==p||restoreRevision!==p.inputRevision)throw Error("確認後に台帳または入力内容が変わりました。移行内容を再確認してください。");
+ if(latestStorage.storageMode!=="single-ledger"){
+  renderStorageSummary(latestStorage);migrationPlan=null;
+  $("issueMigrationStatus").textContent="既に保管方式が変更されています。移行は実行していません。現在の保管状態を確認してください。";sync();return
+ }
  discardRestore();discard();
  let result;
  try{result=await p.active.migrateIssuanceStorage(p.token,"issuance-storage-migration-verified")}
