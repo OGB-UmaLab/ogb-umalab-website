@@ -6,7 +6,7 @@ import {buildTransfer,packetText} from "./transfer.mjs";
 import {issuancePrintPaper,layoutVerifiedIssuanceHistory,renderIssuancePrintModel,defaultIssuancePrintPreferences,validateIssuancePrintPreferences,updateIssuancePrintPreferences} from "./issuance-print.mjs";
 const $=id=>document.getElementById(id),registerId="eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",name="ogb-pos-development-tax-issuance-ui-v1",marker="ogb-pos-issuance-ui-v1",opts={registerId,name,experimentalTax:true,experimentalPartialReturn:true,experimentalIssuance:true},nf=new Intl.NumberFormat("ja-JP"),yen=n=>nf.format(n)+"円";
 const printPreferenceKey="ogb-pos-issuance-print-settings-v1",backupCheckKey="ogb-pos-issuance-last-backup-check-v1",backupCountsKey="ogb-pos-issuance-last-backup-counts-v1";
-let closedDay=false,currentCounts=null,currentFingerprint=null,backupContentFailed=false,backupRecordFailed=false,recoveryItems=null,backupFileAwaitingVerification=false;
+let closedDay=false,currentCounts=null,currentFingerprint=null,backupContentFailed=false,backupRecordFailed=false,recoveryItems=null,backupFileAwaitingVerification=false,backupVerifyFailure=null;
 const validFingerprint=v=>typeof v==="string"&&/^[0-9a-f]{64}$/.test(v);
 function backupCounts(at){
  try{const v=JSON.parse(localStorage.getItem(backupCountsKey));
@@ -28,12 +28,12 @@ function renderBackupReminder(){
  const status=$("issueBackupCheckState");
  status.textContent=backupRecordFailed?"照合記録を端末に保存できませんでした。保存ファイルは再照合できます。":backupContentFailed?"保存対象の内容を確認できませんでした。再読込または保存ファイルの照合を行ってください。":changed?"前回照合時から保存対象が変更されています。":!last?"保存ファイルを照合していません。":!validFingerprint(counts?.fingerprint)?"以前の照合記録のため現在の内容は未確認です。保存ファイルを再照合してください。":!validFingerprint(currentFingerprint)?"現在の内容は未確認です。必要に応じて再読込してください。":"直近の内容確認では前回の照合記録と一致しました。";
  $("issueBackupChanges").hidden=!changed||locked;
- $("issueBackupReminder").hidden=(!closedDay&&!changed&&!uncertain&&!backupFileAwaitingVerification)||locked;
- $("issueBackupWorkflow").textContent=backupFileAwaitingVerification?"保存操作済み・保存ファイルの照合待ち。実際に保存されたファイルを選んで確認してください。":changed?"新しいバックアップが必要です。":uncertain?"保存状態の再確認が必要です。":matched?"直近の内容確認は照合記録と一致しています。保存先のファイルが残っていることも確認してください。":!last?"バックアップの保存と照合が必要です。":"現在の内容が前回の保存ファイルと一致するか再確認してください。";
+ $("issueBackupReminder").hidden=(!closedDay&&!changed&&!uncertain&&!backupFileAwaitingVerification&&!backupVerifyFailure)||locked;
+ $("issueBackupWorkflow").textContent=backupVerifyFailure?("今回の照合は未完了です。"+backupVerifyFailure+" 前回の照合記録は更新していません。"):backupFileAwaitingVerification?"保存操作済み・保存ファイルの照合待ち。実際に保存されたファイルを選んで確認してください。":changed?"新しいバックアップが必要です。":uncertain?"保存状態の再確認が必要です。":matched?"直近の内容確認は照合記録と一致しています。保存先のファイルが残っていることも確認してください。":!last?"バックアップの保存と照合が必要です。":"現在の内容が前回の保存ファイルと一致するか再確認してください。";
  $("issueBackupReminderText").textContent=changed?(countChanged?"前回のバックアップ照合後に取引・帳票履歴の件数が変わりました。新しいバックアップを保存してください。":"前回のバックアップ照合後に保存対象の内容が変わりました。新しいバックアップを保存してください。"):uncertain?"バックアップの確認状況を確かめてください。"+status.textContent:"営業終了後はバックアップを端末外に保存してください。保存したファイルの照合まで行うと、内容を確認できます。";
 }
 function rememberBackupCheck(summary){
- backupFileAwaitingVerification=false;
+ backupVerifyFailure=null;backupFileAwaitingVerification=false;
  currentFingerprint=validFingerprint(summary.fingerprint)?summary.fingerprint:null;
  backupContentFailed=false;backupRecordFailed=false;
  try{
@@ -869,7 +869,7 @@ async function readBackup(){
  return {mode:"period",controlText,partTexts,password}
 }
 const decodeSelected=f=>f.mode==="period"?decodeIssuancePeriodBackup(f.controlText,f.partTexts,registerId,{password:f.password}):decodeIssuanceBackup(f.text,registerId,{password:f.password});
-const verifySelected=f=>f.mode==="period"?db.verifyIssuancePeriods(f.controlText,f.partTexts,{password:f.password,includeFingerprint:true}):db.verifyIssuanceSimulationBackup(f.text,{password:f.password,includeFingerprint:true});
+const verifySelected=(f,active=db)=>f.mode==="period"?active.verifyIssuancePeriods(f.controlText,f.partTexts,{password:f.password,includeFingerprint:true}):active.verifyIssuanceSimulationBackup(f.text,{password:f.password,includeFingerprint:true});
 const previewSelected=f=>f.mode==="period"?db.previewIssuancePeriodsRestore(f.controlText,f.partTexts,{password:f.password}):db.previewIssuanceSimulationRestore(f.text,{password:f.password});
 function describe(s){return "取引 "+s.transactions+"件 ／ 帳票 "+s.documents+"件 ／ 発行履歴 "+s.issuanceEvents+"件 ／ 次回発行番号 "+s.nextNumber+" ／ 未確認出力 "+s.unresolvedOutputs+"件"+(s.pendingId||s.cashPendingId?" ／ 未確定現金処理あり":"")}
 function downloadBackup(blob){
@@ -923,7 +923,16 @@ $("issueMigrationApply").onclick=migrationTask(async()=>{
  $("issueMigrationStatus").textContent="移行完了：発行履歴 "+result.events+"件 ／ "+result.partitions+"区画。移行前後の完全一致を確認しました。";
 });
 $("issueBackupVerify").onclick=backupTask(async()=>{
- discardRestore();if(!db||locked)throw Error("台帳が利用できません");const f=await readBackup(),s=await verifySelected(f);rememberBackupCheck(s);backupNotice("完全一致を確認（確認時点）："+describe(s))
+ discardRestore();if(!db||locked)throw Error("台帳が利用できません");const active=db;
+ try{
+  const f=await readBackup();
+  if(db!==active||locked)throw Error("台帳の状態が変わりました。再読込してください");
+  const s=await verifySelected(f,active);
+  if(db!==active||locked||!s.identical||!validFingerprint(s.fingerprint))throw Error("照合結果を確認できませんでした。再読込してください");
+  rememberBackupCheck(s);backupNotice("完全一致を確認（確認時点）："+describe(s))
+ }catch(e){
+  backupVerifyFailure=backupErrorMessage(e);currentFingerprint=null;renderBackupReminder();throw e
+ }
 });
 function clearRestoreSummary(){
  $("issueRestoreSummary").hidden=true;$("issueRestoreSummaryRows").replaceChildren()

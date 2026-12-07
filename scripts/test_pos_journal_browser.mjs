@@ -804,8 +804,16 @@ await iu.evaluate(async()=>{
  }finally{db.close()}
 });
 await iu.locator("#issueRefresh").click();await iu.locator("#issueBackupChanges").waitFor({state:"visible"});assert.match(await iu.locator("#issueBackupReminderText").textContent(),/保存対象の内容が変わりました/);
+const beforeOldBackupCheck=await iu.evaluate(()=>({at:localStorage.getItem("ogb-pos-issuance-last-backup-check-v1"),counts:localStorage.getItem("ogb-pos-issuance-last-backup-counts-v1")}));
+const beforeOldBackupLedger=await readPhase123Ledger();
+await iu.locator("#issueBackupFile").setInputFiles({name:closeFile.suggestedFilename(),mimeType:"application/octet-stream",buffer:closeBytes});
+await iu.locator("#issueBackupVerify").click();await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("一致しません")&&!document.getElementById("issueWorkspace").disabled);
+assert.match(await iu.locator("#issueBackupWorkflow").textContent(),/今回の照合は未完了.*一致しません.*前回の照合記録は更新していません/);
+assert.deepEqual(await iu.evaluate(()=>({at:localStorage.getItem("ogb-pos-issuance-last-backup-check-v1"),counts:localStorage.getItem("ogb-pos-issuance-last-backup-counts-v1")})),beforeOldBackupCheck);
+assert.equal(await readPhase123Ledger(),beforeOldBackupLedger);
 const configDownload=iu.waitForEvent("download");await iu.locator("#issueBackupQuickSave").click();const configFile=await configDownload,configBytes=await fs.readFile(await configFile.path());
-await iu.locator("#issueBackupFile").setInputFiles({name:configFile.suggestedFilename(),mimeType:"application/octet-stream",buffer:configBytes});await iu.locator("#issueBackupVerify").click();await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("完全一致を確認"));await iu.locator("#issueBackupChanges").waitFor({state:"hidden"});
+await iu.locator("#issueBackupFile").setInputFiles({name:configFile.suggestedFilename(),mimeType:"application/octet-stream",buffer:configBytes});await iu.locator("#issueBackupVerify").click();await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("完全一致を確認"));await iu.locator("#issueBackupChanges").waitFor({state:"hidden"});assert.match(await iu.locator("#issueBackupWorkflow").textContent(),/照合記録と一致しています/);
+console.log("PASS "+name+" stale backup verification failure does not replace previous successful check, correct file clears failure");
 // Another connection completes the unresolved output after the verified copy.
 // No source transaction or issued document is changed; a new event is appended.
 await iu.evaluate(async()=>{
