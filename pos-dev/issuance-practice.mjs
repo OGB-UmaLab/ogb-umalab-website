@@ -1123,9 +1123,10 @@ $("issueBackupVerify").onclick=backupTask(async()=>{
  }
 });
 function clearRestoreSummary(){
- $("issueRestoreSummary").hidden=true;$("issueRestoreSummaryRows").replaceChildren()
+ $("issueRestoreSummary").hidden=true;$("issueRestoreSummaryRows").replaceChildren();
+ $("issueRestoreApply").textContent="確認した台帳を復元";
 }
-function renderRestoreSummary(payload,summary){
+function renderRestoreSummary(payload,summary,verifyOnly=false){
  const {full,ledger}=payload;
  const dateFormat=new Intl.DateTimeFormat("sv-SE",{timeZone:"Asia/Tokyo",year:"numeric",month:"2-digit",day:"2-digit"});
  function range(values){
@@ -1134,6 +1135,7 @@ function renderRestoreSummary(payload,summary){
   return first===null?"記録なし":first===last?first:first+" ～ "+last
  }
  const day=full.cashbook.days.at(-1),rows=[
+  ["今回の操作",verifyOnly?"既存台帳の確認・業務復帰（取引・帳票を書き換えません）":"保存ファイルから台帳を復元（既存記録の上書き不可）"],
   ["取引の対象期間",range(full.journal.entries.map(row=>row.event.businessDate))],
   ["帳票履歴の記録期間（日本時間）",range(ledger.events.map(event=>dateFormat.format(new Date(event.command.at))))],
   ["確定済み取引",nf.format(summary.transactions)+"件"],
@@ -1146,6 +1148,7 @@ function renderRestoreSummary(payload,summary){
  ];
  const box=$("issueRestoreSummaryRows");box.replaceChildren();
  for(const [label,value] of rows){const row=el("tr");const th=el("th",label);th.scope="row";row.append(th,el("td",value));box.append(row)}
+ $("issueRestoreApply").textContent=verifyOnly?"一致を再確認して業務へ復帰":"確認した台帳を復元";
  $("issueRestoreSummary").hidden=false;
 }
 $("issueRestoreCheck").onclick=backupTask(async()=>{
@@ -1173,11 +1176,11 @@ $("issueRestoreCheck").onclick=backupTask(async()=>{
  }
  ensureTarget();
  restorePlan={...candidate,active,saved};
- renderRestoreSummary(payload,summary);
- backupNotice("復元前確認："+describe(summary)+"。まだ台帳を書き換えていません。")
+ renderRestoreSummary(payload,summary,!!candidate.verifyOnly);
+ backupNotice((candidate.verifyOnly?"既存台帳の確認・業務復帰：保存ファイルと一致しました。取引・帳票を再復元する必要はありません。":"復元前確認：")+describe(summary)+"。まだ台帳を書き換えていません。")
 });
 $("issueRestoreApply").onclick=backupTask(()=>withRegisterLifecycleLock(async()=>{
- const p=restorePlan;if(!p||!confirm("表示された対象期間・取引件数・帳票件数を確認しましたか？ この試験台帳を復元します。既存の記録は上書きしません。"))return;
+ const p=restorePlan;if(!p||!confirm(p.verifyOnly?"既存台帳と保存ファイルの一致を再確認し、通常業務に戻ります。取引・帳票は書き換えません。よろしいですか？":"表示された対象期間・取引件数・帳票件数を確認しましたか？ この試験台帳を復元します。既存の記録は上書きしません。"))return;
  if(registerReloadRequired||db!==p.active||localStorage.getItem(marker)!==p.saved)throw Error("復元前確認後に台帳の状態が変わりました。再読込してください。");
  backupRecordRecovery=null;
  const revision=backupRecordRevision;let recordSnapshot;
@@ -1241,7 +1244,8 @@ $("issueRestoreApply").onclick=backupTask(()=>withRegisterLifecycleLock(async()=
  // The earlier verified snapshot is not a current pending-operation check.
  // When the final check is unavailable, direct the operator to the live panel.
  const followup=!finalConfirmed?"現在の未確定処理は画面上部の案内を確認してください。":verified.pendingId||verified.cashPendingId||verified.unresolvedOutputs?"確認が必要な処理があります。画面上部の案内を確認してください。":"確認待ちの現金処理・帳票出力はありません。";
- backupNotice(result+followup);notice("試験台帳の復元が完了しました。")
+ backupNotice((p.verifyOnly?result.replace("復元完了：","業務復帰完了（再復元なし）：").replace("復元直後の一致","既存台帳との一致"):result)+followup);
+ notice(p.verifyOnly?"既存台帳の確認と業務復帰が完了しました。":"試験台帳の復元が完了しました。")
 }));
 function renderBackupSelection(){
  const status=$("issueBackupSelection"),period=$("issueBackupMode").value==="period";

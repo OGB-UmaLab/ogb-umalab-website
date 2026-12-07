@@ -757,8 +757,10 @@ await issueBackupInput(fi);await fi.locator("#issueRestoreCheck").click();await 
   assert.equal(await readLedger(),before);
   await issueBackupInput(page);await page.locator("#issueRestoreCheck").click();
   await page.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("まだ台帳を書き換えていません"));
+  assert.equal(await page.locator("#issueRestoreApply").textContent(),"一致を再確認して業務へ復帰");
+  assert.match(await page.locator("#issueRestoreSummaryRows").textContent(),/既存台帳の確認・業務復帰（取引・帳票を書き換えません）/);
   await page.locator("#issueRestoreApply").click();
-  await page.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueBackupStatus").textContent.includes("復元完了"));
+  await page.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueBackupStatus").textContent.includes("業務復帰完了（再復元なし）"));
   assert.equal(await page.evaluate(()=>localStorage.getItem("ogb-pos-issuance-ui-v1")),"initialized");
   assert.equal(await readLedger(),before);
   assert.match(await page.locator("#issueBackupWorkflow").textContent(),/照合記録と一致しています/)
@@ -931,8 +933,10 @@ console.log("PASS "+name+" initialization refuses ignored state marker and stale
   await issueBackupInput(page);await page.locator("#issueRestoreCheck").click();
   await page.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("まだ台帳を書き換えていません"));
   console.log("PASS "+name+" peer initialized transition invalidates completed and in-flight restore previews");
+  assert.equal(await page.locator("#issueRestoreApply").textContent(),"一致を再確認して業務へ復帰");
+  assert.match(await page.locator("#issueRestoreSummaryRows").textContent(),/既存台帳の確認・業務復帰（取引・帳票を書き換えません）/);
   await page.locator("#issueRestoreApply").click();
-  await page.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueBackupStatus").textContent.includes("復元完了"));
+  await page.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueBackupStatus").textContent.includes("業務復帰完了（再復元なし）"));
   assert.equal(await page.evaluate(()=>localStorage.getItem("ogb-pos-issuance-ui-v1")),"initialized");
   assert.match(await page.locator("#issueBackupWorkflow").textContent(),/照合記録と一致しています/);
   assert.equal(await readLedger(),restored);
