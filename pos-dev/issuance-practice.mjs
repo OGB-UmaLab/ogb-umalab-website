@@ -29,19 +29,33 @@ function renderBackupReminder(){
  status.textContent=backupRecordFailed?"照合記録を端末に保存できませんでした。保存ファイルは再照合できます。":backupContentFailed?"保存対象の内容を確認できませんでした。再読込または保存ファイルの照合を行ってください。":changed?"前回照合時から保存対象が変更されています。":!last?"保存ファイルを照合していません。":!validFingerprint(counts?.fingerprint)?"以前の照合記録のため現在の内容は未確認です。保存ファイルを再照合してください。":!validFingerprint(currentFingerprint)?"現在の内容は未確認です。必要に応じて再読込してください。":"直近の内容確認では前回の照合記録と一致しました。";
  $("issueBackupChanges").hidden=!changed||locked;
  $("issueBackupReminder").hidden=(!closedDay&&!changed&&!uncertain&&!backupFileAwaitingVerification&&!backupVerifyFailure)||locked;
- $("issueBackupWorkflow").textContent=backupVerifyFailure?("今回の照合は未完了です。"+backupVerifyFailure+" 前回の照合記録は更新していません。"):backupFileAwaitingVerification?"保存操作済み・保存ファイルの照合待ち。実際に保存されたファイルを選んで確認してください。":changed?"新しいバックアップが必要です。":uncertain?"保存状態の再確認が必要です。":matched?"直近の内容確認は照合記録と一致しています。保存先のファイルが残っていることも確認してください。":!last?"バックアップの保存と照合が必要です。":"現在の内容が前回の保存ファイルと一致するか再確認してください。";
+ $("issueBackupWorkflow").textContent=backupRecordFailed?"保存ファイルの内容は一致しましたが、照合記録の保存を完了できませんでした。保存したファイルを再照合してください。":backupVerifyFailure?("今回の照合は未完了です。"+backupVerifyFailure+" 前回の照合記録は更新していません。"):backupFileAwaitingVerification?"保存操作済み・保存ファイルの照合待ち。実際に保存されたファイルを選んで確認してください。":changed?"新しいバックアップが必要です。":uncertain?"保存状態の再確認が必要です。":matched?"直近の内容確認は照合記録と一致しています。保存先のファイルが残っていることも確認してください。":!last?"バックアップの保存と照合が必要です。":"現在の内容が前回の保存ファイルと一致するか再確認してください。";
  $("issueBackupReminderText").textContent=changed?(countChanged?"前回のバックアップ照合後に取引・帳票履歴の件数が変わりました。新しいバックアップを保存してください。":"前回のバックアップ照合後に保存対象の内容が変わりました。新しいバックアップを保存してください。"):uncertain?"バックアップの確認状況を確かめてください。"+status.textContent:"営業終了後はバックアップを端末外に保存してください。保存したファイルの照合まで行うと、内容を確認できます。";
 }
 function rememberBackupCheck(summary){
  backupVerifyFailure=null;backupFileAwaitingVerification=false;
  currentFingerprint=validFingerprint(summary.fingerprint)?summary.fingerprint:null;
  backupContentFailed=false;backupRecordFailed=false;
+ // Keep the existing two-key format for compatibility. If the timestamp
+ // write fails, restore the old metadata only if it is still our own write.
+ let previous=null,attempted=null,wroteCounts=false;
  try{
+  previous=localStorage.getItem(backupCountsKey);
   const at=new Date().toISOString();
-  localStorage.setItem(backupCountsKey,JSON.stringify({at,transactions:summary.transactions,issuanceEvents:summary.issuanceEvents,fingerprint:summary.fingerprint}));
-  localStorage.setItem(backupCheckKey,at)
- }catch{backupRecordFailed=true}
- renderBackupReminder()
+  attempted=JSON.stringify({at,transactions:summary.transactions,issuanceEvents:summary.issuanceEvents,fingerprint:summary.fingerprint});
+  localStorage.setItem(backupCountsKey,attempted);wroteCounts=true;
+  localStorage.setItem(backupCheckKey,at);
+ }catch{
+  if(wroteCounts)try{
+   if(localStorage.getItem(backupCountsKey)===attempted){
+    if(previous===null)localStorage.removeItem(backupCountsKey);
+    else localStorage.setItem(backupCountsKey,previous)
+   }
+  }catch{/* A failed rollback must not be treated as a successful record. */}
+  backupRecordFailed=true;currentFingerprint=null;backupFileAwaitingVerification=true;
+ }
+ renderBackupReminder();
+ return !backupRecordFailed
 }
 async function checkBackupContent(){
  const active=db,record=backupCounts(lastBackupCheck());
@@ -970,7 +984,8 @@ $("issueBackupVerify").onclick=backupTask(async()=>{
    clearBackupDownload();clearPeriodDownloads();
    throw Error("照合中に保存対象が変更されました。最新のバックアップを保存して再照合してください。")
   }
-  rememberBackupCheck(s);backupNotice("完全一致を確認（確認時点）："+describe(s))
+  if(!rememberBackupCheck(s)){backupNotice("照合記録の保存を完了できませんでした。保存ファイルの内容は一致していますが、照合記録の再確認が必要です。");return}
+  backupNotice("完全一致を確認（確認時点）："+describe(s))
  }catch(e){
   backupVerifyFailure=backupErrorMessage(e);currentFingerprint=null;renderBackupReminder();throw e
  }

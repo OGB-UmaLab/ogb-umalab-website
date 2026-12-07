@@ -793,6 +793,35 @@ await iu.reload();await iu.waitForFunction(()=>document.getElementById("issueSta
 await iu.evaluate(v=>localStorage.setItem("ogb-pos-issuance-last-backup-counts-v1",v),previousRecord);
 await iu.locator("#issueRefresh").click();await iu.waitForFunction(()=>document.getElementById("issueBackupCheckState").textContent.includes("一致しました"));
 console.log("PASS "+name+" backup status: digest failure, corrupt metadata, safe recovery and unchanged operational access");
+// Fail each of the two metadata writes separately, after a real match.
+const phase151Record=()=>iu.evaluate(()=>({at:localStorage.getItem("ogb-pos-issuance-last-backup-check-v1"),counts:localStorage.getItem("ogb-pos-issuance-last-backup-counts-v1")}));
+const phase151Previous=await phase151Record(),phase151Ledger=await readPhase123Ledger();
+await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled);
+for(const failingKey of ["ogb-pos-issuance-last-backup-counts-v1","ogb-pos-issuance-last-backup-check-v1"]){
+ await iu.evaluate(key=>{
+  const original=Storage.prototype.setItem;
+  Object.defineProperty(Storage.prototype,"setItem",{configurable:true,writable:true,value:function(k,v){
+   if(this===localStorage&&k===key)throw new DOMException("Synthetic storage write failure","QuotaExceededError");
+   return original.call(this,k,v)
+  }});
+  window.__phase151RestoreStorage=()=>{Storage.prototype.setItem=original;delete window.__phase151RestoreStorage}
+ },failingKey);
+ try{
+  await iu.locator("#issueBackupFile").setInputFiles({name:closeFile.suggestedFilename(),mimeType:"application/octet-stream",buffer:closeBytes});
+  await iu.locator("#issueBackupVerify").click();
+  await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("照合記録の保存を完了できませんでした")&&!document.getElementById("issueWorkspace").disabled);
+  assert.match(await iu.locator("#issueBackupWorkflow").textContent(),/照合記録の保存を完了できませんでした/);
+  assert.doesNotMatch(await iu.locator("#issueBackupStatus").textContent(),/完全一致を確認/);
+  assert.deepEqual(await phase151Record(),phase151Previous);
+  assert.equal(await readPhase123Ledger(),phase151Ledger)
+ }finally{await iu.evaluate(()=>window.__phase151RestoreStorage?.())}
+}
+await iu.locator("#issueBackupVerify").click();
+await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("完全一致を確認")&&!document.getElementById("issueWorkspace").disabled);
+assert.match(await iu.locator("#issueBackupWorkflow").textContent(),/照合記録と一致しています/);
+assert.ok(Date.parse((await phase151Record()).at)>=Date.parse(phase151Previous.at));
+assert.equal(await readPhase123Ledger(),phase151Ledger);
+console.log("PASS "+name+" backup metadata write failures refuse completion, preserve previous records and allow successful re-verification");
 // A future issuer configuration changes no sales or issuance event counts.
 await iu.evaluate(async()=>{
  const {openJournal}=await import("/pos-dev/journal.mjs");
