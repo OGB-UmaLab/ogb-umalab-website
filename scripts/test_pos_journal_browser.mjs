@@ -782,6 +782,41 @@ await issueBackupInput(fi);await fi.locator("#issueRestoreCheck").click();await 
   await page.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("まだ台帳を書き換えていません"));
   assert.equal(await page.evaluate(()=>localStorage.getItem("ogb-pos-issuance-ui-v1")),null);
   assert.equal(await readLedger(),restored);
+  // A peer transition to initialized invalidates even a verified preview.
+  await peer.evaluate(()=>localStorage.setItem("ogb-pos-issuance-ui-v1","initialized"));
+  await page.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("別画面で台帳状態が変更")&&document.getElementById("issueRestoreApply").disabled);
+  assert.equal(await page.locator("#issueRestoreSummary").isHidden(),true);
+  assert.equal(await page.locator("#issueRestoreCheck").isDisabled(),true);
+  assert.equal(await readLedger(),restored);
+  await peer.evaluate(()=>localStorage.removeItem("ogb-pos-issuance-ui-v1"));
+  await page.reload();
+  await page.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("台帳状態記録の消失"));
+  // Also suspend file reading while a real peer changes the target.
+  await issueBackupInput(page);
+  await page.evaluate(()=>{
+   const original=Blob.prototype.text;
+   window.__phase166Paused=false;
+   Object.defineProperty(Blob.prototype,"text",{configurable:true,writable:true,value:async function(){
+    const result=await original.call(this);
+    if(!window.__phase166Paused){await new Promise(resolve=>{window.__phase166Release=resolve;window.__phase166Paused=true})}
+    return result
+   }})
+  });
+  await page.locator("#issueRestoreCheck").click();
+  await page.waitForFunction(()=>window.__phase166Paused);
+  await peer.evaluate(()=>localStorage.setItem("ogb-pos-issuance-ui-v1","initialized"));
+  await page.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("別画面で台帳状態が変更"));
+  await page.evaluate(()=>window.__phase166Release());
+  await page.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("再読込してください"));
+  assert.equal(await page.locator("#issueRestoreApply").isDisabled(),true);
+  assert.equal(await page.locator("#issueRestoreSummary").isHidden(),true);
+  assert.equal(await readLedger(),restored);
+  await peer.evaluate(()=>localStorage.removeItem("ogb-pos-issuance-ui-v1"));
+  await page.reload();
+  await page.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("台帳状態記録の消失"));
+  await issueBackupInput(page);await page.locator("#issueRestoreCheck").click();
+  await page.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("まだ台帳を書き換えていません"));
+  console.log("PASS "+name+" peer initialized transition invalidates completed and in-flight restore previews");
   await page.locator("#issueRestoreApply").click();
   await page.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueBackupStatus").textContent.includes("復元完了"));
   assert.equal(await page.evaluate(()=>localStorage.getItem("ogb-pos-issuance-ui-v1")),"initialized");

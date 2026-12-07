@@ -8,6 +8,7 @@ const $=id=>document.getElementById(id),registerId="eeeeeeee-eeee-4eee-8eee-eeee
 const printPreferenceKey="ogb-pos-issuance-print-settings-v1",backupCheckKey="ogb-pos-issuance-last-backup-check-v1",backupCountsKey="ogb-pos-issuance-last-backup-counts-v1",backupPendingKey="ogb-pos-issuance-backup-record-pending-v1";
 let closedDay=false,currentCounts=null,currentFingerprint=null,backupContentFailed=false,backupRecordFailed=false,recoveryItems=null,backupFileAwaitingVerification=false,backupVerifyFailure=null;
 let backupRecordRevision=0,backupRecordExternalChange=false,backupRecordRecovery=null;
+let registerReloadRequired=false;
 const validFingerprint=v=>typeof v==="string"&&/^[0-9a-f]{64}$/.test(v);
 // Treat the timestamp and metadata as one logical record. Do not present
 // a partially written, malformed or future timestamp as a trusted history.
@@ -167,11 +168,11 @@ renderRecoveryItems();renderOutputResolution(blocked);renderDocumentSelection();
  $("issueOriginalTransaction").hidden=!(selectedDoc?.selected.mode==="return"&&selectedDoc?.selected.originalTransactionId);
  $("issueOriginalTransaction").disabled=!linked||$("issueOriginalTransaction").hidden;
  $("issueRecoverCommit").disabled=blocked||!commitRecovery;
- $("issueBackupControls").disabled=blocked;$("issueRestoreControls").disabled=busy||!!cashUiRecovery;
+ $("issueBackupControls").disabled=blocked;$("issueRestoreControls").disabled=busy||!!cashUiRecovery||registerReloadRequired;
  $("issueBackupJump").disabled=blocked;$("issueBackupQuickSave").disabled=blocked;$("issueBackupQuickVerify").disabled=blocked;
  for(const link of [$("issueBackupRetry"),$("issueBackupQuickRetry"),...$("issuePeriodDownloads").querySelectorAll("a")]){link.setAttribute("aria-disabled",String(blocked));link.tabIndex=blocked?-1:0}
  renderBackupReminder();
- $("issueBackupVerify").disabled=!db||locked;$("issueRestoreApply").disabled=!restorePlan;
+ $("issueBackupVerify").disabled=!db||locked;$("issueRestoreApply").disabled=!restorePlan||registerReloadRequired;
  $("issueMigrationCheck").disabled=blocked||storageInfo?.storageMode!=="single-ledger"||!storageInfo?.usedEvents;$("issueMigrationApply").disabled=blocked||!migrationPlan;
  $("issuePrintReset").disabled=blocked;$("issuePrintPreview").disabled=blocked||!selectedDoc;$("issuePrintClear").disabled=blocked||$("issuePrintPreviewBody").hidden;
  $("issuePrintExecute").disabled=blocked||cashBlocksIssuance()||!printModel||printModel.status!=="current"||!!selectedDoc?.chain.find(r=>r.document.documentId===printModel?.documentId)?.outputs.some(o=>o.resolution===null);
@@ -241,7 +242,7 @@ async function start(){
   }
   const active=db;
   await refresh();await checkBackupContent();
-  if(db!==active||localStorage.getItem(marker)!=="initialized")throw Error("台帳の状態が変わりました。再読込してください。");
+  if(registerReloadRequired||db!==active||localStorage.getItem(marker)!=="initialized")throw Error("台帳の状態が変わりました。再読込してください。");
   locked=false;sync();notice("試験専用台帳を確認しました。")
  }catch(e){
   db?.close();db=null;locked=true;$("issueSetup").hidden=true;discard();sync();
@@ -965,7 +966,7 @@ async function readBackup(){
 }
 const decodeSelected=f=>f.mode==="period"?decodeIssuancePeriodBackup(f.controlText,f.partTexts,registerId,{password:f.password}):decodeIssuanceBackup(f.text,registerId,{password:f.password});
 const verifySelected=(f,active=db)=>f.mode==="period"?active.verifyIssuancePeriods(f.controlText,f.partTexts,{password:f.password,includeFingerprint:true}):active.verifyIssuanceSimulationBackup(f.text,{password:f.password,includeFingerprint:true});
-const previewSelected=f=>f.mode==="period"?db.previewIssuancePeriodsRestore(f.controlText,f.partTexts,{password:f.password}):db.previewIssuanceSimulationRestore(f.text,{password:f.password});
+const previewSelected=(f,active=db)=>f.mode==="period"?active.previewIssuancePeriodsRestore(f.controlText,f.partTexts,{password:f.password}):active.previewIssuanceSimulationRestore(f.text,{password:f.password});
 function describe(s){return "取引 "+s.transactions+"件 ／ 帳票 "+s.documents+"件 ／ 発行履歴 "+s.issuanceEvents+"件 ／ 次回発行番号 "+s.nextNumber+" ／ 未確認出力 "+s.unresolvedOutputs+"件"+(s.pendingId||s.cashPendingId?" ／ 未確定現金処理あり":"")}
 function downloadBackup(blob,fingerprint){
  clearBackupDownload();
@@ -1113,41 +1114,59 @@ function renderRestoreSummary(payload,summary){
  $("issueRestoreSummary").hidden=false;
 }
 $("issueRestoreCheck").onclick=backupTask(async()=>{
- discard();discardRestore();const f=await readBackup(),payload=await decodeSelected(f),summary=issuanceBackupSummary(payload,registerId);
+ discard();discardRestore();
+ const active=db,saved=localStorage.getItem(marker);
+ const ensureTarget=()=>{if(registerReloadRequired||db!==active||localStorage.getItem(marker)!==saved)throw Error("台帳の状態が変わりました。再読込してください。")};
+ ensureTarget();
+ const f=await readBackup(),payload=await decodeSelected(f),summary=issuanceBackupSummary(payload,registerId);
+ ensureTarget();
  if(payload.full.catalog.issuerHistory?.some(v=>v.issuer.registrationNumber!=="T0000000000000"||v.issuer.name!=="架空のOGB練習商店"))throw Error("この画面の固定架空発行者の保存ファイルではありません");
- if(db){
-  try{const p=await previewSelected(f);restorePlan={...f,token:p.token}}
+ let candidate;
+ if(active){
+  try{const p=await previewSelected(f,active);candidate={...f,token:p.token}}
   catch(e){
-   // A missing local marker does not imply an empty IndexedDB. Only an
-   // exact file comparison can re-establish an existing register's state.
-   const active=db,saved=localStorage.getItem(marker);
+   ensureTarget();
+   // A missing local marker does not imply an empty IndexedDB.
    if(!locked||!(saved==="restoring"||saved===null))throw e;
    const verified=await verifySelected(f,active);
-   if(db!==active||localStorage.getItem(marker)!==saved||!verified.identical)throw Error("台帳の状態が変わりました。再読込してください。");
-   restorePlan={...f,verifyOnly:true}
+   if(!verified.identical)throw Error("保存ファイルの内容が一致しません。");
+   candidate={...f,verifyOnly:true}
   }
  }else{
   // Do not create a database at preview time, even after loss.
-  restorePlan={...f,create:true}
+  candidate={...f,create:true}
  }
+ ensureTarget();
+ restorePlan={...candidate,active,saved};
  renderRestoreSummary(payload,summary);
  backupNotice("復元前確認："+describe(summary)+"。まだ台帳を書き換えていません。")
 });
 $("issueRestoreApply").onclick=backupTask(async()=>{
  const p=restorePlan;if(!p||!confirm("表示された対象期間・取引件数・帳票件数を確認しましたか？ この試験台帳を復元します。既存の記録は上書きしません。"))return;
+ if(registerReloadRequired||db!==p.active||localStorage.getItem(marker)!==p.saved)throw Error("復元前確認後に台帳の状態が変わりました。再読込してください。");
  backupRecordRecovery=null;
  const revision=backupRecordRevision;let recordSnapshot;
  try{recordSnapshot=backupRecordSnapshot()}catch{/* Restore may proceed without recording a successful verification. */}
  discardRestore();discard();locked=true;localStorage.setItem(marker,"restoring");$("issueSetup").hidden=true;sync();
- if(p.create)db=await openJournal(opts);
- if(!db)throw Error("試験台帳を開けません");
- let verified;
- if(p.verifyOnly){verified=await verifySelected(p)}
- else{
-  const token=p.create?(await previewSelected(p)).token:p.token;
-  await db.restoreIssuanceSimulationBackup(token,"issuance-simulation-restore-verified");
-  verified=await verifySelected(p)
+ if(p.create){
+  const opened=await openJournal(opts);
+  if(registerReloadRequired||localStorage.getItem(marker)!=="restoring"){opened.close();throw Error("台帳の状態が変わりました。再読込してください。")}
+  db=opened
  }
+ if(!db)throw Error("試験台帳を開けません");
+ const target=db;
+ const ensureRestoring=()=>{if(registerReloadRequired||db!==target||localStorage.getItem(marker)!=="restoring")throw Error("台帳の状態が変わりました。復元を繰り返さず再読込してください。")};
+ ensureRestoring();
+ let verified;
+ if(p.verifyOnly){verified=await verifySelected(p,target)}
+ else{
+  const token=p.create?(await previewSelected(p,target)).token:p.token;
+  ensureRestoring();
+  await target.restoreIssuanceSimulationBackup(token,"issuance-simulation-restore-verified");
+  ensureRestoring();
+  verified=await verifySelected(p,target)
+ }
+ ensureRestoring();
  resetTransactionSelection();closeDocumentSelection();txAfter=0;page=1;
  clearSearchFields();appliedSearchFilters={page:1,pageSize:20};searchDirty=false;
  const restoredConnection=db;
@@ -1198,10 +1217,11 @@ for(const id of ["issueBackupFile","issuePeriodControlFile","issuePeriodPartFile
 $("issueBackupReadPassword").addEventListener("input",()=>{discardRestore();backupNotice("")});
 renderBackupSelection();
 // Do not reuse an open journal or stale confirmation after page navigation.
-window.addEventListener("pagehide",()=>{cashRecoveryResult=null;clearPendingDisplay();clearClosingDisplay();clearTransactionDetail();clearCommitResult();recoveryItems=null;clearRestoreSummary();clearBackupDownload();clearPeriodDownloads();locked=true;db?.close();db=null;plan=null;restorePlan=null;migrationPlan=null;storageInfo=null;clearPrint();clearTransfer();sync()});
+window.addEventListener("pagehide",()=>{registerReloadRequired=true;cashRecoveryResult=null;clearPendingDisplay();clearClosingDisplay();clearTransactionDetail();clearCommitResult();recoveryItems=null;clearRestoreSummary();clearBackupDownload();clearPeriodDownloads();locked=true;db?.close();db=null;plan=null;restorePlan=null;migrationPlan=null;storageInfo=null;clearPrint();clearTransfer();sync()});
 window.addEventListener("pageshow",e=>{if(e.persisted)location.reload()});
 window.addEventListener("storage",e=>{
- if(e.storageArea!==localStorage||!(e.key===null||e.key===marker&&e.newValue!=="initialized"))return;
+ if(e.storageArea!==localStorage||!(e.key===null||e.key===marker))return;
+ registerReloadRequired=true;
  // clear() reports a null key, not individual removal events.
  locked=true;db?.close();db=null;
  currentCounts=null;currentFingerprint=null;recoveryItems=null;
