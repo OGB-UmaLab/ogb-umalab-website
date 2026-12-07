@@ -1093,9 +1093,34 @@ $("issueMigrationCheck").onclick=migrationTask(async()=>{
  if(!db||locked)throw Error("台帳が利用できません");
  const active=db,inputRevision=restoreRevision,noticeRevision=migrationNoticeRevision;
  const ensureSelection=()=>{if(db!==active||locked||registerReloadRequired)throw Error("台帳の状態が変わりました。再読込してください。");if(migrationLayoutRecheckRequired||noticeRevision!==migrationNoticeRevision)throw Error("別画面から保管方式の変更通知を受けました。保管状態を再確認してください。");if(restoreRevision!==inputRevision)throw Error("確認中にファイルまたは入力内容が変わりました。移行内容を再確認してください。")};
+ // A missed peer notification must not make an obsolete layout eligible.
+ // Check the real layout before reading or decrypting any selected files.
+ let latest;
+ try{latest=await active.readIssuanceStorage()}
+ catch{requireMigrationReload("移行前の保管状態を確認できませんでした。再読込して確認してください。");return}
+ ensureSelection();
+ const alreadyMigrated=s=>{
+  if(s.storageMode==="single-ledger")return false;
+  renderStorageSummary(s,noticeRevision);
+  migrationPlan=null;
+  $("issueMigrationStatus").textContent="既に保管方式が変更されています。移行前確認は不要です。現在の保管状態を確認してください。";
+  sync();return true
+ };
+ if(alreadyMigrated(latest))return;
  const f=await readBackup();ensureSelection();
  if(f.mode!=="period")throw Error("新しいバックアップファイルまたは期間別バックアップを選択してください");
- const p=await active.previewIssuanceStorageMigration(f.controlText,f.partTexts,{password:f.password});
+ let p;
+ try{p=await active.previewIssuanceStorageMigration(f.controlText,f.partTexts,{password:f.password})}
+ catch(e){
+  // If the authoritative preview rejected a concurrently changed layout,
+  // distinguish it from a bad backup without treating either as success.
+  ensureSelection();
+  try{latest=await active.readIssuanceStorage()}
+  catch{requireMigrationReload("移行前の保管状態を確認できませんでした。再読込して確認してください。");return}
+  ensureSelection();
+  if(alreadyMigrated(latest))return;
+  throw e
+ }
  ensureSelection();
  migrationPlan={token:p.token,active,inputRevision};
  $("issueMigrationStatus").textContent="移行前確認：発行履歴 "+p.events+"件 ／ 分割 "+p.partitions+"区画 ／ 次回発行番号 "+p.nextNumber+"。現行台帳との完全一致を確認しました。まだ台帳を書き換えていません。"

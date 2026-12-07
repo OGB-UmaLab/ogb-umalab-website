@@ -1081,15 +1081,18 @@ assert.match(await iu.locator("#issueStorageLayout").textContent(),/単一台帳
 await periodInput(iu);await iu.locator("#issueMigrationCheck").click();await iu.waitForFunction(()=>document.getElementById("issueMigrationStatus").textContent.includes("まだ台帳を書き換えていません"));
 console.log("PASS "+name+" aborted migration clears stale state and recovers without ledger change");
 // Two independently confirmed previews may exist before one tab migrates.
-const phase177Peer=await iuContext.newPage(),phase177ApplyPeer=await iuContext.newPage(),phase178Peer=await iuContext.newPage(),phase179Peer=await iuContext.newPage();
-for(const peer of [phase177Peer,phase177ApplyPeer,phase178Peer,phase179Peer]){
+const phase177Peer=await iuContext.newPage(),phase177ApplyPeer=await iuContext.newPage(),phase178Peer=await iuContext.newPage(),phase179Peer=await iuContext.newPage(),phase180Peer=await iuContext.newPage();
+for(const peer of [phase177Peer,phase177ApplyPeer,phase178Peer,phase179Peer,phase180Peer]){
  // Preserve the original missed-notification tests.
- if(peer===phase177Peer||peer===phase177ApplyPeer)await peer.addInitScript(()=>{Object.defineProperty(window,"BroadcastChannel",{value:undefined,configurable:true})});
+ if(peer===phase177Peer||peer===phase177ApplyPeer||peer===phase180Peer)await peer.addInitScript(()=>{Object.defineProperty(window,"BroadcastChannel",{value:undefined,configurable:true})});
  peer.on("dialog",d=>d.accept());
  await peer.goto(origin+"/pos-dev/issuance-practice.html");
  await peer.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueStatus").textContent.includes("試験専用台帳を確認"));
- await periodInput(peer);await peer.locator("#issueMigrationCheck").click();
- await peer.waitForFunction(()=>!document.getElementById("issueMigrationApply").disabled&&document.getElementById("issueMigrationStatus").textContent.includes("まだ台帳を書き換えていません"))
+ await periodInput(peer);
+ if(peer!==phase180Peer){
+  await peer.locator("#issueMigrationCheck").click();
+  await peer.waitForFunction(()=>!document.getElementById("issueMigrationApply").disabled&&document.getElementById("issueMigrationStatus").textContent.includes("まだ台帳を書き換えていません"))
+ }
 }
 // Suspend the completion callback of an actual readonly transaction in a
 // peer refresh. The database transaction itself completes normally.
@@ -1135,6 +1138,22 @@ assert.equal(await iu.locator("#issueRestoreCheck").isDisabled(),true);
 await iu.reload();await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueStatus").textContent.includes("試験専用台帳を確認"));
 console.log("PASS "+name+" committed migration survives failed refresh without duplicate migration");
 try{
+ // A screen without notifications and without an old preview must still
+ // identify the committed migration before reading the selected files.
+ assert.match(await phase180Peer.locator("#issueStorageLayout").textContent(),/単一台帳/);
+ await phase180Peer.evaluate(()=>{
+  const original=Blob.prototype.arrayBuffer,transaction=IDBDatabase.prototype.transaction;
+  window.__phase180FileReads=0;window.__phase180Writes=0;
+  Blob.prototype.arrayBuffer=function(...args){if(this instanceof File)window.__phase180FileReads++;return original.apply(this,args)};
+  IDBDatabase.prototype.transaction=function(...args){if(this.name==="ogb-pos-development-tax-issuance-ui-v1"&&args[1]==="readwrite")window.__phase180Writes++;return transaction.apply(this,args)}
+ });
+ await phase180Peer.locator("#issueMigrationCheck").click();
+ await phase180Peer.waitForFunction(()=>document.getElementById("issueMigrationStatus").textContent.includes("移行前確認は不要です")&&!document.getElementById("issueWorkspace").disabled);
+ assert.deepEqual(await phase180Peer.evaluate(()=>[window.__phase180FileReads,window.__phase180Writes]),[0,0]);
+ assert.match(await phase180Peer.locator("#issueStorageLayout").textContent(),/期間別分割保管/);
+ assert.equal(await phase180Peer.locator("#issueMigrationCheck").isDisabled(),true);
+ assert.equal(await phase180Peer.locator("#issueMigrationApply").isDisabled(),true);
+ console.log("PASS "+name+" missed peer notification detected before obsolete migration preview or file reading");
  await phase179Peer.waitForFunction(()=>document.getElementById("issueMigrationStatus").textContent.includes("別画面から保管方式の変更通知"));
  await phase179Peer.evaluate(()=>window.__phase179Release());
  await phase179Peer.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled);
@@ -1174,7 +1193,7 @@ try{
  assert.match(await phase177ApplyPeer.locator("#issueStorageLayout").textContent(),/期間別分割保管/);
  await periodInput(phase177Peer);await phase177Peer.locator("#issueBackupVerify").click();
  await phase177Peer.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("完全一致を確認"))
-}finally{await phase177Peer.close();await phase177ApplyPeer.close();await phase178Peer.close();await phase179Peer.close()}
+}finally{await phase177Peer.close();await phase177ApplyPeer.close();await phase178Peer.close();await phase179Peer.close();await phase180Peer.close()}
 console.log("PASS "+name+" stale peer migration plans are retired on refresh or preflight without a duplicate write");
 assert.match(await iu.locator("#issueStorageLayout").textContent(),/期間別分割保管/);assert.match(await iu.locator("#issueStorageAreas").textContent(),/確定区画/);assert.match(await iu.locator("#issueStoragePartitions").textContent(),/末尾・追記可能/);assert.match(await iu.locator("#issueStorageStatus").textContent(),/2000件/);assert.equal(await iu.locator("#issueMigrationCheck").isDisabled(),true);
 await periodInput(iu);await iu.locator("#issueBackupVerify").click();await iu.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("完全一致を確認"));
