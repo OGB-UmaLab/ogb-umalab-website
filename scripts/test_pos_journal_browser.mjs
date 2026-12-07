@@ -999,14 +999,15 @@ for(const operation of ["verify","migration"]){
  await periodInput(iu);
  const before=await iu.evaluate(()=>[localStorage.getItem("ogb-pos-issuance-last-backup-check-v1"),localStorage.getItem("ogb-pos-issuance-last-backup-counts-v1")]);
  await iu.evaluate(()=>{
-  const original=Blob.prototype.text;
+  // Split-file transport reads arrayBuffer(), not text().
+  const original=Blob.prototype.arrayBuffer;
   window.__phase173Paused=false;
-  Blob.prototype.text=async function(){
+  Blob.prototype.arrayBuffer=async function(){
    const result=await original.call(this);
    if(!window.__phase173Paused){await new Promise(resolve=>{window.__phase173Release=resolve;window.__phase173Paused=true})}
    return result
   };
-  window.__phase173Reset=()=>{Blob.prototype.text=original}
+  window.__phase173Reset=()=>{Blob.prototype.arrayBuffer=original}
  });
  const button=operation==="verify"?"#issueBackupVerify":"#issueMigrationCheck";
  const status=operation==="verify"?"issueBackupStatus":"issueMigrationStatus";
