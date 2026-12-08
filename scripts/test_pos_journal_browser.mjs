@@ -1960,6 +1960,66 @@ for(const [index,mode] of ["single","period"].entries()){
 }
 console.log("PASS "+name+" successful newer backup verification retires stale single and period links without changing ledger");
 console.log("PASS "+name+" closing backup reminder, one-file download, verified timestamp only after readback, reload");
+// Exercise actual UI operations on the migrated register after all earlier
+// backup tests, so the old fixtures remain valid for those tests.
+await iu.reload();
+await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueStatus").textContent.includes("試験専用台帳を確認"));
+const phase187Snapshot=()=>iu.evaluate(async()=>{
+ const {openJournal}=await import("/pos-dev/journal.mjs");
+ const db=await openJournal({registerId:"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",name:"ogb-pos-development-tax-issuance-ui-v1",experimentalTax:true,experimentalPartialReturn:true,experimentalIssuance:true,allowCreate:false});
+ try{return {issuance:await db.readIssuanceLedger(),storage:await db.readIssuanceStorage(),state:await db.recover(),cash:await db.readCash(),entries:await db.listEntries()}}finally{db.close()}
+});
+const phase187Before=await phase187Snapshot();
+assert.equal(phase187Before.storage.storageMode,"partitioned-ledger");
+const phase187Target=phase187Before.issuance.view.documents.find(row=>row.status==="current"&&!row.outputs.some(o=>o.resolution===null));
+assert.ok(phase187Target,"Expected a current document with no unresolved output");
+const phase187Id=phase187Target.document.documentId;
+const phase187Open=async()=>{
+ await iu.locator('#issueRows [data-document-id="'+phase187Id+'"] button').click();
+ await iu.waitForFunction(()=>!document.getElementById("issueDetail").hidden&&!document.getElementById("issueWorkspace").disabled)
+};
+await phase187Open();
+await iu.locator("#issueAction").selectOption("output");
+await iu.locator("#issueActionPreview").click();
+await iu.waitForFunction(()=>!document.getElementById("issueReview").hidden&&!document.getElementById("issueCommit").disabled);
+assert.equal((await phase187Snapshot()).issuance.ledger.events.length,phase187Before.issuance.ledger.events.length);
+await iu.locator("#issueCommit").click();
+await iu.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("試験確定完了")&&!document.getElementById("issueWorkspace").disabled);
+const phase187Pending=await phase187Snapshot();
+assert.equal(phase187Pending.issuance.ledger.events.length,phase187Before.issuance.ledger.events.length+1);
+const phase187Out=phase187Pending.issuance.ledger.events.at(-1);
+assert.equal(phase187Out.command.type,"output");assert.equal(phase187Out.command.documentId,phase187Id);
+assert.equal(phase187Pending.issuance.ledger.nextNumber,phase187Before.issuance.ledger.nextNumber);
+await iu.reload();
+await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueStatus").textContent.includes("試験専用台帳を確認"));
+assert.equal(await iu.locator("#issueFollowupOutputs").isVisible(),true);
+assert.deepEqual((await phase187Snapshot()).issuance,phase187Pending.issuance);
+await phase187Open();
+await iu.locator("#issueAction").selectOption("delivered");
+await iu.locator("#issueActionPreview").click();
+await iu.waitForFunction(()=>!document.getElementById("issueReview").hidden&&!document.getElementById("issueCommit").disabled);
+await iu.locator("#issueCommit").click();
+await iu.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("試験確定完了")&&!document.getElementById("issueWorkspace").disabled);
+const phase187After=await phase187Snapshot();
+assert.equal(phase187After.storage.storageMode,"partitioned-ledger");
+assert.equal(phase187After.issuance.ledger.events.length,phase187Before.issuance.ledger.events.length+2);
+assert.deepEqual(phase187After.issuance.ledger.events.slice(0,-2),phase187Before.issuance.ledger.events);
+assert.equal(phase187After.issuance.ledger.nextNumber,phase187Before.issuance.ledger.nextNumber);
+const phase187Last=phase187After.issuance.ledger.events.at(-1).command;
+assert.equal(phase187Last.type,"delivered");assert.equal(phase187Last.outputRequestId,phase187Out.command.requestId);
+assert.deepEqual(phase187After.state,phase187Before.state);assert.deepEqual(phase187After.cash,phase187Before.cash);assert.deepEqual(phase187After.entries,phase187Before.entries);
+const phase187Download=iu.waitForEvent("download");await iu.locator("#issueBackupSave").click();const phase187File=await phase187Download;
+const phase187Bytes=await fs.readFile(await phase187File.path());
+await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueBackupStatus").textContent.includes("保存操作を実行"));
+await iu.locator("#issueBackupMode").selectOption("single");
+await iu.locator("#issueBackupFile").setInputFiles({name:phase187File.suggestedFilename(),mimeType:"application/octet-stream",buffer:phase187Bytes});
+await iu.locator("#issueBackupVerify").click();
+await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueBackupStatus").textContent.includes("完全一致を確認"));
+await iu.reload();
+await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueStatus").textContent.includes("試験専用台帳を確認"));
+assert.deepEqual(await phase187Snapshot(),phase187After);
+assert.match(await iu.locator("#issueBackupCheckState").textContent(),/照合記録と一致しました/);
+console.log("PASS "+name+" migrated register continues UI output and delivery confirmation, preserves existing history and cash, verifies new backup and restart");
 await iuContext.close();console.log("PASS "+name+" isolated issuance UI: explicit setup, committed sample, preview invalidation, correction, output recovery, search, return, print refusal, encrypted backup, exact verification, pristine restore and missing DB recovery");
 
 const same=await Promise.all([p.evaluate(()=>j.prepareSale(sale(a))),q.evaluate(()=>j.prepareSale(sale(a)))]);assert.deepEqual(same[0],same[1]);assert.equal(same[0].status,'pending');assert.equal(await p.evaluate(()=>j.getEntry(a)),null);
