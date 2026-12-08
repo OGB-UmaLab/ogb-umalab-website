@@ -2303,17 +2303,19 @@ try{
   const phase194Before=await phase194Export(recovery);
   // Exercise every fiscal start month using actual restored journal data.
   const phase197Reports=page=>page.evaluate(async()=>{
-   const {openJournal}=await import("/pos-dev/journal.mjs"),{fiscalReport}=await import("/pos-dev/transfer.mjs");
+   const {openJournal}=await import("/pos-dev/journal.mjs"),{fiscalReport}=await import("/pos-dev/transfer.mjs"),{validateReportingSnapshot}=await import("/pos-dev/full-backup.mjs");
    const db=await openJournal({registerId:"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",name:"ogb-pos-development-tax-issuance-ui-v1",experimentalTax:true,experimentalPartialReturn:true,experimentalIssuance:true,allowCreate:false});
    try{
-    const full=await db.readIssuanceTransferSnapshot(),reports=[];
+    // Issuance journal exposes its own read-only, issuance-validated snapshot.
+    // Apply the same reporting validator and counts as the standard audit API.
+    const full=validateReportingSnapshot(await db.readIssuanceTransferSnapshot()),reports=[];
     const dates=full.cashbook.days.map(d=>d.date);
     for(let startMonth=1;startMonth<=12;startMonth++){
      const years=[...new Set(dates.map(date=>Number(date.slice(0,4))-(Number(date.slice(5,7))<startMonth?1:0)))].sort((a,b)=>a-b);
      const fiscal=years.map(year=>fiscalReport(full,year,startMonth));
      reports.push({startMonth,fiscal})
     }
-    return {reports,audit:await db.auditJournal()}
+    return {reports,audit:{entries:full.journal.entries.length,abandoned:full.journal.abandoned.length,closedDays:full.cashbook.days.filter(d=>d.close).length}}
    }finally{db.close()}
   });
   const phase197Before=await phase197Reports(recovery);
