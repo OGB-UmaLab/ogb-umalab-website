@@ -51,6 +51,61 @@ assert.equal(externalCalls,issueCalls);
 await issue.reload();
 await issue.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("試験専用台帳を確認")&&!document.getElementById("issueWorkspace").disabled);
 assert.match(await issue.locator("#issueRows").textContent(),/領収書/);
+// Phase 199: real encrypted download and recovery using only the packaged UI.
+const snapshot=page=>page.evaluate(async()=>{
+ const {openJournal}=await import("/journal.mjs");
+ const db=await openJournal({registerId:"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",name:"ogb-pos-development-tax-issuance-ui-v1",experimentalTax:true,experimentalPartialReturn:true,experimentalIssuance:true,allowCreate:false});
+ try{return {issuance:await db.readIssuanceLedger(),state:await db.recover(),cash:await db.readCash(),entries:await db.listEntries(),full:await db.readIssuanceTransferSnapshot(),fingerprint:await db.readIssuanceBackupFingerprint()}}finally{db.close()}
+});
+const source=await snapshot(issue),password="practice-package-recovery-test";
+assert.equal(source.entries.length,1);
+assert.ok(source.issuance.ledger.events.length>0);
+await issue.locator("#issueBackupPassword").fill(password);
+await issue.locator("#issueBackupRepeat").fill(password);
+const download=issue.waitForEvent("download");
+await issue.locator("#issueBackupSave").click();
+const saved=await download,bytes=await readFile(await saved.path());
+assert.match(saved.suggestedFilename(),/\.ogbpos$/);
+assert.equal(bytes.subarray(0,8).toString(),"OGBIPK1\n");
+await issue.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueBackupStatus").textContent.includes("保存操作を実行"));
+const sourceMeta=await issue.evaluate(()=>[localStorage.getItem("ogb-pos-issuance-ui-v1"),localStorage.getItem("ogb-pos-issuance-last-backup-check-v1"),localStorage.getItem("ogb-pos-issuance-last-backup-counts-v1")]);
+const input={name:saved.suggestedFilename(),mimeType:"application/octet-stream",buffer:bytes};
+const recoveredContext=await browser.newContext();
+try{
+ const target=await recoveredContext.newPage();target.on("dialog",d=>d.accept());
+ await target.goto(origin+"/issuance-practice.html");
+ await target.locator("#issueInitialize").waitFor({state:"visible"});
+ const marker=()=>target.evaluate(()=>localStorage.getItem("ogb-pos-issuance-ui-v1"));
+ const select=async(file,pw)=>{await target.locator("#issueBackupFile").setInputFiles(file);await target.locator("#issueBackupReadPassword").fill(pw)};
+ const refused=async(file,pw)=>{
+  await select(file,pw);await target.locator("#issueRestoreCheck").click();
+  await target.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("処理を中止")&&!document.getElementById("issueRestoreControls").disabled);
+  assert.equal(await target.locator("#issueRestoreApply").isDisabled(),true);
+  assert.equal(await marker(),null);assert.equal(await target.locator("#issueSample").isDisabled(),true);
+ };
+ assert.equal(await marker(),null);
+ await refused({...input,buffer:bytes.subarray(0,bytes.length-1)},password);
+ await refused(input,"wrong-package-password");
+ await select(input,password);await target.locator("#issueRestoreCheck").click();
+ await target.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("まだ台帳を書き換えていません")&&!document.getElementById("issueRestoreApply").disabled);
+ assert.equal(await marker(),null);assert.equal(await target.locator("#issueSample").isDisabled(),true);
+ await target.locator("#issueRestoreApply").click();
+ await target.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("復元完了")&&!document.getElementById("issueWorkspace").disabled);
+ assert.deepEqual(await snapshot(target),source);
+ await target.reload();
+ await target.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("試験専用台帳を確認")&&!document.getElementById("issueWorkspace").disabled);
+ assert.deepEqual(await snapshot(target),source);
+ await select(input,password);await target.locator("#issueBackupVerify").click();
+ await target.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("完全一致を確認")&&!document.getElementById("issueWorkspace").disabled);
+ await select(input,password);await target.locator("#issueRestoreCheck").click();
+ await target.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("処理を中止")&&!document.getElementById("issueWorkspace").disabled);
+ assert.equal(await target.locator("#issueRestoreApply").isDisabled(),true);
+ assert.deepEqual(await snapshot(target),source);
+ assert.deepEqual(await snapshot(issue),source);
+ assert.deepEqual(await issue.evaluate(()=>[localStorage.getItem("ogb-pos-issuance-ui-v1"),localStorage.getItem("ogb-pos-issuance-last-backup-check-v1"),localStorage.getItem("ogb-pos-issuance-last-backup-counts-v1")]),sourceMeta);
+ assert.equal(externalCalls,issueCalls);
+ console.log("PASS "+name+" packaged encrypted download, truncated/wrong-password refusal, explicit independent restore, exact readback, restart and overwrite refusal");
+}finally{await recoveredContext.close()}
 const foreignAfter=await main.evaluate(async({marker,dbName})=>{
  const db=await new Promise((resolve,reject)=>{const req=indexedDB.open(dbName);req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error)});
  try{
