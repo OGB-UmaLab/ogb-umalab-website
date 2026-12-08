@@ -2110,7 +2110,53 @@ try{
  await target.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("処理を中止")&&!document.getElementById("issueWorkspace").disabled);
  assert.deepEqual(await phase188Read(target),phase189After);
  assert.deepEqual(await phase188Read(iu),phase188Source);
- console.log("PASS "+name+" restored register resumes next business day, continues transaction and document numbers, preserves history and rejects stale backup")
+ console.log("PASS "+name+" restored register resumes next business day, continues transaction and document numbers, preserves history and rejects stale backup");
+ // Close the resumed business day, preserve the restored earlier closing
+ // records, and verify the new file actually downloaded from the UI.
+ const phase190Record=()=>target.evaluate(()=>[localStorage.getItem("ogb-pos-issuance-last-backup-check-v1"),localStorage.getItem("ogb-pos-issuance-last-backup-counts-v1")]);
+ const phase190PreviousRecord=await phase190Record();
+ assert.ok(phase190PreviousRecord[0]&&phase190PreviousRecord[1]);
+ assert.match(await target.locator("#issueClosingTotals").textContent(),/理論現金 1,110円/);
+ await target.locator("#issueClosingActual").fill("1110");
+ assert.match(await target.locator("#issueClosingDifference").textContent(),/過不足：0円（一致）/);
+ await target.locator("#issueCloseDay").click();
+ await target.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("試験営業日を締めました")&&!document.getElementById("issueWorkspace").disabled);
+ const phase190Closed=await phase188Read(target),phase190Day=phase190Closed.cash.book.days.at(-1);
+ assert.equal(phase190Day.close.actual,1110);
+ assert.equal(phase190Day.close.totals.expected,1110);
+ assert.equal(phase190Day.close.difference,0);
+ assert.deepEqual(phase190Closed.cash.book.days.slice(0,-1),phase188Source.cash.book.days);
+ assert.deepEqual(phase190Closed.entries,phase189After.entries);
+ assert.deepEqual(phase190Closed.issuance,phase189After.issuance);
+ assert.deepEqual(phase190Closed.state,phase189After.state);
+ assert.notEqual(phase190Closed.fingerprint,phase189After.fingerprint);
+ assert.deepEqual(await phase190Record(),phase190PreviousRecord);
+ assert.match(await target.locator("#issueClosingSaved").textContent(),/実査現金 1,110円 ／ 過不足 0円/);
+ assert.equal(await target.locator("#issueCloseDay").isDisabled(),true);
+ assert.equal(await target.locator("#issueBackupReminder").isVisible(),true);
+ const phase190Download=target.waitForEvent("download");
+ await target.locator("#issueBackupQuickSave").click();
+ const phase190File=await phase190Download,phase190Bytes=await fs.readFile(await phase190File.path());
+ await target.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueBackupStatus").textContent.includes("保存操作を実行"));
+ assert.deepEqual(await phase190Record(),phase190PreviousRecord);
+ assert.match(await target.locator("#issueBackupWorkflow").textContent(),/照合待ち/);
+ await target.locator("#issueBackupMode").selectOption("single");
+ await target.locator("#issueBackupFile").setInputFiles({name:phase190File.suggestedFilename(),mimeType:"application/octet-stream",buffer:phase190Bytes});
+ await target.locator("#issueBackupVerify").click();
+ await target.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueBackupStatus").textContent.includes("完全一致を確認"));
+ const phase190VerifiedRecord=await phase190Record();
+ assert.notEqual(phase190VerifiedRecord[1],phase190PreviousRecord[1]);
+ assert.equal(JSON.parse(phase190VerifiedRecord[1]).fingerprint,phase190Closed.fingerprint);
+ assert.equal(await target.locator("#issueBackupChanges").isHidden(),true);
+ assert.deepEqual(await phase188Read(target),phase190Closed);
+ await target.reload();
+ await target.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueStatus").textContent.includes("試験専用台帳を確認"));
+ assert.match(await target.locator("#issueCashStatus").textContent(),/締め済み/);
+ assert.match(await target.locator("#issueBackupCheckState").textContent(),/照合記録と一致しました/);
+ assert.deepEqual(await phase190Record(),phase190VerifiedRecord);
+ assert.deepEqual(await phase188Read(target),phase190Closed);
+ assert.deepEqual(await phase188Read(iu),phase188Source);
+ console.log("PASS "+name+" resumed day closing preserves historical cash and issuance, verifies actual new backup, survives restart and leaves source unchanged")
 }finally{await phase188Context.close()}
 await iuContext.close();console.log("PASS "+name+" isolated issuance UI: explicit setup, committed sample, preview invalidation, correction, output recovery, search, return, print refusal, encrypted backup, exact verification, pristine restore and missing DB recovery");
 
