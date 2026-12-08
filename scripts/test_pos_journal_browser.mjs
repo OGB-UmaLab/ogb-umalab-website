@@ -2057,7 +2057,60 @@ try{
  assert.equal(await target.locator("#issueRestoreApply").isDisabled(),true);
  assert.deepEqual(await phase188Read(target),phase188Source);
  assert.deepEqual(await phase188Read(iu),phase188Source);
- console.log("PASS "+name+" actual post-migration backup restores full logical records into independent empty register, survives restart and rejects overwrite")
+ console.log("PASS "+name+" actual post-migration backup restores full logical records into independent empty register, survives restart and rejects overwrite");
+ // Advance the isolated destination's clock, not the source or real system.
+ // The restored source day is already closed; start the next business day.
+ const phase189Last=phase188Source.cash.book.days.at(-1);
+ assert.ok(phase189Last?.close);
+ const phase189Time=new Date(Math.max(Date.now()+86400000,Date.parse(phase189Last.date+"T03:00:00.000Z")+86400000));
+ await target.clock.setFixedTime(phase189Time);
+ await target.locator("#issueSample").click();
+ await target.waitForFunction(()=>!document.getElementById("issuePending").hidden&&!document.getElementById("issueWorkspace").disabled);
+ const phase189Pending=await phase188Read(target);
+ assert.equal(phase189Pending.state.pending.kind,"sale");
+ assert.equal(phase189Pending.state.nextSequence,phase188Source.state.nextSequence);
+ assert.deepEqual(phase189Pending.entries,phase188Source.entries);
+ await target.locator("#issueCashConfirm").click();
+ await target.waitForFunction(()=>document.getElementById("issuePending").hidden&&!document.getElementById("issueWorkspace").disabled);
+ const phase189Sale=await phase188Read(target),phase189Entry=phase189Sale.entries.find(e=>e.event.id===phase189Pending.state.pending.id);
+ assert.ok(phase189Entry);
+ assert.equal(phase189Entry.sequence,phase188Source.state.nextSequence);
+ assert.equal(phase189Sale.state.nextSequence,phase188Source.state.nextSequence+1);
+ assert.deepEqual(phase189Sale.entries.filter(e=>e.event.id!==phase189Entry.event.id),phase188Source.entries);
+ assert.deepEqual(phase189Sale.cash.book.days.slice(0,-1),phase188Source.cash.book.days);
+ assert.equal(phase189Sale.cash.totals.expected,1110);
+ assert.equal(phase189Sale.state.pending,null);
+ await target.locator("#issueTransactions button").filter({hasText:"取引 "+phase189Entry.sequence+" "}).count().then(async count=>{
+  // The list order is ascending by sequence; identify the exact transaction
+  // by its selected summary rather than relying on its button label.
+  if(count===1){await target.locator("#issueTransactions button").filter({hasText:"取引 "+phase189Entry.sequence+" "}).click()}
+  else{await target.locator("#issueTransactions button").last().click()}
+ });
+ await target.waitForFunction(seq=>document.getElementById("issueSelectedTx").textContent.includes("取引 "+seq+" ")&&!document.getElementById("issuePreview").disabled&&!document.getElementById("issueWorkspace").disabled,phase189Entry.sequence);
+ await target.locator("#issueMode").selectOption("receipt");
+ await target.locator("#issueRecipient").fill("復元後の架空購入者");
+ await target.locator("#issuePreview").click();
+ await target.waitForFunction(()=>!document.getElementById("issueReview").hidden&&!document.getElementById("issueCommit").disabled);
+ await target.locator("#issueCommit").click();
+ await target.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("試験確定完了")&&!document.getElementById("issueWorkspace").disabled);
+ const phase189After=await phase188Read(target),phase189Document=phase189After.issuance.ledger.events.at(-1).document;
+ assert.equal(phase189Document.transactionId,phase189Entry.event.id);
+ assert.equal(phase189Document.number,phase188Source.issuance.ledger.nextNumber);
+ assert.equal(phase189After.issuance.ledger.nextNumber,phase188Source.issuance.ledger.nextNumber+1);
+ assert.deepEqual(phase189After.issuance.ledger.events.slice(0,-1),phase188Source.issuance.ledger.events);
+ assert.deepEqual(phase189After.entries,phase189Sale.entries);
+ assert.deepEqual(phase189After.cash,phase189Sale.cash);
+ assert.notEqual(phase189After.fingerprint,phase188Source.fingerprint);
+ await target.reload();
+ await target.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueStatus").textContent.includes("試験専用台帳を確認"));
+ assert.deepEqual(await phase188Read(target),phase189After);
+ assert.equal(await target.locator("#issueBackupChanges").isVisible(),true);
+ await target.locator("#issueBackupFile").setInputFiles(file);
+ await target.locator("#issueBackupVerify").click();
+ await target.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("処理を中止")&&!document.getElementById("issueWorkspace").disabled);
+ assert.deepEqual(await phase188Read(target),phase189After);
+ assert.deepEqual(await phase188Read(iu),phase188Source);
+ console.log("PASS "+name+" restored register resumes next business day, continues transaction and document numbers, preserves history and rejects stale backup")
 }finally{await phase188Context.close()}
 await iuContext.close();console.log("PASS "+name+" isolated issuance UI: explicit setup, committed sample, preview invalidation, correction, output recovery, search, return, print refusal, encrypted backup, exact verification, pristine restore and missing DB recovery");
 
