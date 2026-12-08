@@ -1080,6 +1080,61 @@ await iu.reload();await iu.waitForFunction(()=>!document.getElementById("issueWo
 assert.match(await iu.locator("#issueStorageLayout").textContent(),/単一台帳/);
 await periodInput(iu);await iu.locator("#issueMigrationCheck").click();await iu.waitForFunction(()=>document.getElementById("issueMigrationStatus").textContent.includes("まだ台帳を書き換えていません"));
 console.log("PASS "+name+" aborted migration clears stale state and recovers without ledger change");
+// Abort only after real partition writes AND the replacement header have
+// succeeded, but before the shared transaction commits. Compare raw storage,
+// including the absence of orphan partitions, not just a logical record count.
+const phase186Physical=()=>iu.evaluate(async()=>{
+ const db=await new Promise((resolve,reject)=>{
+  const request=indexedDB.open("ogb-pos-development-tax-issuance-ui-v1");
+  request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);
+  request.onupgradeneeded=()=>request.transaction.abort()
+ });
+ try{
+  return await new Promise((resolve,reject)=>{
+   const tx=db.transaction("state","readonly"),store=tx.objectStore("state"),keys=store.getAllKeys(),values=store.getAll();
+   tx.oncomplete=()=>resolve(JSON.stringify([keys.result,values.result]));tx.onabort=()=>reject(tx.error??Error("snapshot aborted"));tx.onerror=()=>{}
+  })
+ }finally{db.close()}
+});
+const phase186Before=await phase186Physical();
+const phase186Marker=()=>iu.evaluate(()=>[localStorage.getItem("ogb-pos-issuance-ui-v1"),localStorage.getItem("ogb-pos-issuance-last-backup-check-v1"),localStorage.getItem("ogb-pos-issuance-last-backup-counts-v1")]);
+const phase186Record=await phase186Marker();
+await iu.evaluate(()=>{
+ const original=IDBObjectStore.prototype.put;
+ window.__phase186={parts:0,header:false,aborted:false,committed:false};
+ IDBObjectStore.prototype.put=function(value,...args){
+  const request=original.call(this,value,...args),tx=this.transaction;
+  if(this.name!=="state"||tx.db.name!=="ogb-pos-development-tax-issuance-ui-v1"||tx.mode!=="readwrite")return request;
+  if(value?.version===1&&Number.isSafeInteger(value.index)&&Array.isArray(value.events)&&typeof value.month==="string"){
+   request.addEventListener("success",()=>{window.__phase186.parts++},{once:true})
+  }
+  if(value?.storageMode==="partitioned-ledger"&&value.version===2){
+   IDBObjectStore.prototype.put=original;
+   tx.addEventListener("abort",()=>{window.__phase186.aborted=true},{once:true});
+   tx.addEventListener("complete",()=>{window.__phase186.committed=true},{once:true});
+   request.addEventListener("success",()=>{window.__phase186.header=true;tx.abort()},{once:true})
+  }
+  return request
+ }
+});
+await iu.locator("#issueMigrationApply").click();
+await iu.waitForFunction(()=>document.getElementById("issueMigrationStatus").textContent.includes("今回の移行完了を確認できませんでした"));
+const phase186Outcome=await iu.evaluate(()=>window.__phase186);
+assert.ok(phase186Outcome.parts>0);
+assert.equal(phase186Outcome.header,true);
+assert.equal(phase186Outcome.aborted,true);
+assert.equal(phase186Outcome.committed,false);
+assert.equal(await iu.locator("#issueStorageLayout").textContent(),"保管方式未確認");
+assert.equal(await iu.locator("#issueMigrationApply").isDisabled(),true);
+assert.equal(await iu.locator("#issueRestoreCheck").isDisabled(),true);
+assert.equal(await phase186Physical(),phase186Before);
+assert.deepEqual(await phase186Marker(),phase186Record);
+await iu.reload();await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueStatus").textContent.includes("試験専用台帳を確認"));
+assert.match(await iu.locator("#issueStorageLayout").textContent(),/単一台帳/);
+assert.equal(await phase186Physical(),phase186Before);
+assert.deepEqual(await phase186Marker(),phase186Record);
+await periodInput(iu);await iu.locator("#issueMigrationCheck").click();await iu.waitForFunction(()=>document.getElementById("issueMigrationStatus").textContent.includes("まだ台帳を書き換えていません"));
+console.log("PASS "+name+" migration rollback after successful physical partition and header writes preserves every raw state record");
 // Two independently confirmed previews may exist before one tab migrates.
 const phase177Peer=await iuContext.newPage(),phase177ApplyPeer=await iuContext.newPage(),phase178Peer=await iuContext.newPage(),phase179Peer=await iuContext.newPage(),phase180Peer=await iuContext.newPage();
 for(const peer of [phase177Peer,phase177ApplyPeer,phase178Peer,phase179Peer,phase180Peer]){
