@@ -178,7 +178,8 @@ renderRecoveryItems();renderOutputResolution(blocked);renderDocumentSelection();
  $("issueOriginalTransaction").disabled=!linked||$("issueOriginalTransaction").hidden;
  $("issueRecoverCommit").disabled=blocked||!commitRecovery;
  $("issueBackupControls").disabled=blocked;$("issueRestoreControls").disabled=busy||!!cashUiRecovery||registerReloadRequired;
- $("issueBackupJump").disabled=blocked;$("issueBackupQuickSave").disabled=blocked;$("issueBackupQuickVerify").disabled=blocked;
+ $("issueBackupJump").disabled=blocked;$("issueBackupQuickSave").disabled=blocked||migrationLayoutRecheckRequired;
+ $("issueBackupSave").disabled=blocked||migrationLayoutRecheckRequired;$("issuePeriodSave").disabled=blocked||migrationLayoutRecheckRequired;$("issueBackupQuickVerify").disabled=blocked;
  for(const link of [$("issueBackupRetry"),$("issueBackupQuickRetry"),...$("issuePeriodDownloads").querySelectorAll("a")]){link.setAttribute("aria-disabled",String(blocked));link.tabIndex=blocked?-1:0}
  renderBackupReminder();
  $("issueBackupVerify").disabled=!db||locked;$("issueRestoreApply").disabled=!restorePlan||registerReloadRequired;
@@ -1030,7 +1031,14 @@ function downloadBackup(blob,fingerprint){
  triggerBackupDownload(singleBackupUrl,filename)
 }
 function triggerBackupDownload(url,filename){const a=el("a");a.href=url;a.download=filename;document.body.append(a);try{a.click()}finally{a.remove()}}
-async function checkExportCurrent(active,fingerprint){
+function ensureExportLayout(revision){
+ if(migrationLayoutRecheckRequired||revision!==migrationNoticeRevision){
+  clearBackupDownload();clearPeriodDownloads();
+  throw Error("別画面から保管方式の変更通知を受けました。保管状態を再確認してから保存してください。")
+ }
+}
+async function checkExportCurrent(active,fingerprint,layoutRevision){
+ ensureExportLayout(layoutRevision);
  if(db!==active||locked)throw Error("台帳の状態が変わりました。再読込してください");
  let latest,counts;
  try{
@@ -1038,6 +1046,7 @@ async function checkExportCurrent(active,fingerprint){
   if(!validFingerprint(latest)||!validFingerprint(fingerprint)||!Number.isSafeInteger(s.transactions)||s.transactions<0||!Number.isSafeInteger(s.issuanceEvents)||s.issuanceEvents<0)throw Error("Invalid fingerprint");
   counts={transactions:s.transactions,issuanceEvents:s.issuanceEvents}
  }catch(e){currentFingerprint=null;backupContentFailed=true;renderBackupReminder();throw Error("保存直前の台帳を確認できませんでした。保存をやり直してください。")}
+ ensureExportLayout(layoutRevision);
  if(db!==active||locked)throw Error("台帳の状態が変わりました。再読込してください");
  currentCounts=counts;currentFingerprint=latest;backupContentFailed=false;
  if(latest!==fingerprint){
@@ -1046,12 +1055,13 @@ async function checkExportCurrent(active,fingerprint){
  }
 }
 function retryBackupDownload(link,period){
- const url=link.getAttribute("href"),filename=link.getAttribute("download"),fingerprint=period?periodBackupFingerprint:singleBackupFingerprint,active=db;
- if(busy||locked||cashUiRecovery||!active||!url||!filename)return;
+ const url=link.getAttribute("href"),filename=link.getAttribute("download"),fingerprint=period?periodBackupFingerprint:singleBackupFingerprint,active=db,layoutRevision=migrationNoticeRevision;
+ if(busy||locked||cashUiRecovery||migrationLayoutRecheckRequired||!active||!url||!filename)return;
  return backupTask(async()=>{
   try{
    if(!validFingerprint(fingerprint)||(period?!periodUrls.includes(url):singleBackupUrl!==url))throw Error("保存ファイルの情報を確認できません");
-   await checkExportCurrent(active,fingerprint);
+   await checkExportCurrent(active,fingerprint,layoutRevision);
+   ensureExportLayout(layoutRevision);
    if(db!==active||locked||link.getAttribute("href")!==url||(period?!periodUrls.includes(url):singleBackupUrl!==url))throw Error("保存ファイルの情報が変わりました");
    triggerBackupDownload(url,filename);backupNotice("保存操作を実行しました。保存したファイルを照合してください。")
   }catch(e){
@@ -1064,25 +1074,29 @@ function retryBackupDownload(link,period){
 const saveBackup=backupTask(async()=>{
  clearBackupDownload();clearPeriodDownloads();backupNotice("");
  discard();discardRestore();if(!db||locked)throw Error("台帳が利用できません");
- const active=db;
+ const active=db,layoutRevision=migrationNoticeRevision;
+ ensureExportLayout(layoutRevision);
  const password=passwordOf("issueBackupPassword");if((password??"")!==$("issueBackupRepeat").value)throw Error("保存パスワードが一致しません");
  if(!password&&!confirm("暗号化なしで試験バックアップを保存しますか？"))return;
  backupNotice("バックアップファイルを作成しています。");
  const {bundle,fingerprint}=await active.exportIssuancePeriods({password,includeFingerprint:true}),blob=packIssuancePeriods(bundle);
- await checkExportCurrent(active,fingerprint);
+ await checkExportCurrent(active,fingerprint,layoutRevision);
+ ensureExportLayout(layoutRevision);
  downloadBackup(blob,fingerprint);backupVerifyFailure=null;backupFileAwaitingVerification=true;renderBackupReminder();backupNotice("バックアップファイル1件（"+nf.format(blob.size)+"バイト）の保存操作を実行しました。実際の保存先を確認し、保存したファイルで照合してください。受け取れなかった場合は、同じファイルを再保存できます。")
 });
 $("issueBackupSave").onclick=saveBackup;
 $("issueBackupQuickSave").onclick=saveBackup;
 $("issuePeriodSave").onclick=backupTask(async()=>{
  clearBackupDownload();discard();discardRestore();clearPeriodDownloads();if(!db||locked)throw Error("台帳が利用できません");
+ const layoutRevision=migrationNoticeRevision;ensureExportLayout(layoutRevision);
  const password=passwordOf("issueBackupPassword");if((password??"")!==$("issueBackupRepeat").value)throw Error("保存パスワードが一致しません");
  if(!password&&!confirm("暗号化なしで期間別試験バックアップを作成しますか？"))return;
  const active=db,{bundle,fingerprint}=await active.exportIssuancePeriods({password,includeFingerprint:true}),prefix="OGB-POS-ISSUANCE-PERIOD-"+day()+"-"+crypto.randomUUID();
  const files=[[prefix+"-control.json",bundle.controlText,"管理ファイルを保存"],...bundle.partTexts.map((text,i)=>[prefix+"-part-"+String(i+1).padStart(4,"0")+".json",text,"分割 "+(i+1)+" を保存"])];
  const blobs=files.map(([filename,text,label])=>({filename,label,blob:new Blob([text],{type:"application/json"})}));
  const info=validateIssuancePeriodTransport(blobs[0].blob.size,blobs.slice(1).map(x=>x.blob.size));
- await checkExportCurrent(active,fingerprint);
+ await checkExportCurrent(active,fingerprint,layoutRevision);
+ ensureExportLayout(layoutRevision);
  periodBackupFingerprint=fingerprint;
  for(const {filename,label,blob} of blobs){const url=URL.createObjectURL(blob);periodUrls.push(url);const a=el("a",label+"（"+nf.format(blob.size)+"バイト）");a.href=url;a.download=filename;a.addEventListener("click",e=>{e.preventDefault();void retryBackupDownload(a,true)});const row=el("p");row.append(a);$("issuePeriodDownloads").append(row)}
  backupVerifyFailure=null;backupFileAwaitingVerification=true;renderBackupReminder();backupNotice("管理ファイル1件・分割ファイル"+bundle.partTexts.length+"件、合計"+nf.format(info.totalBytes)+"バイトを作成しました。すべて保存してから完全一致を確認してください。")
