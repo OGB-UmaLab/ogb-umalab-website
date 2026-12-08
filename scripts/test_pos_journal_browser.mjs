@@ -2301,6 +2301,22 @@ try{
    return files
   };
   const phase194Before=await phase194Export(recovery);
+  // Exercise every fiscal start month using actual restored journal data.
+  const phase197Reports=page=>page.evaluate(async()=>{
+   const {openJournal}=await import("/pos-dev/journal.mjs"),{fiscalReport}=await import("/pos-dev/transfer.mjs");
+   const db=await openJournal({registerId:"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",name:"ogb-pos-development-tax-issuance-ui-v1",experimentalTax:true,experimentalPartialReturn:true,experimentalIssuance:true,allowCreate:false});
+   try{
+    const full=await db.readIssuanceTransferSnapshot(),reports=[];
+    const dates=full.cashbook.days.map(d=>d.date);
+    for(let startMonth=1;startMonth<=12;startMonth++){
+     const years=[...new Set(dates.map(date=>Number(date.slice(0,4))-(Number(date.slice(5,7))<startMonth?1:0)))].sort((a,b)=>a-b);
+     const fiscal=years.map(year=>fiscalReport(full,year,startMonth));
+     reports.push({startMonth,fiscal})
+    }
+    return {reports,audit:await db.auditJournal()}
+   }finally{db.close()}
+  });
+  const phase197Before=await phase197Reports(recovery);
   assert.deepEqual(await phase188Read(recovery),phase190Closed);
   assert.deepEqual(await record(),phase193Record);
   await input(phase192Mixed);
@@ -2456,7 +2472,41 @@ try{
   assert.deepEqual(await record(),phase196Record);
   assert.deepEqual(await phase188Read(target),phase190Closed);
   assert.deepEqual(await phase188Read(iu),phase188Source);
-  console.log("PASS "+name+" persistent sales receiver preserves monthly totals, rejects duplicate and valid conflicting closed day and invalidates old import preview")
+  console.log("PASS "+name+" persistent sales receiver preserves monthly totals, rejects duplicate and valid conflicting closed day and invalidates old import preview");
+  const phase197Record=await record(),phase197After=await phase197Reports(recovery);
+  assert.deepEqual(phase197After,phase197Before);
+  assert.deepEqual(phase197After.audit,{entries:3,abandoned:phase190Closed.full.journal.abandoned.length,closedDays:2});
+  assert.equal(phase197After.reports.length,12);
+  for(const {startMonth,fiscal} of phase197After.reports){
+   const totals=fiscal.map(f=>f.total),sum=k=>totals.reduce((n,t)=>n+t[k],0);
+   assert.equal(sum("sales"),220);assert.equal(sum("refunds"),110);assert.equal(sum("net"),110);
+   assert.equal(sum("salesCount"),2);assert.equal(sum("refundCount"),1);
+   assert.equal(sum("closedDays"),2);assert.equal(sum("unclosedDays"),0);assert.equal(sum("unmanagedDays"),0);
+   assert.equal(sum("over"),0);assert.equal(sum("short"),0);
+   assert.ok(fiscal.every(f=>!f.pending&&f.months.length===12));
+   assert.ok(fiscal.every(f=>Number(f.start.slice(5))===startMonth));
+   const tax=fiscal.flatMap(f=>f.taxCsv.filter(row=>row[0]==="年度計"));
+   assert.deepEqual([2,3,4,5,6,7,8,9,10].map(i=>tax.reduce((n,row)=>n+row[i],0)),[220,20,200,110,10,100,110,10,100]);
+   const monthRows=fiscal.flatMap(f=>f.months);
+   for(const day of phase190Closed.cash.book.days){
+    const month=day.date.slice(0,7);
+    assert.equal(monthRows.filter(m=>m.month===month).length,1)
+   }
+   for(const m of monthRows){
+    const days=phase190Closed.cash.book.days.filter(d=>d.date.startsWith(m.month));
+    assert.equal(m.sales,days.reduce((n,d)=>n+d.close.totals.sales,0));
+    assert.equal(m.refunds,days.reduce((n,d)=>n+d.close.totals.refunds,0));
+    assert.equal(m.closedDays,days.length)
+   }
+  }
+  await recovery.reload();
+  await recovery.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueStatus").textContent.includes("試験専用台帳を確認"));
+  assert.deepEqual(await phase197Reports(recovery),phase197Before);
+  assert.deepEqual(await phase188Read(recovery),phase190Closed);
+  assert.deepEqual(await record(),phase197Record);
+  assert.deepEqual(await phase188Read(target),phase190Closed);
+  assert.deepEqual(await phase188Read(iu),phase188Source);
+  console.log("PASS "+name+" recovered and migrated fiscal reports reconcile all twelve start months, tax amounts and closed days without changing ledgers")
  }finally{await phase192Context.close()}
 }finally{await phase188Context.close()}
 await iuContext.close();console.log("PASS "+name+" isolated issuance UI: explicit setup, committed sample, preview invalidation, correction, output recovery, search, return, print refusal, encrypted backup, exact verification, pristine restore and missing DB recovery");
