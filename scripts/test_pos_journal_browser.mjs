@@ -2020,6 +2020,45 @@ await iu.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled
 assert.deepEqual(await phase187Snapshot(),phase187After);
 assert.match(await iu.locator("#issueBackupCheckState").textContent(),/照合記録と一致しました/);
 console.log("PASS "+name+" migrated register continues UI output and delivery confirmation, preserves existing history and cash, verifies new backup and restart");
+// Restore the actual file downloaded after migration and continued work into
+// a completely independent empty browser context. The backup represents
+// logical records, not the source's particular physical storage layout.
+const phase188Read=page=>page.evaluate(async()=>{
+ const {openJournal}=await import("/pos-dev/journal.mjs");
+ const db=await openJournal({registerId:"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",name:"ogb-pos-development-tax-issuance-ui-v1",experimentalTax:true,experimentalPartialReturn:true,experimentalIssuance:true,allowCreate:false});
+ try{return {issuance:await db.readIssuanceLedger(),state:await db.recover(),cash:await db.readCash(),entries:await db.listEntries(),full:await db.readIssuanceTransferSnapshot(),fingerprint:await db.readIssuanceBackupFingerprint()}}finally{db.close()}
+});
+const phase188Source=await phase188Read(iu);
+const phase188Context=await b.newContext();
+try{
+ const target=await phase188Context.newPage();
+ target.on("dialog",d=>d.accept());await target.goto(origin+"/pos-dev/issuance-practice.html");
+ await target.locator("#issueInitialize").waitFor({state:"visible"});
+ assert.equal(await target.evaluate(()=>localStorage.getItem("ogb-pos-issuance-ui-v1")),null);
+ await target.locator("#issueBackupMode").selectOption("single");
+ const file={name:phase187File.suggestedFilename(),mimeType:"application/octet-stream",buffer:phase187Bytes};
+ await target.locator("#issueBackupFile").setInputFiles(file);
+ await target.locator("#issueRestoreCheck").click();
+ await target.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("まだ台帳を書き換えていません")&&!document.getElementById("issueRestoreApply").disabled);
+ assert.equal(await target.evaluate(()=>localStorage.getItem("ogb-pos-issuance-ui-v1")),null);
+ assert.equal(await target.locator("#issueSample").isDisabled(),true);
+ await target.locator("#issueRestoreApply").click();
+ await target.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("復元完了")&&!document.getElementById("issueWorkspace").disabled);
+ assert.deepEqual(await phase188Read(target),phase188Source);
+ await target.reload();
+ await target.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueStatus").textContent.includes("試験専用台帳を確認"));
+ assert.deepEqual(await phase188Read(target),phase188Source);
+ await target.locator("#issueBackupFile").setInputFiles(file);
+ await target.locator("#issueBackupVerify").click();
+ await target.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueBackupStatus").textContent.includes("完全一致を確認"));
+ await target.locator("#issueBackupFile").setInputFiles(file);
+ await target.locator("#issueRestoreCheck").click();
+ await target.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("処理を中止")&&!document.getElementById("issueWorkspace").disabled);
+ assert.equal(await target.locator("#issueRestoreApply").isDisabled(),true);
+ assert.deepEqual(await phase188Read(target),phase188Source);
+ assert.deepEqual(await phase188Read(iu),phase188Source);
+ console.log("PASS "+name+" actual post-migration backup restores full logical records into independent empty register, survives restart and rejects overwrite")
+}finally{await phase188Context.close()}
 await iuContext.close();console.log("PASS "+name+" isolated issuance UI: explicit setup, committed sample, preview invalidation, correction, output recovery, search, return, print refusal, encrypted backup, exact verification, pristine restore and missing DB recovery");
 
 const same=await Promise.all([p.evaluate(()=>j.prepareSale(sale(a))),q.evaluate(()=>j.prepareSale(sale(a)))]);assert.deepEqual(same[0],same[1]);assert.equal(same[0].status,'pending');assert.equal(await p.evaluate(()=>j.getEntry(a)),null);
