@@ -2156,7 +2156,61 @@ try{
  assert.deepEqual(await phase190Record(),phase190VerifiedRecord);
  assert.deepEqual(await phase188Read(target),phase190Closed);
  assert.deepEqual(await phase188Read(iu),phase188Source);
- console.log("PASS "+name+" resumed day closing preserves historical cash and issuance, verifies actual new backup, survives restart and leaves source unchanged")
+ console.log("PASS "+name+" resumed day closing preserves historical cash and issuance, verifies actual new backup, survives restart and leaves source unchanged");
+ // Recover the newly closed day into another pristine context. A valid old
+ // file alone cannot prove that it is the newest external backup; instead
+ // verify explicit preview invalidation and reject stale files against the
+ // actual restored current register.
+ const phase191Context=await b.newContext();
+ try{
+  const recovery=await phase191Context.newPage();recovery.on("dialog",d=>d.accept());
+  await recovery.clock.setFixedTime(phase189Time);
+  await recovery.goto(origin+"/pos-dev/issuance-practice.html");
+  await recovery.locator("#issueInitialize").waitFor({state:"visible"});
+  const latest={name:phase190File.suggestedFilename(),mimeType:"application/octet-stream",buffer:phase190Bytes};
+  const corrupt={...latest,buffer:phase190Bytes.subarray(0,phase190Bytes.length-1)};
+  const record=()=>recovery.evaluate(()=>[localStorage.getItem("ogb-pos-issuance-ui-v1"),localStorage.getItem("ogb-pos-issuance-last-backup-check-v1"),localStorage.getItem("ogb-pos-issuance-last-backup-counts-v1")]);
+  await recovery.locator("#issueBackupMode").selectOption("single");
+  await recovery.locator("#issueBackupFile").setInputFiles(corrupt);
+  await recovery.locator("#issueRestoreCheck").click();
+  await recovery.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("処理を中止")&&!document.getElementById("issueRestoreCheck").disabled);
+  assert.equal(await recovery.locator("#issueRestoreApply").isDisabled(),true);
+  assert.equal(await recovery.locator("#issueRestoreSummary").isHidden(),true);
+  assert.deepEqual(await record(),[null,null,null]);
+  await assert.rejects(()=>phase188Read(recovery),/Existing register database missing/);
+  await recovery.locator("#issueBackupFile").setInputFiles(file);
+  await recovery.locator("#issueRestoreCheck").click();
+  await recovery.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("まだ台帳を書き換えていません")&&!document.getElementById("issueRestoreApply").disabled);
+  assert.deepEqual(await record(),[null,null,null]);
+  await recovery.locator("#issueBackupFile").setInputFiles(latest);
+  assert.equal(await recovery.locator("#issueRestoreApply").isDisabled(),true);
+  assert.equal(await recovery.locator("#issueRestoreSummary").isHidden(),true);
+  assert.deepEqual(await record(),[null,null,null]);
+  await assert.rejects(()=>phase188Read(recovery),/Existing register database missing/);
+  await recovery.locator("#issueRestoreCheck").click();
+  await recovery.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("まだ台帳を書き換えていません")&&!document.getElementById("issueRestoreApply").disabled);
+  await recovery.locator("#issueRestoreApply").click();
+  await recovery.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("復元完了")&&!document.getElementById("issueWorkspace").disabled);
+  assert.deepEqual(await phase188Read(recovery),phase190Closed);
+  assert.match(await recovery.locator("#issueCashStatus").textContent(),/締め済み/);
+  const restoredRecord=await record();
+  assert.equal(JSON.parse(restoredRecord[2]).fingerprint,phase190Closed.fingerprint);
+  await recovery.locator("#issueBackupFile").setInputFiles(file);
+  await recovery.locator("#issueBackupVerify").click();
+  await recovery.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("処理を中止")&&!document.getElementById("issueWorkspace").disabled);
+  assert.deepEqual(await record(),restoredRecord);
+  assert.deepEqual(await phase188Read(recovery),phase190Closed);
+  await recovery.locator("#issueBackupFile").setInputFiles(latest);
+  await recovery.locator("#issueBackupVerify").click();
+  await recovery.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("完全一致を確認")&&!document.getElementById("issueWorkspace").disabled);
+  await recovery.reload();
+  await recovery.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueStatus").textContent.includes("試験専用台帳を確認"));
+  assert.deepEqual(await phase188Read(recovery),phase190Closed);
+  assert.match(await recovery.locator("#issueBackupCheckState").textContent(),/照合記録と一致しました/);
+  assert.deepEqual(await phase188Read(target),phase190Closed);
+  assert.deepEqual(await phase188Read(iu),phase188Source);
+  console.log("PASS "+name+" second-generation backup rejects truncation and stale preview, restores exact closed day, refuses old-file comparison and preserves both sources")
+ }finally{await phase191Context.close()}
 }finally{await phase188Context.close()}
 await iuContext.close();console.log("PASS "+name+" isolated issuance UI: explicit setup, committed sample, preview invalidation, correction, output recovery, search, return, print refusal, encrypted backup, exact verification, pristine restore and missing DB recovery");
 
