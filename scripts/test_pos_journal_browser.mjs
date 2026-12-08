@@ -2283,6 +2283,26 @@ try{
   });
   const phase193Before=await phase193Storage(),phase193Record=await record();
   assert.equal(phase193Before.storageMode,"single-ledger");
+  // Compare the actual exported bytes for both closed days before and
+  // after physical migration, including the original sale and return.
+  const phase194From=phase190Closed.cash.book.days[0].date,phase194To=phase190Day.date;
+  const phase194Export=async page=>{
+   await page.locator("#issueTransferFrom").fill(phase194From);
+   await page.locator("#issueTransferTo").fill(phase194To);
+   await page.locator("#issueTransferCheck").click();
+   await page.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&!document.getElementById("issueTransferSales").disabled&&!document.getElementById("issueTransferStock").disabled);
+   assert.match(await page.locator("#issueTransferStatus").textContent(),/純売上 110円/);
+   const files={};
+   for(const [kind,id] of [["sales","issueTransferSales"],["stock","issueTransferStock"]]){
+    const pending=page.waitForEvent("download");await page.locator("#"+id).click();
+    const downloaded=await pending;files[kind]=await fs.readFile(await downloaded.path(),"utf8");
+    await page.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled)
+   }
+   return files
+  };
+  const phase194Before=await phase194Export(recovery);
+  assert.deepEqual(await phase188Read(recovery),phase190Closed);
+  assert.deepEqual(await record(),phase193Record);
   await input(phase192Mixed);
   await recovery.locator("#issueMigrationCheck").click();
   await recovery.waitForFunction(()=>document.getElementById("issueMigrationStatus").textContent.includes("処理を中止")&&!document.getElementById("issueWorkspace").disabled);
@@ -2319,7 +2339,30 @@ try{
   assert.deepEqual(await phase188Read(recovery),phase190Closed);
   assert.deepEqual(await phase188Read(target),phase190Closed);
   assert.deepEqual(await phase188Read(iu),phase188Source);
-  console.log("PASS "+name+" restored destination migrates only with matching complete files, preserves logical records and verification metadata, survives restart and refuses duplicate migration")
+  console.log("PASS "+name+" restored destination migrates only with matching complete files, preserves logical records and verification metadata, survives restart and refuses duplicate migration");
+  const phase194Record=await record(),phase194After=await phase194Export(recovery);
+  assert.deepEqual(phase194After,phase194Before);
+  const phase194Receiver=await recovery.evaluate(async({before,after})=>{
+   const {decode,merge,empty}=await import("/tools/assets/pos-practice-receiver.mjs");
+   const initial=await decode(before.sales),repeated=await decode(after.sales);
+   const first=merge(empty(),initial),again=merge(first.value,repeated);
+   return {days:initial.days,added:first.added,duplicates:again.duplicates,stock:JSON.parse(after.stock).payload}
+  },{before:phase194Before,after:phase194After});
+  assert.equal(phase194Receiver.days.length,2);
+  assert.equal(phase194Receiver.added,2);
+  assert.equal(phase194Receiver.duplicates,2);
+  assert.equal(phase194Receiver.days.reduce((n,d)=>n+d.sales,0),220);
+  assert.equal(phase194Receiver.days.reduce((n,d)=>n+d.refunds,0),110);
+  assert.equal(phase194Receiver.days.reduce((n,d)=>n+d.net,0),110);
+  const phase194Transactions=phase194Receiver.days.flatMap(d=>d.transactions),phase194Stock=phase194Receiver.stock.days.flatMap(d=>d.events);
+  assert.deepEqual(phase194Transactions.map(t=>[t.id,t.sequence]),phase190Closed.entries.map(e=>[e.event.id,e.sequence]));
+  assert.deepEqual(phase194Stock.map(t=>[t.id,t.sequence]),phase190Closed.entries.map(e=>[e.event.id,e.sequence]));
+  assert.equal(phase194Stock.length,3);
+  assert.deepEqual(await phase188Read(recovery),phase190Closed);
+  assert.deepEqual(await record(),phase194Record);
+  assert.deepEqual(await phase188Read(target),phase190Closed);
+  assert.deepEqual(await phase188Read(iu),phase188Source);
+  console.log("PASS "+name+" migration preserves exact sales and stock transfer bytes, original transaction IDs and receiver duplicate protection")
  }finally{await phase192Context.close()}
 }finally{await phase188Context.close()}
 await iuContext.close();console.log("PASS "+name+" isolated issuance UI: explicit setup, committed sample, preview invalidation, correction, output recovery, search, return, print refusal, encrypted backup, exact verification, pristine restore and missing DB recovery");
