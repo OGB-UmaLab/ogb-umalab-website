@@ -2273,7 +2273,53 @@ try{
   assert.match(await recovery.locator("#issueBackupCheckState").textContent(),/照合記録と一致しました/);
   assert.deepEqual(await phase188Read(target),phase190Closed);
   assert.deepEqual(await phase188Read(iu),phase188Source);
-  console.log("PASS "+name+" post-recovery period backups reject missing and mixed-generation parts even with plausible names, restore exact records and preserve sources")
+  console.log("PASS "+name+" post-recovery period backups reject missing and mixed-generation parts even with plausible names, restore exact records and preserve sources");
+  // Logical restoration does not copy the source's physical layout.
+  // Migrate the restored destination only after validating its actual file set.
+  const phase193Storage=()=>recovery.evaluate(async()=>{
+   const {openJournal}=await import("/pos-dev/journal.mjs");
+   const db=await openJournal({registerId:"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",name:"ogb-pos-development-tax-issuance-ui-v1",experimentalTax:true,experimentalPartialReturn:true,experimentalIssuance:true,allowCreate:false});
+   try{return await db.readIssuanceStorage()}finally{db.close()}
+  });
+  const phase193Before=await phase193Storage(),phase193Record=await record();
+  assert.equal(phase193Before.storageMode,"single-ledger");
+  await input(phase192Mixed);
+  await recovery.locator("#issueMigrationCheck").click();
+  await recovery.waitForFunction(()=>document.getElementById("issueMigrationStatus").textContent.includes("処理を中止")&&!document.getElementById("issueWorkspace").disabled);
+  assert.equal(await recovery.locator("#issueMigrationApply").isDisabled(),true);
+  assert.deepEqual(await phase193Storage(),phase193Before);
+  assert.deepEqual(await phase188Read(recovery),phase190Closed);
+  assert.deepEqual(await record(),phase193Record);
+  await input(phase192New.slice(1));
+  await recovery.locator("#issueMigrationCheck").click();
+  await recovery.waitForFunction(()=>document.getElementById("issueMigrationStatus").textContent.includes("まだ台帳を書き換えていません")&&!document.getElementById("issueMigrationApply").disabled);
+  assert.deepEqual(await phase193Storage(),phase193Before);
+  assert.deepEqual(await phase188Read(recovery),phase190Closed);
+  assert.deepEqual(await record(),phase193Record);
+  await recovery.locator("#issueMigrationApply").click();
+  await recovery.waitForFunction(()=>document.getElementById("issueMigrationStatus").textContent.includes("移行完了：")&&!document.getElementById("issueWorkspace").disabled);
+  const phase193After=await phase193Storage();
+  assert.equal(phase193After.storageMode,"partitioned-ledger");
+  assert.equal(phase193After.usedEvents,phase193Before.usedEvents);
+  assert.equal(phase193After.eventLimit,phase193Before.eventLimit);
+  assert.equal(phase193After.byteLimit,phase193Before.byteLimit);
+  assert.ok(phase193After.partitions.length>0);
+  assert.deepEqual(await phase188Read(recovery),phase190Closed);
+  assert.deepEqual(await record(),phase193Record);
+  await recovery.reload();
+  await recovery.waitForFunction(()=>!document.getElementById("issueWorkspace").disabled&&document.getElementById("issueStatus").textContent.includes("試験専用台帳を確認"));
+  assert.deepEqual(await phase193Storage(),phase193After);
+  assert.deepEqual(await phase188Read(recovery),phase190Closed);
+  assert.deepEqual(await record(),phase193Record);
+  assert.equal(await recovery.locator("#issueMigrationCheck").isDisabled(),true);
+  assert.equal(await recovery.locator("#issueMigrationApply").isDisabled(),true);
+  await input(phase192New.slice(1));
+  await recovery.locator("#issueBackupVerify").click();
+  await recovery.waitForFunction(()=>document.getElementById("issueBackupStatus").textContent.includes("完全一致を確認")&&!document.getElementById("issueWorkspace").disabled);
+  assert.deepEqual(await phase188Read(recovery),phase190Closed);
+  assert.deepEqual(await phase188Read(target),phase190Closed);
+  assert.deepEqual(await phase188Read(iu),phase188Source);
+  console.log("PASS "+name+" restored destination migrates only with matching complete files, preserves logical records and verification metadata, survives restart and refuses duplicate migration")
  }finally{await phase192Context.close()}
 }finally{await phase188Context.close()}
 await iuContext.close();console.log("PASS "+name+" isolated issuance UI: explicit setup, committed sample, preview invalidation, correction, output recovery, search, return, print refusal, encrypted backup, exact verification, pristine restore and missing DB recovery");
