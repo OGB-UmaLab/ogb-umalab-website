@@ -1309,6 +1309,9 @@ try{
  await phase178Peer.waitForFunction(()=>document.getElementById("issueStorageStatus").textContent.includes("保管状態を確認できませんでした")&&!document.getElementById("issueWorkspace").disabled);
  assert.equal(await phase178Peer.locator("#issueStorageLayout").textContent(),"保管方式の再確認が必要です");
  assert.equal(await phase178Peer.locator("#issueStoragePartitions").textContent(),"");
+ assert.match(await phase178Peer.locator("#issueBackupCheckState").textContent(),/保管状態が未確認/);
+ assert.match(await phase178Peer.locator("#issueBackupWorkflow").textContent(),/保存・照合は再確認後/);
+ assert.equal(await phase178Peer.locator("#issueBackupReminder").isHidden(),false);
  assert.equal(await phase178Peer.locator("#issueBackupRetry").getAttribute("href"),null);
  assert.equal(await phase178Peer.locator("#issuePeriodDownloads a").count(),0);
  for(const id of ["issueBackupSave","issuePeriodSave","issueBackupQuickSave","issueBackupVerify","issueRestoreCheck","issueRestoreApply","issueMigrationCheck","issueMigrationApply"])assert.equal(await phase178Peer.locator("#"+id).isDisabled(),true);
@@ -1317,7 +1320,10 @@ try{
  await phase178Peer.waitForFunction(()=>document.getElementById("issueStorageLayout").textContent.includes("期間別分割保管")&&!document.getElementById("issueBackupVerify").disabled);
  assert.match(await phase178Peer.locator("#issueMigrationStatus").textContent(),/再確認が完了/);
  assert.equal(await phase178Peer.locator("#issueRestoreCheck").isDisabled(),false);
+ assert.match(await phase178Peer.locator("#issueBackupCheckState").textContent(),/照合記録と一致しました/);
+ assert.doesNotMatch(await phase178Peer.locator("#issueBackupStatus").textContent(),/^完全一致を確認/);
  assert.deepEqual(await phase184Record(),phase184Before);
+ console.log("PASS "+name+" storage recovery refreshes backup fingerprint without falsely recording a new file verification");
  console.log("PASS "+name+" failed storage reread retains all backup and restore protections until verified retry");
  assert.equal(await phase178Peer.locator("#issueMigrationApply").isDisabled(),true);
  console.log("PASS "+name+" committed migration notifies another tab before failed local refresh and retires its old preview");

@@ -36,18 +36,19 @@ function renderBackupReminder(){
  const countChanged=!!(counts&&currentCounts&&(counts.transactions!==currentCounts.transactions||counts.issuanceEvents!==currentCounts.issuanceEvents));
  const contentChanged=!!(validFingerprint(counts?.fingerprint)&&validFingerprint(currentFingerprint)&&counts.fingerprint!==currentFingerprint);
  const contradictory=!!(countChanged&&validFingerprint(currentFingerprint)&&counts?.fingerprint===currentFingerprint);
- const changed=!contradictory&&!invalid&&!interrupted&&!backupRecordExternalChange&&(countChanged||contentChanged);
- const uncertain=contradictory||invalid||interrupted||backupRecordExternalChange||backupContentFailed||backupRecordFailed||!!(last&&!validFingerprint(counts?.fingerprint));
+ const storagePending=migrationLayoutRecheckRequired;
+ const changed=!storagePending&&!contradictory&&!invalid&&!interrupted&&!backupRecordExternalChange&&(countChanged||contentChanged);
+ const uncertain=storagePending||contradictory||invalid||interrupted||backupRecordExternalChange||backupContentFailed||backupRecordFailed||!!(last&&!validFingerprint(counts?.fingerprint));
  const matched=!changed&&!uncertain&&!!last&&validFingerprint(counts?.fingerprint)&&counts.fingerprint===currentFingerprint;
  // Never leave a previous success notice beside an unconfirmed status.
  // Keep failure details and restore completion notices intact.
  if(!matched&&$("issueBackupStatus").textContent.startsWith("完全一致を確認"))backupNotice("");
  const recoveryNote=backupRecordRecovery==="preserved"&&!invalid&&!interrupted&&!backupRecordExternalChange?" 変更前の照合記録が保持されていることを確認しました。":backupRecordRecovery==="unconfirmed"?" 変更前の照合記録を保持できたか確認できません。":"";
  const status=$("issueBackupCheckState");
- status.textContent=backupRecordFailed?"照合記録を端末に保存できませんでした。保存ファイルは再照合できます。"+recoveryNote:interrupted?"照合記録の保存が途中で中断された可能性があります。保存ファイルを再照合してください。":invalid?"照合記録に異常があります。現在の内容は未確認です。保存ファイルを再照合してください。":contradictory?"照合記録の件数と内容が矛盾しています。保存ファイルを再照合してください。":backupRecordExternalChange?"別画面で照合記録が変更されました。再読込して確認してください。":backupContentFailed?"保存対象の内容を確認できませんでした。再読込または保存ファイルの照合を行ってください。":changed?"前回照合時から保存対象が変更されています。":!last?"保存ファイルを照合していません。":!validFingerprint(counts?.fingerprint)?"以前の照合記録のため現在の内容は未確認です。保存ファイルを再照合してください。":!validFingerprint(currentFingerprint)?"現在の内容は未確認です。必要に応じて再読込してください。":"直近の内容確認では前回の照合記録と一致しました。";
+ status.textContent=storagePending?"保管状態が未確認です。先に保管状況を更新してください。":backupRecordFailed?"照合記録を端末に保存できませんでした。保存ファイルは再照合できます。"+recoveryNote:interrupted?"照合記録の保存が途中で中断された可能性があります。保存ファイルを再照合してください。":invalid?"照合記録に異常があります。現在の内容は未確認です。保存ファイルを再照合してください。":contradictory?"照合記録の件数と内容が矛盾しています。保存ファイルを再照合してください。":backupRecordExternalChange?"別画面で照合記録が変更されました。再読込して確認してください。":backupContentFailed?"保存対象の内容を確認できませんでした。再読込または保存ファイルの照合を行ってください。":changed?"前回照合時から保存対象が変更されています。":!last?"保存ファイルを照合していません。":!validFingerprint(counts?.fingerprint)?"以前の照合記録のため現在の内容は未確認です。保存ファイルを再照合してください。":!validFingerprint(currentFingerprint)?"現在の内容は未確認です。必要に応じて再読込してください。":"直近の内容確認では前回の照合記録と一致しました。";
  $("issueBackupChanges").hidden=!changed||locked;
  $("issueBackupReminder").hidden=(!closedDay&&!changed&&!uncertain&&!backupFileAwaitingVerification&&!backupVerifyFailure)||locked;
- $("issueBackupWorkflow").textContent=backupRecordFailed?"保存ファイルの内容は一致しましたが、照合記録の保存を完了できませんでした。"+recoveryNote+" 保存したファイルを再照合してください。":interrupted?"照合記録が未完了です。復元や取引の再実行は不要です。保存したファイルを再照合してください。":backupRecordExternalChange?"別画面で照合記録が変更されたため、現在の一致状態は未確認です。再読込して確認してください。":backupVerifyFailure?("今回の照合は未完了です。"+backupVerifyFailure+" 前回の照合記録は更新していません。"):backupFileAwaitingVerification?"保存操作済み・保存ファイルの照合待ち。実際に保存されたファイルを選んで確認してください。":changed?"新しいバックアップが必要です。":uncertain?"保存状態の再確認が必要です。":matched?"直近の内容確認は照合記録と一致しています。保存先のファイルが残っていることも確認してください。":!last?"バックアップの保存と照合が必要です。":"現在の内容が前回の保存ファイルと一致するか再確認してください。";
+ $("issueBackupWorkflow").textContent=storagePending?"先に保管状態を再確認してください。保存・照合は再確認後に行えます。":backupRecordFailed?"保存ファイルの内容は一致しましたが、照合記録の保存を完了できませんでした。"+recoveryNote+" 保存したファイルを再照合してください。":interrupted?"照合記録が未完了です。復元や取引の再実行は不要です。保存したファイルを再照合してください。":backupRecordExternalChange?"別画面で照合記録が変更されたため、現在の一致状態は未確認です。再読込して確認してください。":backupVerifyFailure?("今回の照合は未完了です。"+backupVerifyFailure+" 前回の照合記録は更新していません。"):backupFileAwaitingVerification?"保存操作済み・保存ファイルの照合待ち。実際に保存されたファイルを選んで確認してください。":changed?"新しいバックアップが必要です。":uncertain?"保存状態の再確認が必要です。":matched?"直近の内容確認は照合記録と一致しています。保存先のファイルが残っていることも確認してください。":!last?"バックアップの保存と照合が必要です。":"現在の内容が前回の保存ファイルと一致するか再確認してください。";
  $("issueBackupReminderText").textContent=changed?(countChanged?"前回のバックアップ照合後に取引・帳票履歴の件数が変わりました。新しいバックアップを保存してください。":"前回のバックアップ照合後に保存対象の内容が変わりました。新しいバックアップを保存してください。"):uncertain?"バックアップの確認状況を確かめてください。"+status.textContent:"営業終了後はバックアップを端末外に保存してください。保存したファイルの照合まで行うと、内容を確認できます。";
 }
 const registerLifecycleLockName="ogb-pos-issuance-register-lifecycle-v1";
@@ -916,8 +917,14 @@ async function showStorageSummary(){
   invalidateStorageDisplay();notice(migrationReadFailureNotice);return
  }
  if(db!==active||locked||revision!==migrationNoticeRevision)return;
+ const wasPending=migrationLayoutRecheckRequired;
  if(recoveryItems)recoveryItems.outputs=s.unresolvedOutputs;renderRecoveryItems();renderStorageSummary(s,revision);
- if(!migrationLayoutRecheckRequired)notice("保管状態を再確認しました。")
+ if(wasPending){
+  // Layout confirmation alone does not confirm current backup contents.
+  // Recheck the current fingerprint without writing a verification record.
+  await checkBackupContent()
+ }
+ if(db===active&&!locked&&revision===migrationNoticeRevision&&!migrationLayoutRecheckRequired)notice("保管状態を再確認しました。")
 }
 function renderStorageSummary(s,revision=migrationNoticeRevision){
  // A read begun before a newer peer notice cannot clear that notice.
