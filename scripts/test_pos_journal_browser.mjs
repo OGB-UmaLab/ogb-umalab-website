@@ -2408,7 +2408,55 @@ try{
   assert.deepEqual(await record(),phase195Record);
   assert.deepEqual(await phase188Read(target),phase190Closed);
   assert.deepEqual(await phase188Read(iu),phase188Source);
-  console.log("PASS "+name+" migrated stock files preserve inventory opening and return decisions, duplicate import and duplicate restock refused, persistent balance exact")
+  console.log("PASS "+name+" migrated stock files preserve inventory opening and return decisions, duplicate import and duplicate restock refused, persistent balance exact");
+  // Use the persistent sales receiver with the real downloaded files.
+  // A syntactically valid, checksummed conflicting day must also be refused.
+  const phase196Record=await record();
+  const phase196Result=await recovery.evaluate(async({before,after})=>{
+   const receiver=await import("/tools/assets/pos-practice-receiver.mjs");
+   const {packetText}=await import("/pos-dev/transfer.mjs");
+   const name="ogb-pos-practice-receiver-migration-continuity";
+   let db=await receiver.openReceiver({name});
+   const check=(ok,message)=>{if(!ok)throw Error(message)};
+   const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+   try{
+    const empty=await db.read(),preview=await db.prepare(before);
+    check(preview.added===2&&preview.duplicates===0&&preview.days===2,"Initial sales preview");
+    check(same(await db.read(),empty),"Preview changed sales");
+    const imported=await db.apply(preview.token,"practice-import-verified");
+    check(imported.added===2&&imported.duplicates===0,"Initial sales import");
+    const snapshot=await db.read();
+    const months=[...new Set(snapshot.days.map(d=>d.date.slice(0,7)))];
+    const monthly=()=>months.map(m=>receiver.monthly(snapshot,m));
+    const totals=monthly();
+    check(totals.reduce((n,m)=>n+m.sales,0)===220&&totals.reduce((n,m)=>n+m.refunds,0)===110&&totals.reduce((n,m)=>n+m.net,0)===110,"Monthly totals");
+    check(totals.every(m=>m.short===0&&m.over===0&&m.overlapUnverified===0),"Cash and return reconciliation");
+    const again=await db.prepare(after);
+    check(again.added===0&&again.duplicates===2,"Migrated duplicate preview");
+    const duplicate=await db.apply(again.token,"practice-import-verified");
+    check(duplicate.added===0&&duplicate.duplicates===2&&same(await db.read(),snapshot),"Duplicate changed sales");
+    const conflict=structuredClone(await receiver.decode(after));
+    conflict.days.at(-1).actual+=1;conflict.days.at(-1).difference+=1;
+    const conflictText=await packetText(conflict);
+    check(same(await receiver.decode(conflictText),conflict),"Conflict fixture must pass checksum and internal validation");
+    const stale=await db.prepare(after);
+    let denied=false;
+    try{await db.prepare(conflictText)}catch(e){denied=/同一営業日の内容が異なります/.test(e.message)}
+    check(denied,"Conflicting closed day not rejected");
+    denied=false;try{await db.apply(stale.token,"practice-import-verified")}catch{denied=true}
+    check(denied&&same(await db.read(),snapshot),"Failed preview retained obsolete token or changed data");
+    db.close();db=await receiver.openReceiver({name});
+    const persisted=await db.read();
+    check(same(persisted,snapshot)&&same(months.map(m=>receiver.monthly(persisted,m)),totals),"Persistent monthly sales mismatch");
+    return {imported,duplicate,net:totals.reduce((n,m)=>n+m.net,0),days:persisted.days.length}
+   }finally{db.close()}
+  },{before:phase194Before.sales,after:phase194After.sales});
+  assert.deepEqual(phase196Result,{imported:{added:2,duplicates:0},duplicate:{added:0,duplicates:2},net:110,days:2});
+  assert.deepEqual(await phase188Read(recovery),phase190Closed);
+  assert.deepEqual(await record(),phase196Record);
+  assert.deepEqual(await phase188Read(target),phase190Closed);
+  assert.deepEqual(await phase188Read(iu),phase188Source);
+  console.log("PASS "+name+" persistent sales receiver preserves monthly totals, rejects duplicate and valid conflicting closed day and invalidates old import preview")
  }finally{await phase192Context.close()}
 }finally{await phase188Context.close()}
 await iuContext.close();console.log("PASS "+name+" isolated issuance UI: explicit setup, committed sample, preview invalidation, correction, output recovery, search, return, print refusal, encrypted backup, exact verification, pristine restore and missing DB recovery");
