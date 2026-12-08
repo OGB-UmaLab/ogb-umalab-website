@@ -2362,7 +2362,53 @@ try{
   assert.deepEqual(await record(),phase194Record);
   assert.deepEqual(await phase188Read(target),phase190Closed);
   assert.deepEqual(await phase188Read(iu),phase188Source);
-  console.log("PASS "+name+" migration preserves exact sales and stock transfer bytes, original transaction IDs and receiver duplicate protection")
+  console.log("PASS "+name+" migration preserves exact sales and stock transfer bytes, original transaction IDs and receiver duplicate protection");
+  // Feed the actual downloaded stock files into a separate practice
+  // inventory database. Preserve the receiver's own return decisions.
+  const phase195Record=await record();
+  const phase195Result=await recovery.evaluate(async({before,after,from})=>{
+   const inventory=await import("/tools/assets/pos-practice-inventory.mjs");
+   const name="ogb-pos-practice-inventory-migration-continuity";
+   let db=await inventory.openInventory(name);
+   const check=(ok,message)=>{if(!ok)throw Error(message)};
+   const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+   const reject=async fn=>{let refused=false;try{await fn()}catch{refused=true}check(refused,"Expected refusal")};
+   try{
+    await db.opening({sku:"SIM-001",date:from,quantity:10},"practice-opening-verified");
+    const empty=await db.read(),preview=await db.preview(before);
+    check(preview.added===2&&preview.duplicates===0,"Initial inventory preview");
+    check(same(await db.read(),empty),"Preview changed inventory");
+    const imported=await db.apply(preview.token,"practice-stock-verified");
+    check(imported.added===2&&imported.duplicates===0,"Initial import");
+    const pending=inventory.summarize(await db.read()),row=pending.rows.find(r=>r.sku==="SIM-001");
+    check(row&&row.sold===2&&row.pending===1&&row.current===8&&row.restocked===0,"Stock before return decision");
+    check(pending.returns.length===1&&pending.returns[0].canRestock&&pending.returns[0].decision===null,"Original return linkage");
+    const {id,sku}=pending.returns[0];
+    const decision={id,sku,restock:true};
+    await db.returnDecision(decision,"practice-return-verified");
+    const snapshot=await db.read(),summary=inventory.summarize(snapshot);
+    const final=summary.rows.find(r=>r.sku==="SIM-001");
+    check(final.sold===2&&final.restocked===1&&final.pending===0&&final.current===9,"Restock balance");
+    const repeated=await db.preview(after);
+    check(repeated.added===0&&repeated.duplicates===2,"Migrated duplicate preview");
+    check(same(await db.read(),snapshot),"Duplicate preview changed inventory");
+    const result=await db.apply(repeated.token,"practice-stock-verified");
+    check(result.added===0&&result.duplicates===2,"Duplicate import");
+    check(same(await db.read(),snapshot),"Duplicate import changed inventory or decisions");
+    await reject(()=>db.returnDecision(decision,"practice-return-verified"));
+    check(same(await db.read(),snapshot),"Repeated return decision changed inventory");
+    db.close();db=await inventory.openInventory(name);
+    check(same(await db.read(),snapshot),"Inventory restart changed records");
+    check(same(inventory.summarize(await db.read()),summary),"Inventory restart changed totals");
+    return {imported,duplicate:result,current:final.current,returns:summary.returns.length}
+   }finally{db.close()}
+  },{before:phase194Before.stock,after:phase194After.stock,from:phase194From});
+  assert.deepEqual(phase195Result,{imported:{added:2,duplicates:0},duplicate:{added:0,duplicates:2},current:9,returns:1});
+  assert.deepEqual(await phase188Read(recovery),phase190Closed);
+  assert.deepEqual(await record(),phase195Record);
+  assert.deepEqual(await phase188Read(target),phase190Closed);
+  assert.deepEqual(await phase188Read(iu),phase188Source);
+  console.log("PASS "+name+" migrated stock files preserve inventory opening and return decisions, duplicate import and duplicate restock refused, persistent balance exact")
  }finally{await phase192Context.close()}
 }finally{await phase188Context.close()}
 await iuContext.close();console.log("PASS "+name+" isolated issuance UI: explicit setup, committed sample, preview invalidation, correction, output recovery, search, return, print refusal, encrypted backup, exact verification, pristine restore and missing DB recovery");
