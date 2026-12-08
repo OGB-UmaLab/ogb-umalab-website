@@ -127,8 +127,9 @@ function invalidateExternalBackupRecord(){
  renderBackupReminder()
 }
 async function checkBackupContent(){
- const active=db,revision=backupRecordRevision;
+ const active=db,revision=backupRecordRevision,layoutRevision=migrationNoticeRevision;
  backupContentFailed=false;currentFingerprint=null;
+ if(migrationLayoutRecheckRequired){renderBackupReminder();return}
  // Bind the asynchronous fingerprint check to the exact metadata pair read
  // before it started. An intervening storage event or changed pair invalidates it.
  try{
@@ -138,7 +139,7 @@ async function checkBackupContent(){
   if(!validFingerprint(fingerprint)||!Number.isSafeInteger(transactions)||transactions<0||!Number.isSafeInteger(issuanceEvents)||issuanceEvents<0)throw Error("Invalid verified fingerprint");
   // Startup intentionally remains UI-locked until its read-only checks finish.
   // A closed/replaced connection is still rejected.
-  if(db!==active)return;
+  if(db!==active||migrationLayoutRecheckRequired||layoutRevision!==migrationNoticeRevision)return;
   if(revision!==backupRecordRevision||snapshot!==backupRecordSnapshot()){invalidateExternalBackupRecord();return}
   currentCounts={transactions,issuanceEvents};currentFingerprint=fingerprint;backupRecordExternalChange=false
  }catch{if(db===active){currentFingerprint=null;backupContentFailed=true}}
@@ -182,7 +183,7 @@ renderRecoveryItems();renderOutputResolution(blocked);renderDocumentSelection();
  $("issueBackupSave").disabled=blocked||migrationLayoutRecheckRequired;$("issuePeriodSave").disabled=blocked||migrationLayoutRecheckRequired;$("issueBackupQuickVerify").disabled=blocked;
  for(const link of [$("issueBackupRetry"),$("issueBackupQuickRetry"),...$("issuePeriodDownloads").querySelectorAll("a")]){link.setAttribute("aria-disabled",String(blocked));link.tabIndex=blocked?-1:0}
  renderBackupReminder();
- $("issueBackupVerify").disabled=!db||locked;$("issueRestoreApply").disabled=!restorePlan||registerReloadRequired;
+ $("issueBackupVerify").disabled=!db||locked||migrationLayoutRecheckRequired;$("issueRestoreApply").disabled=!restorePlan||registerReloadRequired;
  $("issueMigrationCheck").disabled=blocked||migrationLayoutRecheckRequired||storageInfo?.storageMode!=="single-ledger"||!storageInfo?.usedEvents;$("issueMigrationApply").disabled=blocked||migrationLayoutRecheckRequired||!migrationPlan||storageInfo?.storageMode!=="single-ledger";
  $("issuePrintReset").disabled=blocked;$("issuePrintPreview").disabled=blocked||!selectedDoc;$("issuePrintClear").disabled=blocked||$("issuePrintPreviewBody").hidden;
  $("issuePrintExecute").disabled=blocked||cashBlocksIssuance()||!printModel||printModel.status!=="current"||!!selectedDoc?.chain.find(r=>r.document.documentId===printModel?.documentId)?.outputs.some(o=>o.resolution===null);
@@ -1186,18 +1187,21 @@ $("issueMigrationApply").onclick=migrationTask(()=>withRegisterLifecycleLock(asy
  $("issueMigrationStatus").textContent="移行完了：発行履歴 "+result.events+"件 ／ "+result.partitions+"区画。移行前後の完全一致を確認しました。";
 }));
 $("issueBackupVerify").onclick=backupTask(async()=>{
- discardRestore();if(!db||locked)throw Error("台帳が利用できません");const active=db,revision=backupRecordRevision,inputRevision=restoreRevision;
+ discardRestore();if(!db||locked)throw Error("台帳が利用できません");const active=db,revision=backupRecordRevision,inputRevision=restoreRevision,layoutRevision=migrationNoticeRevision;
  const ensureSelection=()=>{
   if(db!==active||locked||registerReloadRequired)throw Error("台帳の状態が変わりました。再読込してください");
+  if(migrationLayoutRecheckRequired||layoutRevision!==migrationNoticeRevision)throw Error("保管方式の変更通知を受けました。保管状態を再確認してから照合してください。");
   if(inputRevision!==restoreRevision)throw Error("照合中にファイルまたは入力内容が変わりました。保存ファイルを再照合してください。")
  };
  try{
+  ensureSelection();
   const snapshot=backupRecordSnapshot(),f=await readBackup();
   ensureSelection();
   const s=await verifySelected(f,active);
   ensureSelection();
   if(!s.identical||!validFingerprint(s.fingerprint))throw Error("照合結果を確認できませんでした。再読込してください");
   await withBackupRecordLock(async()=>{
+   ensureSelection();
    // Recheck the ledger and metadata inside the shared writer lock.
    let latest;
    try{latest=await active.readIssuanceBackupFingerprint();if(!validFingerprint(latest))throw Error("Invalid verified fingerprint")}
@@ -1208,7 +1212,7 @@ $("issueBackupVerify").onclick=backupTask(async()=>{
     backupContentFailed=true;currentFingerprint=null;
     throw Error("照合結果の再確認ができませんでした。古い保存リンクを無効にしました。保存ファイルを再照合してください。")
    }
-   if(db!==active||locked)throw Error("台帳の状態が変わりました。再読込してください");
+   ensureSelection();
    if(latest!==s.fingerprint){
     clearBackupDownload();clearPeriodDownloads();
     throw Error("照合中に保存対象が変更されました。最新のバックアップを保存して再照合してください。")
@@ -1402,7 +1406,8 @@ try{
  migrationChannel.onmessage=event=>{
   if(event.data?.type!=="storage-layout-changed"||event.data?.registerId!==registerId||!db||locked||registerReloadRequired||storageInfo?.storageMode==="partitioned-ledger")return;
   migrationNoticeRevision++;migrationLayoutRecheckRequired=true;migrationPlan=null;
-  clearBackupDownload();clearPeriodDownloads();
+  currentFingerprint=null;
+  clearBackupDownload();clearPeriodDownloads();renderBackupReminder();
   $("issueMigrationStatus").textContent=migrationRecheckNotice;
   $("issueStorageLayout").textContent="保管方式の再確認が必要です";
   $("issueStorageStatus").textContent="保管状況を更新して確認してください。";
