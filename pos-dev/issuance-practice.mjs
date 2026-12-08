@@ -194,7 +194,9 @@ function clearTransfer(){transferPlan=null;$("issueTransferStatus").textContent=
 let commitRecovery=null;
 function clearCommitResult(){commitRecovery=null;$("issueCommitResult").hidden=true;$("issueCommitResultBody").replaceChildren();$("issueRecoverCommit").hidden=true}
 const migrationRecheckNotice="別画面から保管方式の変更通知を受けました。保管状態を再確認してください。";
-function clearMigrationStatus(){$("issueMigrationStatus").textContent=migrationLayoutRecheckRequired?migrationRecheckNotice:""}
+let migrationReadFailed=false;
+const migrationReadFailureNotice="保管状態を確認できませんでした。保管状況を更新して再確認してください。";
+function clearMigrationStatus(){$("issueMigrationStatus").textContent=migrationLayoutRecheckRequired?(migrationReadFailed?migrationReadFailureNotice:migrationRecheckNotice):""}
 function discard(){clearCommitResult();clearTransfer();migrationPlan=null;clearMigrationStatus();plan=null;$("issueReview").hidden=true;$("issueReviewBody").replaceChildren();$("issueCommit").textContent="確認した内容を試験確定";clearPrint();sync()}
 function task(fn,allowCashRecovery=false){return async()=>{if(busy||cashUiRecovery&&!allowCashRecovery)return;busy=true;sync();try{await fn()}catch(e){discard();notice("処理を中止しました："+e.message)}finally{busy=false;sync()}}}
 function cashSavedDisplayFailure(message,target){
@@ -896,9 +898,26 @@ $("issuePrintExecute").onclick=task(async()=>{
   displayCommitResult(result,target,error.message||"印刷操作エラー",{attempted});
  }finally{clearPrintSheet()}
 });
+function invalidateStorageDisplay(){
+ migrationNoticeRevision++;migrationLayoutRecheckRequired=true;migrationReadFailed=true;
+ discardRestore();currentFingerprint=null;
+ clearBackupDownload();clearPeriodDownloads();renderBackupReminder();
+ $("issueStorageLayout").textContent="保管方式の再確認が必要です";
+ $("issueStorageStatus").textContent=migrationReadFailureNotice;
+ for(const id of ["issueStorageAreas","issueStoragePartitions","issueStorageMonths","issueStorageTransactionMonths"])$(id).replaceChildren();
+ sync()
+}
 async function showStorageSummary(){
- if(!db)return;const active=db,revision=migrationNoticeRevision,s=await active.readIssuanceStorage();if(db!==active||locked||revision!==migrationNoticeRevision)return;
- if(recoveryItems)recoveryItems.outputs=s.unresolvedOutputs;renderRecoveryItems();renderStorageSummary(s,revision)
+ if(!db)return;const active=db,revision=migrationNoticeRevision;
+ let s;
+ try{s=await active.readIssuanceStorage()}
+ catch{
+  if(db!==active||locked||revision!==migrationNoticeRevision)return;
+  invalidateStorageDisplay();notice(migrationReadFailureNotice);return
+ }
+ if(db!==active||locked||revision!==migrationNoticeRevision)return;
+ if(recoveryItems)recoveryItems.outputs=s.unresolvedOutputs;renderRecoveryItems();renderStorageSummary(s,revision);
+ if(!migrationLayoutRecheckRequired)notice("保管状態を再確認しました。")
 }
 function renderStorageSummary(s,revision=migrationNoticeRevision){
  // A read begun before a newer peer notice cannot clear that notice.
@@ -906,7 +925,7 @@ function renderStorageSummary(s,revision=migrationNoticeRevision){
  const wasPending=migrationLayoutRecheckRequired;
  const layoutChanged=!!storageInfo&&storageInfo.storageMode!==s.storageMode;
  storageInfo=s;
- migrationLayoutRecheckRequired=false;
+ migrationLayoutRecheckRequired=false;migrationReadFailed=false;
  if(wasPending)$("issueMigrationStatus").textContent=s.storageMode==="partitioned-ledger"?"保管方式の再確認が完了しました。期間別保管への移行は不要です。":"保管方式の再確認が完了しました。必要な場合は移行内容を確認してください。";
  if(layoutChanged){
   const hadMigrationPlan=!!migrationPlan;
@@ -1409,7 +1428,7 @@ try{
  migrationChannel=new BroadcastChannel("ogb-pos-issuance-storage-layout-v1");
  migrationChannel.onmessage=event=>{
   if(event.data?.type!=="storage-layout-changed"||event.data?.registerId!==registerId||!db||locked||registerReloadRequired||storageInfo?.storageMode==="partitioned-ledger")return;
-  migrationNoticeRevision++;migrationLayoutRecheckRequired=true;
+  migrationNoticeRevision++;migrationLayoutRecheckRequired=true;migrationReadFailed=false;
   discardRestore();
   currentFingerprint=null;
   clearBackupDownload();clearPeriodDownloads();renderBackupReminder();

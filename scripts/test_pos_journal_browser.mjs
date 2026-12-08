@@ -1292,8 +1292,33 @@ try{
  assert.equal(await phase178Peer.locator("#issueMigrationCheck").isDisabled(),true);
  assert.equal(await phase178Peer.locator("#issueStorageLayout").textContent(),"保管方式の再確認が必要です");
  assert.equal(await phase178Peer.locator("#issueStoragePartitions").textContent(),"");
+ // A read failure after a notification must keep the protection active.
+ const phase184Record=()=>phase178Peer.evaluate(()=>[localStorage.getItem("ogb-pos-issuance-ui-v1"),localStorage.getItem("ogb-pos-issuance-last-backup-check-v1"),localStorage.getItem("ogb-pos-issuance-last-backup-counts-v1")]);
+ const phase184Before=await phase184Record();
+ await phase178Peer.evaluate(()=>{
+  const original=IDBDatabase.prototype.transaction;
+  IDBDatabase.prototype.transaction=function(...args){
+   if(this.name==="ogb-pos-development-tax-issuance-ui-v1"&&args[1]==="readonly"){
+    IDBDatabase.prototype.transaction=original;
+    throw Error("Synthetic storage status read failure")
+   }
+   return original.apply(this,args)
+  }
+ });
  await phase178Peer.locator("#issueStorageRefresh").click();
- await phase178Peer.waitForFunction(()=>document.getElementById("issueStorageLayout").textContent.includes("期間別分割保管"));
+ await phase178Peer.waitForFunction(()=>document.getElementById("issueStorageStatus").textContent.includes("保管状態を確認できませんでした")&&!document.getElementById("issueWorkspace").disabled);
+ assert.equal(await phase178Peer.locator("#issueStorageLayout").textContent(),"保管方式の再確認が必要です");
+ assert.equal(await phase178Peer.locator("#issueStoragePartitions").textContent(),"");
+ assert.equal(await phase178Peer.locator("#issueBackupRetry").getAttribute("href"),null);
+ assert.equal(await phase178Peer.locator("#issuePeriodDownloads a").count(),0);
+ for(const id of ["issueBackupSave","issuePeriodSave","issueBackupQuickSave","issueBackupVerify","issueRestoreCheck","issueRestoreApply","issueMigrationCheck","issueMigrationApply"])assert.equal(await phase178Peer.locator("#"+id).isDisabled(),true);
+ assert.deepEqual(await phase184Record(),phase184Before);
+ await phase178Peer.locator("#issueStorageRefresh").click();
+ await phase178Peer.waitForFunction(()=>document.getElementById("issueStorageLayout").textContent.includes("期間別分割保管")&&!document.getElementById("issueBackupVerify").disabled);
+ assert.match(await phase178Peer.locator("#issueMigrationStatus").textContent(),/再確認が完了/);
+ assert.equal(await phase178Peer.locator("#issueRestoreCheck").isDisabled(),false);
+ assert.deepEqual(await phase184Record(),phase184Before);
+ console.log("PASS "+name+" failed storage reread retains all backup and restore protections until verified retry");
  assert.equal(await phase178Peer.locator("#issueMigrationApply").isDisabled(),true);
  console.log("PASS "+name+" committed migration notifies another tab before failed local refresh and retires its old preview");
  await phase177Peer.locator("#issueStorageRefresh").click();
