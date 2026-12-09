@@ -280,6 +280,46 @@ for(const [width,height] of [[390,844],[768,1024],[1280,800]]){
  }finally{await daily.close()}
 }
 
+// Phase 2 step 27: two consecutive business days and a return of a prior-day sale.
+{
+ const multi=await b.newContext({viewport:{width:1024,height:768},timezoneId:"Asia/Tokyo",acceptDownloads:true});
+ try{
+  const page=await multi.newPage(),d1="2026-12-01",d2="2026-12-02";
+  await page.clock.setFixedTime(new Date(d1+"T10:00:00+09:00"));
+  await page.goto(origin+"/pos-dev/practice.html");await page.locator("#checkout").waitFor({state:"visible"});
+  const c=id=>page.locator("#"+id),jump=id=>page.locator('#practiceNav [data-pos-jump="'+id+'"]').first(),idle=()=>page.waitForFunction(()=>!document.getElementById("refresh").disabled);
+  const count=async n=>{await idle();await page.waitForFunction(n=>document.querySelectorAll("#historyRows .history-row").length===n,n)};
+  const openCash=async()=>{await idle();if(!await c("cashPanel").evaluate(e=>e.open))await jump("cashPanel").click()};
+  const balance=async n=>{await openCash();const cash=page.locator("#cashTotals .cash-expected");await cash.waitFor({state:"visible"});assert.equal(await cash.innerText(),"理論現金："+n.toLocaleString("ja-JP")+"円")};
+  const open=async(date,amount)=>{await openCash();await c("cashDate").fill(date);await c("openingCash").fill(String(amount));page.once("dialog",d=>d.accept());await c("openDay").click();await idle();assert.equal(await c("cashDayStatus").innerText(),date+" 営業中");await balance(amount)};
+  const sell=async(qty,received,sequence)=>{
+   await jump("checkout").click();for(let i=0;i<qty;i++)await page.locator('[data-sku="D001"]').click();
+   assert.equal(await c("total").innerText(),(qty*400).toLocaleString("ja-JP")+"円");await c("received").fill(String(received));await c("prepare").click();await c("pending").waitFor({state:"visible"});await count(sequence-1);await c("confirmCash").click();await c("completedSale").waitFor({state:"visible"});await count(sequence);assert.equal(await c("completedSaleNumber").innerText(),"保存済み取引 #"+sequence);await c("nextCustomer").click();
+  };
+  const close=async(date,amount)=>{await balance(amount);assert.equal(await c("actualCash").inputValue(),"");await c("actualCash").fill(String(amount));assert.equal(await c("closingDifference").innerText(),"0円");page.once("dialog",d=>d.accept());await c("closeDay").click();await idle();assert.equal(await c("cashDayStatus").innerText(),date+" 締め済み");assert.equal(await c("closeDay").isDisabled(),true);assert.match(await c("closingSavedSummary").innerText(),/過不足 0円/)};
+  const backup=async()=>{await c("closeBackupGo").click();const dl=page.waitForEvent("download");await c("saveBackup").click();const file=await dl,bytes=await fs.readFile(await file.path());await idle();return {name:file.suggestedFilename(),mimeType:"application/json",buffer:bytes}};
+  const verify=async(file,ok)=>{await c("verifyFile").setInputFiles(file);await c("verifyBackup").click();await idle();assert.match(await c("verifyStatus").innerText(),ok?/完全一致を確認/:/一致しません/);assert.equal(await c("applyBackup").isDisabled(),true)};
+  await jump("master").click();await c("sample").click();await page.locator('[data-sku="D001"]').waitFor({state:"visible"});await idle();await page.locator("#master > summary").click();
+  await open(d1,5000);await sell(1,1000,1);await close(d1,5400);const first=await backup();await verify(first,true);
+  await page.clock.setFixedTime(new Date(d2+"T10:00:00+09:00"));await page.reload();await c("checkout").waitFor({state:"visible"});await count(1);await openCash();assert.equal(await c("cashDayStatus").innerText(),d1+" 締め済み");await balance(5400);
+  // A closed day cannot be reopened; no extra business-day record may be created.
+  await c("cashDate").fill(d1);await c("openingCash").fill("5000");page.once("dialog",d=>d.accept());await c("openDay").click();await idle();assert.match(await c("status").innerText(),/Cannot open this business day/);assert.equal(await c("cashDayStatus").innerText(),d1+" 締め済み");await count(1);
+  await open(d2,5000);await sell(2,1000,2);await balance(5800);
+  await jump("history").click();await c("historyDate").fill(d1);await c("historySearch").click();await count(1);assert.equal(await page.locator('[data-sequence="1"]').count(),1);await page.locator('[data-sequence="1"]').click();await idle();assert.match(await c("transactionLines").innerText(),new RegExp(d1));
+  await c("returnReason").selectOption("customer-return");page.once("dialog",d=>d.accept());await c("startReturn").click();await c("pending").waitFor({state:"visible"});assert.match(await c("pendingSummary").innerText(),/400円/);
+  await page.reload();await c("pending").waitFor({state:"visible"});assert.equal(await c("checkout").isHidden(),true);await c("confirmCash").click();await c("checkout").waitFor({state:"visible"});await count(3);await balance(5400);
+  await page.locator('[data-sequence="1"]').click();await idle();assert.match(await c("transactionLines").innerText(),/全額取消済み.*#3/);assert.equal(await c("startReturn").isDisabled(),true);await c("closeDetail").click();
+  await c("historyToday").click();await count(2);assert.equal(await c("historyDate").inputValue(),d2);assert.deepEqual((await page.locator("#historyRows [data-sequence]").evaluateAll(es=>es.map(e=>e.dataset.sequence))).sort(),["2","3"]);await c("historyReset").click();await count(3);
+  await close(d2,5400);assert.match(await c("cashCloseHistory").innerText(),new RegExp(d1));assert.match(await c("cashCloseHistory").innerText(),new RegExp(d2));const second=await backup();await verify(first,false);await verify(second,true);
+  await jump("fiscalPanel").click();await c("fiscalYear").fill("2026");await c("fiscalMonth").selectOption("1");await c("fiscalCurrent").click();await page.waitForFunction(()=>!document.getElementById("fiscalOverview").hidden&&!document.getElementById("fiscalViewMonth").disabled);await c("fiscalViewMonth").selectOption("2026-12");
+  assert.deepEqual(await page.locator('[data-fiscal-date="'+d1+'"] td').allTextContents(),[d1,"400円","0円","400円","1","0","締め済み","0円"]);
+  assert.deepEqual(await page.locator('[data-fiscal-date="'+d2+'"] td').allTextContents(),[d2,"800円","400円","400円","1","1","締め済み","0円"]);
+  assert.match(await c("fiscalMonthSummary").innerText(),/差引売上 800円.*販売取引 2件.*返品取引 1件/);
+  await page.reload();await c("checkout").waitFor({state:"visible"});await count(3);await balance(5400);assert.match(await c("cashCloseHistory").innerText(),new RegExp(d1));assert.match(await c("cashCloseHistory").innerText(),new RegExp(d2));await c("closeBackupGo").click();await verify(second,true);
+  console.log("PASS "+name+" phase2 consecutive business days, prior-day return, historical closing, backup staleness and fiscal separation");
+ }finally{await multi.close()}
+}
+
 const context=await b.newContext(),p=await context.newPage(),q=await context.newPage();await p.goto(origin);await q.goto(origin);
 const setup=async page=>page.evaluate(async()=>{const {openJournal}=await import('/pos-dev/journal.mjs');globalThis.reg='22222222-2222-4222-8222-222222222222';globalThis.j=await openJournal({registerId:reg,name:'ogb-pos-development-browser-test'});globalThis.sale=(id,received=1000)=>({id,registerId:reg,businessDate:'2026-12-02',createdAt:'2026-12-02T01:00:00.000Z',lines:[{sku:'A',name:'商品A',unitPrice:108,quantity:2,rate:8,discount:0}],received});globalThis.a='11111111-1111-4111-8111-111111111111';globalThis.b='33333333-3333-4333-8333-333333333333';globalThis.c='44444444-4444-4444-8444-444444444444';globalThis.d='55555555-5555-4555-8555-555555555555';globalThis.rev=id=>({id,registerId:reg,businessDate:'2026-12-02',createdAt:'2026-12-02T01:01:00.000Z',reason:'entry-error'})});
 await setup(p);await setup(q);
