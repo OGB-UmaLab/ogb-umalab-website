@@ -31,3 +31,6 @@
 
 /* Phase 2 step 7: transient confirmation of an exact, saved sale. */
 #completedSale{border:2px solid #367450;background:#f0f8f2}#completedSale h2{color:#235a3b}#completedSaleNumber{font-weight:700}#completedSale dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:8px;margin:8px 0}#completedSale dl div{min-width:0;border:1px solid #c8ded0;background:white;border-radius:6px;padding:10px}#completedSale dd{margin:4px 0 0;font-size:1.4rem;font-weight:700;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}#completedSale #nextCustomer{background:#143d58;color:white}#completedSale p{overflow-wrap:anywhere}
+
+/* Phase 2 step 8: explicit selected transaction and return guidance. */
+#history .history-selected{background:#e7f0f6;outline:2px solid #527b96;outline-offset:-2px;border-radius:6px;padding:8px}#history .history-selected button{border-color:#143d58}#selectedTransactionSummary{font-weight:700;background:#e7f0f6;border-radius:6px;padding:10px;overflow-wrap:anywhere}#returnAvailability{font-size:.95rem;font-weight:600;overflow-wrap:anywhere}#transactionDetailHeading:focus-visible{outline:3px solid #267a9a;outline-offset:2px}#history .actions label{max-width:100%;min-width:0}#history .actions input,#history .actions select{max-width:100%;min-width:0}
