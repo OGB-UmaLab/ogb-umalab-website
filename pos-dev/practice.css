@@ -74,3 +74,22 @@
 
 /* Phase 2 step 21: return navigation stays inside each work panel. */
 .practice-nav-return{display:flex;justify-content:flex-end;margin-top:16px;min-width:0}.practice-nav-return button{min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere}@media print{.practice-nav-return{display:none!important}}
+
+/* Phase 2 step 22: larger touch targets and separation of destructive controls. */
+@media screen and (min-width:600px) and (max-width:1200px), screen and (pointer:coarse){
+ #checkout #categories{gap:10px}
+ #checkout #categories button,#checkout #barcodeAdd{min-height:56px;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+ #checkout #tiles{gap:10px;grid-template-columns:repeat(auto-fill,minmax(min(100%,140px),1fr))}
+ #checkout #tiles button{min-height:104px;min-width:0}
+ #checkout .cart-row .cart-quick{gap:10px}
+ #checkout .cart-row .cart-quick button{min-width:56px;min-height:56px}
+ #checkout .cart-row .cart-quick [data-cart-adjust="null"]{margin-inline-start:auto;border-color:#a32929;color:#a32929}
+ #checkout .payment-shortcuts{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+ #checkout .payment-shortcuts button{min-height:56px;white-space:normal}
+ #checkout #clearReceived{grid-column:1/-1}
+ #checkout #prepare{min-height:64px}
+ #checkout #clearCart{min-height:56px;border-color:#a32929;color:#a32929}
+ #pending .actions,#movementPending .actions{gap:16px}
+ #pending .actions button,#movementPending .actions button{min-height:60px;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+ #pending #abandonCash,#movementPending #abandonMovement{border-color:#a32929;color:#a32929}
+}

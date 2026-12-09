@@ -179,6 +179,28 @@ for(const [width,height] of viewportsPhase2){
   console.log("PASS "+name+" phase2 viewport "+width+"x"+height+" register keyboard, cash recovery and isolated issuance preview");
  }finally{await ctx.close()}
 }
+// Phase 2 step 22: simulated touch interactions in both tablet orientations.
+for(const [width,height] of [[1024,768],[768,1024]]){
+ const touch=await b.newContext({viewport:{width,height},hasTouch:true});
+ try{
+  const page=await touch.newPage();await page.goto(origin+"/pos-dev/practice.html");await page.locator("#checkout").waitFor({state:"visible"});
+  await page.locator("#master > summary").tap();await page.locator("#sample").tap();await page.locator('[data-sku="D001"]').waitFor({state:"visible"});await page.locator("#master > summary").tap();
+  const product=page.locator('[data-sku="D001"]');assert.ok((await product.boundingBox()).height>=104);
+  await product.tap();assert.equal(await page.locator("#total").innerText(),"400円");
+  const plus=page.locator('[data-cart-row="0"] [data-cart-adjust="1"]'),minus=page.locator('[data-cart-row="0"] [data-cart-adjust="-1"]'),remove=page.locator('[data-cart-row="0"] [data-cart-adjust="null"]');
+  for(const control of [plus,minus,remove]){const b=await control.boundingBox();assert.ok(b.width>=56&&b.height>=56)}
+  await plus.tap();assert.equal(await page.locator("#total").innerText(),"800円");await minus.tap();assert.equal(await page.locator("#total").innerText(),"400円");
+  const tender=page.locator('[data-cash-amount="1000"]'),clear=page.locator("#clearReceived"),prepare=page.locator("#prepare");
+  assert.ok((await tender.boundingBox()).height>=56);assert.ok((await prepare.boundingBox()).height>=64);assert.equal(await page.locator(".payment-shortcuts").evaluate(e=>getComputedStyle(e).gridTemplateColumns.split(" ").length),2);
+  await tender.tap();assert.equal(await page.locator("#change").innerText(),"600円");await clear.tap();assert.equal(await prepare.isDisabled(),true);assert.equal(await page.locator("#total").innerText(),"400円");await tender.tap();
+  assert.equal(await page.locator("#historyRows .history-row").count(),0);await prepare.tap();await page.locator("#pending").waitFor({state:"visible"});assert.equal(await page.locator("#checkout").isHidden(),true);
+  const confirm=page.locator("#confirmCash"),abandon=page.locator("#abandonCash");assert.ok((await confirm.boundingBox()).height>=60);assert.ok((await abandon.boundingBox()).height>=60);assert.equal(await page.locator("#historyRows .history-row").count(),0);
+  await confirm.tap();await page.locator("#completedSale").waitFor({state:"visible"});assert.equal(await page.locator("#historyRows .history-row").count(),1);assert.equal(await page.locator("#completedSaleChange").innerText(),"600円");
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1),true);
+  console.log("PASS "+name+" phase2 tablet touch targets, quantity, tender and explicit confirmation "+width+"x"+height);
+ }finally{await touch.close()}
+}
+
 const context=await b.newContext(),p=await context.newPage(),q=await context.newPage();await p.goto(origin);await q.goto(origin);
 const setup=async page=>page.evaluate(async()=>{const {openJournal}=await import('/pos-dev/journal.mjs');globalThis.reg='22222222-2222-4222-8222-222222222222';globalThis.j=await openJournal({registerId:reg,name:'ogb-pos-development-browser-test'});globalThis.sale=(id,received=1000)=>({id,registerId:reg,businessDate:'2026-12-02',createdAt:'2026-12-02T01:00:00.000Z',lines:[{sku:'A',name:'商品A',unitPrice:108,quantity:2,rate:8,discount:0}],received});globalThis.a='11111111-1111-4111-8111-111111111111';globalThis.b='33333333-3333-4333-8333-333333333333';globalThis.c='44444444-4444-4444-8444-444444444444';globalThis.d='55555555-5555-4555-8555-555555555555';globalThis.rev=id=>({id,registerId:reg,businessDate:'2026-12-02',createdAt:'2026-12-02T01:01:00.000Z',reason:'entry-error'})});
 await setup(p);await setup(q);
