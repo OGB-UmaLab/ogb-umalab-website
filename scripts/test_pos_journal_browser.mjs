@@ -25,13 +25,20 @@ for(const [width,height] of viewportsPhase2){
  try{
   const u=await ctx.newPage();await u.goto(origin+"/pos-dev/practice.html");await u.locator("#checkout").waitFor({state:"visible"});
   await phase2Measure(u,"register-initial",["refresh","barcodeInput","barcodeAdd","search","received","prepare","master","cashPanel","history","backupPanel"]);
+  assert.equal(await u.evaluate(()=>["status","capacityAlert","pending","checkout","practiceModeLinks","documentArchivePanel","offlinePanel","backupPanel"].every((id,i,ids)=>i===0||Boolean(document.getElementById(ids[i-1]).compareDocumentPosition(document.getElementById(id))&Node.DOCUMENT_POSITION_FOLLOWING))),true,"Checkout must precede administration without moving safety messages after checkout");
   const jump=(id,focus)=>u.locator('#practiceNav button[data-pos-jump="'+id+'"]'+(focus?'[data-pos-focus="'+focus+'"]':''));
   await jump("checkout","received").click();assert.equal(await u.evaluate(()=>document.activeElement.id),"received");
   await jump("master").click();assert.equal(await u.locator("#master").evaluate(e=>e.open),true);assert.equal(await u.locator("#master summary").evaluate(e=>document.activeElement===e),true);await u.locator("#master summary").click();
   await u.locator("#master summary").click();await u.locator("#sample").click();await u.locator('[data-sku="D001"]').waitFor({state:"visible"});await u.locator("#master summary").click();
   await u.locator("#barcodeInput").focus();await u.keyboard.press("Tab");assert.equal(await u.evaluate(()=>document.activeElement.id),"barcodeAdd");
   await u.locator("#barcodeInput").fill("4901234567894");await u.locator("#barcodeInput").press("Enter");assert.equal(await u.locator("#total").innerText(),"400円");assert.equal(await u.evaluate(()=>document.activeElement.id),"barcodeInput");
-  await phase2Measure(u,"register-cart",["barcodeInput","barcodeAdd","search","received","exactCash","prepare"]);
+  await phase2Measure(u,"register-cart",["barcodeInput","barcodeAdd","search","cart","total","received","exactCash","prepare"]);
+  const layout=await u.evaluate(()=>{const r=document.getElementById("cart"),p=document.getElementById("prepare"),c=document.getElementById("checkout");return {columns:getComputedStyle(c).gridTemplateColumns.split(" ").length,cartScroll:getComputedStyle(r).overflowY,cartHeight:r.clientHeight,cartContent:r.scrollHeight,buttonTop:p.getBoundingClientRect().top,viewport:document.documentElement.clientHeight}});
+  assert.equal(layout.columns,width>=900?2:1,"Checkout column count");
+  assert.equal(layout.cartScroll,width>=900&&height>=600?"auto":"visible","Responsive cart scroll");
+  assert.equal(await u.locator("#cart").getAttribute("tabindex"),"0");
+  await u.locator("#cart").focus();assert.equal(await u.evaluate(()=>document.activeElement.id),"cart");
+  console.log("POS_PHASE2_CHECKOUT "+name+" "+JSON.stringify({width,height,...layout}));
   await u.locator("#received").fill("1000");assert.equal(await u.locator("#change").innerText(),"600円");
   await u.locator("#prepare").focus();await u.keyboard.press("Enter");await u.locator("#pending").waitFor({state:"visible"});
   await phase2Measure(u,"register-pending",["confirmCash","abandonCash","prepare"]);
