@@ -52,3 +52,6 @@
 
 /* Phase 2 step 14: bounded, read-only financial reporting views. */
 #fiscalOverview{min-width:0}#fiscalKpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:8px}#fiscalKpis>div{display:flex;flex-direction:column;gap:5px;background:#f1f5f7;padding:10px;border-radius:6px;min-width:0;overflow-wrap:anywhere}#fiscalKpis strong{font-size:1.2rem;font-variant-numeric:tabular-nums}#fiscalPanel .fiscal-scroll{max-width:100%;min-width:0;overflow:auto;margin:8px 0}#fiscalPanel .fiscal-scroll:focus-visible{outline:3px solid #267a9a;outline-offset:2px}#fiscalPanel table{border-collapse:collapse;width:100%;font-size:.9rem}#fiscalPanel th,#fiscalPanel td{padding:8px;border:1px solid #d1dce3;white-space:nowrap;text-align:right}#fiscalPanel th{background:#e7f0f6}#fiscalPanel th:first-child,#fiscalPanel td:first-child{text-align:left}#fiscalPanel input,#fiscalPanel select{max-width:100%;min-width:0}
+
+/* Phase 2 step 15: keep item performance readable without expanding the page. */
+#fiscalProductRows td:nth-child(2){text-align:left;white-space:normal;min-width:140px;max-width:320px;overflow-wrap:anywhere}#fiscalProductRows{max-height:480px}#fiscalProductRows thead th{position:sticky;top:0}#fiscalProductSummary{overflow-wrap:anywhere}
