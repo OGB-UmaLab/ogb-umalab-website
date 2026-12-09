@@ -4,7 +4,51 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 const server=http.createServer(async(req,res)=>{try{const url=new URL(req.url,'http://localhost');if(url.pathname==='/pos-dev/practice-sw.js'){res.writeHead(200,{'Content-Type':'text/javascript','Cache-Control':'no-cache','Content-Security-Policy':"default-src 'none'; connect-src 'self'"});res.end(await fs.readFile('.'+url.pathname));return}if(['/pos-dev/practice.html','/pos-dev/practice.css','/pos-dev/practice.mjs','/pos-dev/issuance-practice.html','/pos-dev/issuance-practice.mjs','/pos-dev/issuance-practice.css','/pos-dev/recovery.html','/pos-dev/recovery.mjs'].includes(url.pathname)){res.writeHead(200,{'Content-Type':url.pathname.endsWith('.html')?'text/html; charset=utf-8':url.pathname.endsWith('.css')?'text/css':'text/javascript','Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; worker-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"});res.end(await fs.readFile('.'+url.pathname));return}if(url.pathname==='/pos-dev/issuance-print.css'){res.writeHead(200,{'Content-Type':'text/css; charset=utf-8','X-Content-Type-Options':'nosniff'});res.end(await fs.readFile('.'+url.pathname));return}if(url.pathname==='/issuance-print-test'){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"});res.end('<!doctype html><meta charset="utf-8"><title>Isolated issuance print test</title><link rel="stylesheet" href="/pos-dev/issuance-print.css">');return}if(url.pathname==='/inventory-test'){const page=await fs.readFile('tools/inventory-movement/index.html','utf8'),panel=page.match(/<details id="posStockPractice"[\s\S]*?<\/details>/)?.[0];if(!panel)throw Error("Inventory panel missing");res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});res.end('<!doctype html><meta charset=utf-8>'+panel+'<script type="module" src="/tools/assets/pos-practice-inventory.mjs"></script>');return}if(url.pathname==='/receiver-test'){const page=await fs.readFile('tools/business/small-shop/index.html','utf8'),panel=page.match(/<details id="posPracticeReceive"[\s\S]*?<\/details>/)?.[0];if(!panel)throw Error("Receiver panel missing");res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});res.end('<!doctype html><meta charset=utf-8>'+panel+'<script type="module" src="/tools/assets/pos-practice-receiver.mjs"></script>');return}if(url.pathname==='/'){res.writeHead(200,{'Content-Type':'text/html','Content-Security-Policy':"default-src 'none'; script-src 'self'; connect-src 'self'"});res.end('<!doctype html><meta charset=utf-8><title>POS journal test</title>');return}if(!['/pos-dev/journal.mjs','/pos-dev/issuance-simulation.mjs','/pos-dev/return-issuance-simulation.mjs','/pos-dev/issuance-backup.mjs','/pos-dev/issuance-search.mjs','/pos-dev/issuance-print.mjs','/pos-dev/core.mjs','/pos-dev/backup.mjs','/pos-dev/backup-crypto.mjs','/pos-dev/catalog.mjs','/pos-dev/full-backup.mjs','/pos-dev/cashbook.mjs','/pos-dev/transfer.mjs','/tools/assets/pos-practice-receiver.mjs','/tools/assets/pos-practice-inventory.mjs'].includes(url.pathname)){res.writeHead(404);res.end();return}res.writeHead(200,{'Content-Type':'text/javascript'});res.end(await fs.readFile('.'+url.pathname))}catch{res.writeHead(500);res.end()}});
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const origin='http://127.0.0.1:'+server.address().port;
-try{for(const [name,engine] of [['Chromium',chromium],['WebKit',webkit]]){const b=await engine.launch();try{const context=await b.newContext(),p=await context.newPage(),q=await context.newPage();await p.goto(origin);await q.goto(origin);
+try{for(const [name,engine] of [['Chromium',chromium],['WebKit',webkit]]){const b=await engine.launch();try{
+// Phase 2 step 2: characterize existing layout before modifying product UI.
+// Overflow and initial visibility are baseline observations, not pass/fail thresholds yet.
+const viewportsPhase2=[[1280,800],[1366,768],[1920,1080],[1024,768],[768,1024],[390,844]];
+const phase2Measure=async(page,stage,ids)=>{
+ await page.evaluate(()=>window.scrollTo(0,0));
+ const metrics=await page.evaluate(({stage,ids})=>{
+  const root=document.documentElement,w=root.clientWidth,h=root.clientHeight;
+  const visible=e=>e.getClientRects().length>0&&getComputedStyle(e).visibility!=="hidden";
+  const rect=e=>{const r=e.getBoundingClientRect();return {x:Math.round(r.x),y:Math.round(r.y),width:Math.round(r.width),height:Math.round(r.height),inInitialViewport:r.top>=0&&r.left>=0&&r.right<=w+1&&r.bottom<=h+1}};
+  const controls=ids.map(id=>{const e=document.getElementById(id);return e&&visible(e)?{id,...rect(e),disabled:e.matches(":disabled")}: {id,visible:false}});
+  const overflow=[...document.querySelectorAll("main *")].filter(e=>{if(!visible(e))return false;const r=e.getBoundingClientRect();return r.right>w+1||r.left< -1}).slice(0,20).map(e=>({tag:e.tagName,id:e.id||null,text:(e.textContent||"").trim().slice(0,70),...rect(e)}));
+  return {stage,viewport:{width:w,height:h},documentWidth:root.scrollWidth,documentHeight:root.scrollHeight,horizontalOverflow:Math.max(0,root.scrollWidth-w),controls,overflow};
+ },{stage,ids});
+ console.log("POS_PHASE2_LAYOUT "+name+" "+JSON.stringify(metrics));
+};
+for(const [width,height] of viewportsPhase2){
+ const ctx=await b.newContext({viewport:{width,height}});
+ try{
+  const u=await ctx.newPage();await u.goto(origin+"/pos-dev/practice.html");await u.locator("#checkout").waitFor({state:"visible"});
+  await phase2Measure(u,"register-initial",["refresh","barcodeInput","barcodeAdd","search","received","prepare","master","cashPanel","history","backupPanel"]);
+  await u.locator("#master summary").click();await u.locator("#sample").click();await u.locator('[data-sku="D001"]').waitFor({state:"visible"});await u.locator("#master summary").click();
+  await u.locator("#barcodeInput").focus();await u.keyboard.press("Tab");assert.equal(await u.evaluate(()=>document.activeElement.id),"barcodeAdd");
+  await u.locator("#barcodeInput").fill("4901234567894");await u.locator("#barcodeInput").press("Enter");assert.equal(await u.locator("#total").innerText(),"400円");assert.equal(await u.evaluate(()=>document.activeElement.id),"barcodeInput");
+  await phase2Measure(u,"register-cart",["barcodeInput","barcodeAdd","search","received","exactCash","prepare"]);
+  await u.locator("#received").fill("1000");assert.equal(await u.locator("#change").innerText(),"600円");
+  await u.locator("#prepare").focus();await u.keyboard.press("Enter");await u.locator("#pending").waitFor({state:"visible"});
+  await phase2Measure(u,"register-pending",["confirmCash","abandonCash","prepare"]);
+  await u.reload();await u.locator("#pending").waitFor({state:"visible"});await u.locator("#confirmCash").click();await u.locator("#checkout").waitFor({state:"visible"});assert.match(await u.locator("#historyRows").innerText(),/400円/);
+  await u.locator("#master summary").click();await phase2Measure(u,"register-product-settings",["sku","productName","price","saveProduct"]);
+  await u.locator("#master summary").click();await u.locator("#backupPanel summary").click();await phase2Measure(u,"register-backup",["saveBackup","verifyFile","verifyBackup","restoreFile","previewBackup","applyBackup"]);
+  const issue=await ctx.newPage();issue.on("dialog",d=>d.accept());await issue.goto(origin+"/pos-dev/issuance-practice.html");
+  await issue.locator("#issueInitialize").waitFor({state:"visible"});await issue.locator("#issueInitialize").click();await issue.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("試験台帳を作成"));
+  await phase2Measure(issue,"issuance-initial",["issueSample","issuePreview","issueSearch","issueBackupSave"]);
+  await issue.locator("#issueSample").click();await issue.locator("#issuePending").waitFor({state:"visible"});await issue.locator("#issueFollowupCash").waitFor({state:"visible"});
+  await phase2Measure(issue,"issuance-pending",["issueFollowupCashJump","issueCashConfirm","issueCashAbandon"]);
+  await issue.locator("#issueFollowupCashJump").click();assert.equal(await issue.locator("#issueCashConfirm").evaluate(e=>document.activeElement===e),true);await issue.locator("#issueCashConfirm").click();await issue.locator("#issueFollowupPanel").waitFor({state:"hidden"});
+  await issue.locator("#issueTransactions button").first().click();await issue.waitForFunction(()=>document.getElementById("issueSelectedTx").textContent.includes("売上 110円")&&!document.getElementById("issuePreview").disabled&&!document.getElementById("issueWorkspace").disabled);
+  await issue.locator("#issuePreview").click();await issue.locator("#issueReview").waitFor({state:"visible"});
+  await phase2Measure(issue,"issuance-review",["issueCommit","issueCommitPrint","issueDiscard"]);
+  await issue.locator("#issueDiscard").click();await issue.locator("#issueReview").waitFor({state:"hidden"});
+  console.log("PASS "+name+" phase2 viewport "+width+"x"+height+" register keyboard, cash recovery and isolated issuance preview");
+ }finally{await ctx.close()}
+}
+const context=await b.newContext(),p=await context.newPage(),q=await context.newPage();await p.goto(origin);await q.goto(origin);
 const setup=async page=>page.evaluate(async()=>{const {openJournal}=await import('/pos-dev/journal.mjs');globalThis.reg='22222222-2222-4222-8222-222222222222';globalThis.j=await openJournal({registerId:reg,name:'ogb-pos-development-browser-test'});globalThis.sale=(id,received=1000)=>({id,registerId:reg,businessDate:'2026-12-02',createdAt:'2026-12-02T01:00:00.000Z',lines:[{sku:'A',name:'商品A',unitPrice:108,quantity:2,rate:8,discount:0}],received});globalThis.a='11111111-1111-4111-8111-111111111111';globalThis.b='33333333-3333-4333-8333-333333333333';globalThis.c='44444444-4444-4444-8444-444444444444';globalThis.d='55555555-5555-4555-8555-555555555555';globalThis.rev=id=>({id,registerId:reg,businessDate:'2026-12-02',createdAt:'2026-12-02T01:01:00.000Z',reason:'entry-error'})});
 await setup(p);await setup(q);
 p.on("console",message=>{if(message.text().startsWith("ISSUANCE BENCHMARK STEP ")||message.text().startsWith("PASS full 100k IndexedDB benchmark:"))console.log(name+" "+message.text())});
