@@ -25,6 +25,9 @@ for(const [width,height] of viewportsPhase2){
  try{
   const u=await ctx.newPage();await u.goto(origin+"/pos-dev/practice.html");await u.locator("#checkout").waitFor({state:"visible"});
   await phase2Measure(u,"register-initial",["refresh","barcodeInput","barcodeAdd","search","received","prepare","master","cashPanel","history","backupPanel"]);
+  const jump=(id,focus)=>u.locator('#practiceNav button[data-pos-jump="'+id+'"]'+(focus?'[data-pos-focus="'+focus+'"]':''));
+  await jump("checkout","received").click();assert.equal(await u.evaluate(()=>document.activeElement.id),"received");
+  await jump("master").click();assert.equal(await u.locator("#master").evaluate(e=>e.open),true);assert.equal(await u.locator("#master summary").evaluate(e=>document.activeElement===e),true);await u.locator("#master summary").click();
   await u.locator("#master summary").click();await u.locator("#sample").click();await u.locator('[data-sku="D001"]').waitFor({state:"visible"});await u.locator("#master summary").click();
   await u.locator("#barcodeInput").focus();await u.keyboard.press("Tab");assert.equal(await u.evaluate(()=>document.activeElement.id),"barcodeAdd");
   await u.locator("#barcodeInput").fill("4901234567894");await u.locator("#barcodeInput").press("Enter");assert.equal(await u.locator("#total").innerText(),"400円");assert.equal(await u.evaluate(()=>document.activeElement.id),"barcodeInput");
@@ -32,9 +35,12 @@ for(const [width,height] of viewportsPhase2){
   await u.locator("#received").fill("1000");assert.equal(await u.locator("#change").innerText(),"600円");
   await u.locator("#prepare").focus();await u.keyboard.press("Enter");await u.locator("#pending").waitFor({state:"visible"});
   await phase2Measure(u,"register-pending",["confirmCash","abandonCash","prepare"]);
+  assert.equal(await jump("checkout","received").isDisabled(),true);assert.equal(await jump("master").isDisabled(),true);
+  await jump("pending").click();assert.equal(await u.evaluate(()=>document.activeElement.id),"pending-title");assert.equal(await u.locator("#checkout").isHidden(),true);
   await u.reload();await u.locator("#pending").waitFor({state:"visible"});await u.locator("#confirmCash").click();await u.locator("#checkout").waitFor({state:"visible"});assert.match(await u.locator("#historyRows").innerText(),/400円/);
   await u.locator("#master summary").click();await phase2Measure(u,"register-product-settings",["sku","productName","price","saveProduct"]);
-  await u.locator("#master summary").click();await u.locator("#backupPanel summary").click();await phase2Measure(u,"register-backup",["saveBackup","verifyFile","verifyBackup","restoreFile","previewBackup","applyBackup"]);
+  await u.locator("#master summary").click();await jump("backupPanel").click();await phase2Measure(u,"register-backup",["saveBackup","verifyFile","verifyBackup","restoreFile","previewBackup","applyBackup"]);
+  assert.equal(await u.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1),true,"Backup page horizontal overflow");
   const issue=await ctx.newPage();issue.on("dialog",d=>d.accept());await issue.goto(origin+"/pos-dev/issuance-practice.html");
   await issue.locator("#issueInitialize").waitFor({state:"visible"});await issue.locator("#issueInitialize").click();await issue.waitForFunction(()=>document.getElementById("issueStatus").textContent.includes("試験台帳を作成"));
   await phase2Measure(issue,"issuance-initial",["issueSample","issuePreview","issueSearch","issueBackupSave"]);

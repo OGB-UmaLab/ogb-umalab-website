@@ -549,3 +549,33 @@ $("offlineCheck").onclick=async()=>{try{await checkOffline()}catch(e){offlineSta
 $("offlineRepair").onclick=async()=>{if(busy||cart.length||pending||cashState?.book.pending){offlineStatus("会計を完了してから修復してください");return}try{const worker=navigator.serviceWorker?.controller;if(!worker)throw Error("先にオフライン準備を実施してください");await new Promise((resolve,reject)=>{const ch=new MessageChannel(),timer=setTimeout(()=>{ch.port1.close();reject(Error("修復確認の時間切れ"))},30000);ch.port1.onmessage=e=>{clearTimeout(timer);ch.port1.close();e.data.ok?resolve():reject(Error(e.data.error||"修復失敗"))};worker.postMessage("ogb-pos-offline-repair",[ch.port2])});await checkOffline()}catch(e){offlineStatus("修復できません："+e.message)}};
 $("offlineInstall").onclick=async()=>{if(!ready||busy||pending||cashState?.book.pending||cart.length){offlineStatus("会計・現金移動・編集中の明細を完了してから準備してください");return}if(!("serviceWorker" in navigator)||!isSecureContext){offlineStatus("この環境はオフライン準備に対応していません");return}$("offlineInstall").disabled=true;try{offlineStatus("準備中");await navigator.serviceWorker.register("./practice-sw.js",{scope:"./",updateViaCache:"none"});await checkOffline()}catch(e){offlineStatus("準備失敗："+e.message)}finally{$("offlineInstall").disabled=false}};
 if("serviceWorker" in navigator){navigator.serviceWorker.addEventListener("controllerchange",()=>{checkOffline().catch(e=>offlineStatus(e.message))});checkOffline().catch(e=>offlineStatus(e.message))}
+
+ 
+// Phase 2: navigation only. The journal and existing visibility/disabled gates remain authoritative.
+const practiceNav=$("practiceNav"),practiceNavButtons=[...practiceNav.querySelectorAll("[data-pos-jump]")];
+function practiceJumpAllowed(id){
+ const target=$(id);if(!target||target.closest("[hidden]"))return false;
+ if(! $("pending").hidden)return id==="pending";
+ if(! $("movementPending").hidden&&!$("cashPanel").hidden)return id==="movementPending"||id==="cashPanel";
+ if(! $("taxSetupFields").hidden&&!$("taxSetupPanel").hidden)return id==="taxSetupPanel"||id==="backupPanel"||id==="rollingPanel"||id==="offlinePanel";
+ if(!ready)return ["backupPanel","rollingPanel","offlinePanel"].includes(id);
+ return true;
+}
+function syncPracticeNav(){
+ const p=!$("pending").hidden,m=!$("movementPending").hidden&&!$("cashPanel").hidden,t=!$("taxSetupFields").hidden&&!$("taxSetupPanel").hidden;
+ const notice=$("practiceNavNotice"),message=p?"未確定会計があります。確認を先に行ってください。":m?"未確定の現金処理があります。確認を先に行ってください。":t?"価格基準を設定してください。":"";
+ if(notice.textContent!==message)notice.textContent=message;notice.hidden=!message;
+ for(const btn of practiceNavButtons){const id=btn.dataset.posJump,allowed=practiceJumpAllowed(id);btn.disabled=!allowed;if(["pending","movementPending","taxSetupPanel","rollingPanel"].includes(id))btn.hidden=!allowed;}
+}
+for(const btn of practiceNavButtons)btn.addEventListener("click",()=>{
+ const id=btn.dataset.posJump;if(!practiceJumpAllowed(id))return;
+ const target=$(id);for(let e=target.parentElement;e;e=e.parentElement)if(e.tagName==="DETAILS")e.open=true;
+ if(target.tagName==="DETAILS")target.open=true;
+ const preferred=btn.dataset.posFocus?$(btn.dataset.posFocus):null;
+ const focus=preferred&&!preferred.disabled&&!preferred.closest("[hidden]")?preferred:target.querySelector(":scope > summary,:scope > h2,:scope > h3")||target;
+ if(!focus.matches("button,input,select,textarea,summary,a[href]")&&!focus.hasAttribute("tabindex"))focus.tabIndex=-1;
+ focus.focus({preventScroll:true});focus.scrollIntoView({block:"nearest"});
+});
+const practiceNavObserver=new MutationObserver(syncPracticeNav);
+for(const id of new Set([...practiceNavButtons.map(x=>x.dataset.posJump),"taxSetupFields","cashPanel"]))practiceNavObserver.observe($(id),{attributes:true,attributeFilter:["hidden"]});
+practiceNav.hidden=false;syncPracticeNav();
