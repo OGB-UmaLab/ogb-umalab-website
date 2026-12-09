@@ -694,3 +694,17 @@ for(const btn of practiceNavButtons)btn.addEventListener("click",()=>{
 const practiceNavObserver=new MutationObserver(syncPracticeNav);
 for(const id of new Set([...practiceNavButtons.map(x=>x.dataset.posJump),"taxSetupFields","cashPanel"]))practiceNavObserver.observe($(id),{attributes:true,attributeFilter:["hidden"]});
 practiceNav.hidden=false;syncPracticeNav();
+
+// Phase 2 step 21: return to the menu without closing panels or changing input.
+for(const id of ["master","issuerPanel","cashPanel","history","fiscalPanel","backupPanel","rollingPanel","transferPanel","offlinePanel"]){
+ const panel=$(id),row=el("div"),button=el("button","業務メニューに戻る");
+ row.className="practice-nav-return";button.type="button";button.dataset.posReturn=id;
+ button.addEventListener("click",()=>{
+  syncPracticeNav();
+  const usable=b=>!b.disabled&&!b.hidden&&!b.closest("[hidden]");
+  const next=practiceNavButtons.find(b=>b.dataset.posJump===id&&usable(b))||practiceNavButtons.find(usable);
+  if(!next)return;
+  next.focus({preventScroll:true});next.scrollIntoView({block:"nearest"});
+ });
+ row.append(button);panel.append(row);
+}

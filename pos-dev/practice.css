@@ -71,3 +71,6 @@
 
 /* Phase 2 step 20: transfer tasks and destination-specific exports. */
 #transferPanel .transfer-task,#transferPanel .transfer-group{min-width:0;overflow-wrap:anywhere;margin:10px 0;padding:12px;border-color:#c5d6e0}#transferPanel .transfer-task{background:#f5f9fc}#transferPanel .transfer-group{background:#fff}#transferPanel h3,#transferPanel h5{margin-top:0}#transferPanel h5{font-size:1rem}#transferPanel input,#transferPanel select{max-width:100%;min-width:0}#transferPanel button{max-width:100%;white-space:normal;overflow-wrap:anywhere}#transferStatus{font-weight:700;overflow-wrap:anywhere}
+
+/* Phase 2 step 21: return navigation stays inside each work panel. */
+.practice-nav-return{display:flex;justify-content:flex-end;margin-top:16px;min-width:0}.practice-nav-return button{min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere}@media print{.practice-nav-return{display:none!important}}

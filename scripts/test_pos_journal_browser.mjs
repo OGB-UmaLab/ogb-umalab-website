@@ -27,6 +27,18 @@ for(const [width,height] of viewportsPhase2){
   await phase2Measure(u,"register-initial",["refresh","barcodeInput","barcodeAdd","search","received","prepare","master","cashPanel","history","backupPanel"]);
   assert.equal(await u.evaluate(()=>["status","capacityAlert","pending","checkout","practiceModeLinks","documentArchivePanel","offlinePanel","backupPanel"].every((id,i,ids)=>i===0||Boolean(document.getElementById(ids[i-1]).compareDocumentPosition(document.getElementById(id))&Node.DOCUMENT_POSITION_FOLLOWING))),true,"Checkout must precede administration without moving safety messages after checkout");
   const jump=(id,focus)=>u.locator('#practiceNav button[data-pos-jump="'+id+'"]'+(focus?'[data-pos-focus="'+focus+'"]':''));
+  // Cross-panel navigation: return restores the source menu focus without closing or saving.
+  for(const id of ["master","cashPanel","history","fiscalPanel","backupPanel","transferPanel","offlinePanel"]){
+   await jump(id).click();
+   const panel=u.locator("#"+id),ret=panel.locator('[data-pos-return="'+id+'"]');
+   assert.equal(await ret.isVisible(),true);await ret.scrollIntoViewIfNeeded();
+   assert.ok(await ret.evaluate(e=>{const r=e.getBoundingClientRect();return r.left>=-1&&r.right<=document.documentElement.clientWidth+1}));
+   await ret.click();assert.equal(await jump(id).evaluate(e=>e===document.activeElement),true);
+   if(await panel.evaluate(e=>e.tagName==="DETAILS")){assert.equal(await panel.evaluate(e=>e.open),true);await panel.locator(":scope > summary").click();}
+  }
+  await jump("transferPanel").click();const transferStart=u.locator("#transferFrom"),previousStart=await transferStart.inputValue();await transferStart.fill("2000-01-01");await u.locator('[data-pos-return="transferPanel"]').click();assert.equal(await transferStart.inputValue(),"2000-01-01");await transferStart.fill(previousStart);await u.locator("#transferPanel > summary").click();
+  assert.equal(await u.locator("#historyRows .history-row").count(),0);
+  console.log("PASS "+name+" phase2 cross-panel navigation, return focus and unsaved input retention "+width+"x"+height);
   await jump("checkout","received").click();assert.equal(await u.evaluate(()=>document.activeElement.id),"received");
   await jump("master").click();assert.equal(await u.locator("#master").evaluate(e=>e.open),true);assert.equal(await u.locator("#master summary").evaluate(e=>document.activeElement===e),true);await u.locator("#master summary").click();
   await u.locator("#master summary").click();await u.locator("#sample").click();await u.locator('[data-sku="D001"]').waitFor({state:"visible"});await u.locator("#master summary").click();
@@ -62,7 +74,7 @@ for(const [width,height] of viewportsPhase2){
   await u.keyboard.press("Enter");await u.locator("#pending").waitFor({state:"visible"});assert.match(await u.locator("#pendingSummary").innerText(),/400円.*1,000円.*600円/);
   console.log("PASS "+name+" phase2 cash entry shortcuts, insufficient and invalid refusal, explicit two-stage checkout "+width+"x"+height);
   await phase2Measure(u,"register-pending",["confirmCash","abandonCash","prepare"]);
-  assert.equal(await jump("checkout","received").isDisabled(),true);assert.equal(await jump("master").isDisabled(),true);
+  assert.equal(await jump("checkout","received").isDisabled(),true);assert.equal(await jump("master").isDisabled(),true);for(const id of ["cashPanel","history","fiscalPanel","backupPanel","transferPanel","offlinePanel"])assert.equal(await jump(id).isDisabled(),true);
   await jump("pending").click();assert.equal(await u.evaluate(()=>document.activeElement.id),"pending-title");assert.equal(await u.locator("#checkout").isHidden(),true);
   await u.reload();await u.locator("#pending").waitFor({state:"visible"});assert.equal(await u.locator("#completedSale").isHidden(),true);await u.locator("#confirmCash").click();await u.locator("#checkout").waitFor({state:"visible"});assert.match(await u.locator("#historyRows").innerText(),/400円/);
   await u.locator("#completedSale").waitFor({state:"visible"});assert.equal(await u.locator("#completedSaleNumber").innerText(),"保存済み取引 #1");assert.equal(await u.locator("#completedSaleTotal").innerText(),"400円");assert.equal(await u.locator("#completedSaleReceived").innerText(),"1,000円");assert.equal(await u.locator("#completedSaleChange").innerText(),"600円");
