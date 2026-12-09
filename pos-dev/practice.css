@@ -21,3 +21,7 @@
 #checkout .basket #prepare{margin-top:4px}
 @media screen and (min-width:900px) and (min-height:600px){#checkout #cart:not(:empty){max-height:clamp(140px,25vh,240px);overflow:auto;overscroll-behavior:contain}#checkout .cart-row .actions{gap:6px}#checkout .cart-row .actions input{width:112px}}
 @media screen and (max-width:899px){#checkout{grid-template-columns:minmax(0,1fr)}}
+
+/* Phase 2 step 5: short daily controls; advanced edits retain the same guarded handlers. */
+#checkout .cart-row .cart-quick{align-items:center;gap:6px}#checkout .cart-row .cart-quick button{min-width:48px}#checkout .cart-row .cart-advanced{grid-column:1/-1;margin:0;padding:0;border:1px solid #d1dce3;background:#f6f9fa;min-width:0}#checkout .cart-row .cart-advanced summary{font-size:.9rem;overflow-wrap:anywhere;min-height:44px;display:list-item;padding:10px}#checkout .cart-row .cart-edit-fields{padding:0 8px 8px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:end}#checkout .cart-row .cart-edit-fields input{width:100%;min-width:0}#checkout .cart-row .cart-edit-fields button{white-space:normal;overflow-wrap:anywhere;max-width:100%}#checkout .cart-row>span{text-align:right;overflow-wrap:anywhere;min-width:0}
+@media screen and (max-width:480px){#checkout .cart-row .cart-edit-fields{grid-template-columns:minmax(0,1fr)}}
