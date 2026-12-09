@@ -239,7 +239,14 @@ for(const [width,height] of [[390,844],[768,1024],[1280,800]]){
   const page=await daily.newPage();await page.goto(origin+"/pos-dev/practice.html");await page.locator("#checkout").waitFor({state:"visible"});
   const control=id=>page.locator("#"+id),jump=id=>page.locator('#practiceNav [data-pos-jump="'+id+'"]').first();
   const money=async id=>Number((await control(id).innerText()).replace(/[^0-9-]/g,""));
-  const expected=async()=>Number((await page.locator("#cashTotals .cash-expected").innerText()).replace(/[^0-9-]/g,""));
+  const expected=async()=>{
+   // After reload the cash details are closed; read the actual visible UI, not innerText of collapsed content.
+   await page.waitForFunction(()=>!document.getElementById("refresh").disabled);
+   if(!await control("cashPanel").evaluate(e=>e.open))await jump("cashPanel").tap();
+   const cash=page.locator("#cashTotals .cash-expected");await cash.waitFor({state:"visible"});
+   const shown=await cash.innerText(),match=/^理論現金：(-?[\d,]+)円$/.exec(shown);
+   assert.ok(match,"Unexpected cash balance label: "+JSON.stringify(shown));return Number(match[1].replaceAll(",",""));
+  };
   const count=async n=>{await page.waitForFunction(n=>document.querySelectorAll("#historyRows .history-row").length===n,n);assert.equal(await page.locator("#historyRows .history-row").count(),n)};
   await jump("master").tap();await control("sample").tap();await page.locator('[data-sku="D001"]').waitFor({state:"visible"});await page.locator("#master > summary").tap();
   await jump("cashPanel").tap();await control("openingCash").fill("10000");page.once("dialog",d=>d.accept());await control("openDay").tap();await page.waitForFunction(()=>document.getElementById("cashDayStatus").textContent.includes("営業中")&&!document.getElementById("refresh").disabled);
