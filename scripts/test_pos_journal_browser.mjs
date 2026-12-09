@@ -232,6 +232,47 @@ for(const [width,height] of [[390,844],[768,1024],[1280,800]]){
  }finally{await zoom.close()}
 }
 
+// Phase 2 step 26: a complete practice business day through the public UI.
+{
+ const daily=await b.newContext({viewport:{width:1024,height:768},hasTouch:true,acceptDownloads:true});
+ try{
+  const page=await daily.newPage();await page.goto(origin+"/pos-dev/practice.html");await page.locator("#checkout").waitFor({state:"visible"});
+  const control=id=>page.locator("#"+id),jump=id=>page.locator('#practiceNav [data-pos-jump="'+id+'"]').first();
+  const money=async id=>Number((await control(id).innerText()).replace(/[^0-9-]/g,""));
+  const expected=async()=>Number((await page.locator("#cashTotals .cash-expected").innerText()).replace(/[^0-9-]/g,""));
+  const count=async n=>{await page.waitForFunction(n=>document.querySelectorAll("#historyRows .history-row").length===n,n);assert.equal(await page.locator("#historyRows .history-row").count(),n)};
+  await jump("master").tap();await control("sample").tap();await page.locator('[data-sku="D001"]').waitFor({state:"visible"});await page.locator("#master > summary").tap();
+  await jump("cashPanel").tap();await control("openingCash").fill("10000");page.once("dialog",d=>d.accept());await control("openDay").tap();await page.waitForFunction(()=>document.getElementById("cashDayStatus").textContent.includes("営業中")&&!document.getElementById("refresh").disabled);
+  assert.equal(await expected(),10000);await count(0);const date=await control("cashDate").inputValue();assert.match(date,/^\d{4}-\d{2}-\d{2}$/);
+  const sell=async(received,change,historyCount, restart=false)=>{
+   await jump("checkout").tap();await page.locator('[data-sku="D001"]').tap();assert.equal(await money("total"),400);await control("received").fill(String(received));assert.equal(await money("change"),change);
+   await count(historyCount);await control("prepare").tap();await control("pending").waitFor({state:"visible"});assert.equal(await control("checkout").isHidden(),true);await count(historyCount);
+   if(restart){await page.reload();await control("pending").waitFor({state:"visible"});await count(historyCount)}
+   await control("confirmCash").tap();await control("completedSale").waitFor({state:"visible"});await count(historyCount+1);
+   assert.equal(await money("completedSaleTotal"),400);assert.equal(await money("completedSaleReceived"),received);assert.equal(await money("completedSaleChange"),change);
+   assert.match(await control("completedSaleNumber").innerText(),new RegExp("#"+(historyCount+1)+"$"));await control("nextCustomer").tap();
+  };
+  await sell(1000,600,0,true);assert.equal(await expected(),10400);
+  await sell(400,0,1);assert.equal(await expected(),10800);
+  await jump("history").tap();await page.locator('[data-sequence="1"]').tap();await page.waitForFunction(()=>document.querySelector('[data-sequence="1"]')?.getAttribute("aria-current")==="true");await control("returnReason").selectOption("customer-return");page.once("dialog",d=>d.accept());await control("startReturn").tap();await control("pending").waitFor({state:"visible"});assert.match(await control("pendingSummary").innerText(),/400円/);await count(2);
+  await control("confirmCash").tap();await control("checkout").waitFor({state:"visible"});await count(3);assert.equal(await expected(),10400);
+  await page.locator('[data-sequence="1"]').tap();await page.waitForFunction(()=>document.getElementById("transactionLines").textContent.includes("全額取消済み"));assert.equal(await control("startReturn").isDisabled(),true);await control("closeDetail").tap();
+  await jump("cashPanel").tap();
+  for(const [kind,amount,after] of [["in",500,10900],["out",200,10700]]){
+   await control("movementKind").selectOption(kind);await control("movementAmount").fill(String(amount));await control("movementReason").fill(kind==="in"?"釣銭補充":"現金回収");assert.equal(await money("movementAfter"),after);
+   await control("prepareMovement").tap();await control("movementPending").waitFor({state:"visible"});assert.equal(await control("checkout").isHidden(),true);assert.equal(await expected(),kind==="in"?10400:10900);
+   await control("confirmMovement").tap();await control("checkout").waitFor({state:"visible"});assert.equal(await expected(),after);await count(3);
+  }
+  await control("actualCash").fill("10700");assert.equal(await money("closingExpected"),10700);assert.equal(await money("closingDifference"),0);page.once("dialog",d=>d.accept());await control("closeDay").tap();await page.waitForFunction(()=>document.getElementById("cashDayStatus").textContent.includes("締め済み")&&!document.getElementById("refresh").disabled);
+  assert.match(await control("closingSavedSummary").innerText(),/実査 10,700円.*過不足 0円/);assert.equal(await control("closeDay").isDisabled(),true);assert.match(await control("closeBackupState").innerText(),/未確認/);
+  await control("closeBackupGo").tap();const download=page.waitForEvent("download");await control("saveBackup").tap();const saved=await download,bytes=await fs.readFile(await saved.path());assert.ok(bytes.length>0);await control("verifyFile").setInputFiles({name:saved.suggestedFilename(),mimeType:"application/json",buffer:bytes});await control("verifyBackup").tap();await page.waitForFunction(()=>document.getElementById("verifyStatus").textContent.includes("完全一致を確認"));assert.match(await control("closeBackupState").innerText(),/完全一致を確認.*3取引/);assert.equal(await control("applyBackup").isDisabled(),true);await count(3);
+  await jump("fiscalPanel").tap();await control("fiscalCurrent").tap();await page.waitForFunction(()=>!document.getElementById("fiscalOverview").hidden&&!document.getElementById("fiscalViewMonth").disabled);assert.equal(await control("fiscalViewMonth").inputValue(),date.slice(0,7));assert.deepEqual(await page.locator('[data-fiscal-date="'+date+'"] td').allTextContents(),[date,"800円","400円","400円","2","1","締め済み","0円"]);
+  await page.reload();await control("checkout").waitFor({state:"visible"});await count(3);await jump("cashPanel").tap();assert.equal(await expected(),10700);assert.match(await control("closingSavedSummary").innerText(),/実査 10,700円.*過不足 0円/);assert.equal(await control("closeDay").isDisabled(),true);assert.match(await control("closeBackupState").innerText(),/未確認/);
+  await control("closeBackupGo").tap();await control("verifyFile").setInputFiles({name:saved.suggestedFilename(),mimeType:"application/json",buffer:bytes});await control("verifyBackup").tap();await page.waitForFunction(()=>document.getElementById("verifyStatus").textContent.includes("完全一致を確認"));await count(3);
+  console.log("PASS "+name+" phase2 complete business day: opening 10000, sales 800, refund 400, cash in 500, cash out 200, closing 10700, verified backup, fiscal totals and restart");
+ }finally{await daily.close()}
+}
+
 const context=await b.newContext(),p=await context.newPage(),q=await context.newPage();await p.goto(origin);await q.goto(origin);
 const setup=async page=>page.evaluate(async()=>{const {openJournal}=await import('/pos-dev/journal.mjs');globalThis.reg='22222222-2222-4222-8222-222222222222';globalThis.j=await openJournal({registerId:reg,name:'ogb-pos-development-browser-test'});globalThis.sale=(id,received=1000)=>({id,registerId:reg,businessDate:'2026-12-02',createdAt:'2026-12-02T01:00:00.000Z',lines:[{sku:'A',name:'商品A',unitPrice:108,quantity:2,rate:8,discount:0}],received});globalThis.a='11111111-1111-4111-8111-111111111111';globalThis.b='33333333-3333-4333-8333-333333333333';globalThis.c='44444444-4444-4444-8444-444444444444';globalThis.d='55555555-5555-4555-8555-555555555555';globalThis.rev=id=>({id,registerId:reg,businessDate:'2026-12-02',createdAt:'2026-12-02T01:01:00.000Z',reason:'entry-error'})});
 await setup(p);await setup(q);
