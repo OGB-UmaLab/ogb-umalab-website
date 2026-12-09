@@ -108,6 +108,13 @@ for(const [width,height] of viewportsPhase2){
   await u.locator("#productCsv").setInputFiles({name:"duplicate.csv",mimeType:"text/csv",buffer:Buffer.from(importCsv)});await u.locator("#previewProducts").click();await u.waitForFunction(()=>!document.getElementById("previewProducts").disabled&&document.getElementById("status").textContent.includes("重複"));assert.equal(await u.locator("#productImportPreview").isHidden(),true);assert.equal(await u.locator("#applyProducts").isDisabled(),true);
   await u.locator("#transferPanel summary").click();await u.locator("#master summary").click();assert.equal(await u.locator("#masterRows .master-row").count(),10);assert.equal(await u.locator("#historyRows .history-row").count(),2);
   console.log("PASS "+name+" phase2 complete CSV preview, invalidate on change, cart lock, cancel, import and duplicate refusal "+width+"x"+height);
+  assert.equal(await u.locator("#setupGuide").isVisible(),true);assert.match(await u.locator("#setupProductState").innerText(),/販売可能 7件/);assert.equal(await u.locator("#setupDayState").innerText(),"未登録");
+  await u.locator("#setupDayGo").click();assert.equal(await u.evaluate(()=>document.activeElement.id),"openingCash");assert.equal(await u.locator("#cashPanel").evaluate(e=>e.open),true);
+  await u.locator("#openingCash").fill("1000");u.once("dialog",d=>d.dismiss());await u.locator("#openDay").click();await u.waitForFunction(()=>!document.getElementById("openDay").disabled);assert.equal(await u.locator("#setupDayState").innerText(),"未登録");
+  u.once("dialog",d=>d.accept());await u.locator("#openDay").click();await u.waitForFunction(()=>document.getElementById("cashDayStatus").textContent.includes("営業中")&&!document.getElementById("refresh").disabled);assert.equal(await u.locator("#setupGuide").isHidden(),true);
+  await u.reload();await u.locator("#checkout").waitFor({state:"visible"});assert.equal(await u.locator("#setupGuide").isHidden(),true);assert.equal(await u.locator("#historyRows .history-row").count(),2);
+  console.log("PASS "+name+" phase2 live setup guidance, opening cash cancellation, start and reload "+width+"x"+height);
+  await u.locator("#master summary").click();
   await u.locator("#master summary").click();await jump("backupPanel").click();await phase2Measure(u,"register-backup",["saveBackup","verifyFile","verifyBackup","restoreFile","previewBackup","applyBackup"]);
   assert.equal(await u.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1),true,"Backup page horizontal overflow");
   const issue=await ctx.newPage();issue.on("dialog",d=>d.accept());await issue.goto(origin+"/pos-dev/issuance-practice.html");

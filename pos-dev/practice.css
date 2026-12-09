@@ -40,3 +40,6 @@
 
 /* Phase 2 step 10: review all proposed imports before writing to the catalog. */
 #productImportPreview{border:1px solid #c5d6e0;background:#f6f9fb;min-width:0}#productImportPreview p{overflow-wrap:anywhere}#productImportRows{max-height:360px;overflow:auto;border:1px solid #c5d6e0;border-radius:6px;background:white;padding:0 8px;min-width:0}#productImportRows:focus-visible{outline:3px solid #267a9a;outline-offset:2px}.product-import-row{display:flex;flex-direction:column;gap:4px;padding:8px 0;border-bottom:1px solid #e1e9ee;overflow-wrap:anywhere}.product-import-row:last-child{border-bottom:none}#productImportBlock:not(:empty){font-weight:700;color:#a32929}
+
+/* Phase 2 step 11: live, non-blocking setup guidance from the loaded practice ledger. */
+#setupGuide{background:#f5f9fc;border:1px solid #c5d6e0;min-width:0}#setupGuide h2{margin-top:0}#setupGuideMode{font-size:.9rem;font-weight:700}#setupGuide .setup-guide-rows{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:8px}#setupGuide .setup-guide-rows>div{display:flex;flex-direction:column;gap:6px;min-width:0;border:1px solid #d1dce3;border-radius:6px;background:white;padding:8px}#setupGuide .setup-guide-rows>div[hidden]{display:none}#setupGuide button{white-space:normal;overflow-wrap:anywhere;min-width:0}#setupGuideNote{font-size:.9rem;overflow-wrap:anywhere}
