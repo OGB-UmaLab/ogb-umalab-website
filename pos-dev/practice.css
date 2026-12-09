@@ -34,3 +34,6 @@
 
 /* Phase 2 step 8: explicit selected transaction and return guidance. */
 #history .history-selected{background:#e7f0f6;outline:2px solid #527b96;outline-offset:-2px;border-radius:6px;padding:8px}#history .history-selected button{border-color:#143d58}#selectedTransactionSummary{font-weight:700;background:#e7f0f6;border-radius:6px;padding:10px;overflow-wrap:anywhere}#returnAvailability{font-size:.95rem;font-weight:600;overflow-wrap:anywhere}#transactionDetailHeading:focus-visible{outline:3px solid #267a9a;outline-offset:2px}#history .actions label{max-width:100%;min-width:0}#history .actions input,#history .actions select{max-width:100%;min-width:0}
+
+/* Phase 2 step 9: catalog search and explicit edit context. */
+#master .master-filters label{display:flex;flex-direction:column;gap:4px;max-width:100%;min-width:0}#master .master-filters input,#master .master-filters select{max-width:100%;min-width:0}#master .master-row span{display:flex;flex-direction:column;gap:4px;overflow-wrap:anywhere}#master .master-row small{font-size:.9rem}#master .master-row[data-master-state="inactive"]{background:#f1f5f7}#masterEditInfo:not(:empty){padding:10px;background:#e7f0f6;border-radius:6px;font-weight:700;overflow-wrap:anywhere}#master #productForm{border-top:1px solid #d1dce3;padding-top:8px}#masterResultInfo,#masterCategoryInfo{font-size:.9rem}
