@@ -68,3 +68,6 @@
 
 /* Phase 2 step 19: read-only connection warning and troubleshooting guidance. */
 #networkNotice:not([hidden]){background:#fff4dc;border:1px solid #b86512;border-radius:6px;padding:10px;overflow-wrap:anywhere}#offlinePanel .offline-guide{min-width:0;margin:10px 0;padding:12px;background:#f5f9fc;border-color:#c5d6e0;overflow-wrap:anywhere}#offlinePanel .offline-guide h3{margin-top:0}#offlinePanel button{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+
+/* Phase 2 step 20: transfer tasks and destination-specific exports. */
+#transferPanel .transfer-task,#transferPanel .transfer-group{min-width:0;overflow-wrap:anywhere;margin:10px 0;padding:12px;border-color:#c5d6e0}#transferPanel .transfer-task{background:#f5f9fc}#transferPanel .transfer-group{background:#fff}#transferPanel h3,#transferPanel h5{margin-top:0}#transferPanel h5{font-size:1rem}#transferPanel input,#transferPanel select{max-width:100%;min-width:0}#transferPanel button{max-width:100%;white-space:normal;overflow-wrap:anywhere}#transferStatus{font-weight:700;overflow-wrap:anywhere}
