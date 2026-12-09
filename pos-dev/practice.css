@@ -62,3 +62,6 @@
 
 /* Phase 2 step 17: show the dated issuer profile without changing history. */
 #issuerCurrent{background:#f5f9fc;border-color:#c5d6e0;min-width:0}#issuerCurrentInfo{font-weight:700;overflow-wrap:anywhere}#issuerFutureInfo,#issuerReferenceDate,#issuerInputStatus{overflow-wrap:anywhere}#issuerHistoryRows .issuer-history[data-issuer-state="current"]{background:#e7f0f6;padding:10px;border-radius:6px}#issuerHistoryRows .issuer-history[data-issuer-state="future"]{border-left:3px solid #b86512;padding-left:10px}#issuerForm input{max-width:100%;min-width:0}#issuerHistoryRows p{overflow-wrap:anywhere}
+
+/* Phase 2 step 18: daily backup operations first; specialized storage controls opt-in. */
+#backupPanel .backup-guide{font-weight:700;overflow-wrap:anywhere}#backupPanel .backup-task{min-width:0;padding:12px;margin:10px 0;border:1px solid #c5d6e0;background:#f5f9fc}#backupPanel .backup-task h3{margin-top:0}#backupPanel .backup-task label{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:8px 0}#backupPanel .backup-task input{max-width:100%;min-width:0}#backupPanel .backup-task button{max-width:100%;white-space:normal;overflow-wrap:anywhere}#backupStatus,#verifyStatus{overflow-wrap:anywhere}#backupAdvanced{min-width:0;margin:12px 0}#backupAdvanced summary{overflow-wrap:anywhere}#backupAdvanced input{max-width:100%;min-width:0}
