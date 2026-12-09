@@ -415,7 +415,23 @@ function drawCashActions(){
   $("prepareMovement").disabled=n===null||!validReason||estimate.hidden;
  }
  if(guide.textContent!==message)guide.textContent=message;
+ drawClosingEstimate();
 }
+function drawClosingEstimate(){
+ const d=cashState?.book.days.at(-1),t=cashState?.totals,blocked=!ready||busy||!!pending||!!cashState?.book.pending||!!cart.length||!d||!!d.close;
+ const input=$("actualCash"),box=$("closingEstimate"),guide=$("closingGuide");let actual=null;try{actual=integer(input.value)}catch{}
+ const difference=actual===null||!t?null:actual-t.expected,valid=Number.isSafeInteger(difference);
+ box.hidden=blocked||!valid;
+ $("closeDay").disabled=blocked||!valid;
+ for(const [id,value] of [["closingExpected",t?.expected],["closingActual",actual],["closingDifference",difference]])$(id).textContent=box.hidden?"":(id==="closingDifference"&&value>0?"+":"")+yen(value);
+ $("closingDifferenceNote").textContent=box.hidden?"":difference===0?"一致しています。":difference>0?"現金が理論額より多い状態です。":"現金が理論額より少ない状態です。";
+ if(box.hidden)delete box.dataset.balance;else box.dataset.balance=difference===0?"match":"difference";
+ const message=!ready||busy||pending||cashState?.book.pending?"":cart.length?"会計中の明細を完了してから締めてください。":!d?"営業開始後に日次締めを行えます。":d.close?"この営業日は締め済みです。":!input.value?"現金を数えて実査金額を入力してください。":!valid?"有効な実査金額を入力してください。":"金額を確認して日次締めへ進んでください。";
+ if(guide.textContent!==message)guide.textContent=message;
+ input.setAttribute("aria-invalid",String(!blocked&&!!input.value&&!valid));
+ $("closingSavedSummary").textContent=d?.close?d.date+" 締め済み／実査 "+yen(d.close.actual)+"／過不足 "+yen(d.close.difference):"";
+}
+$("actualCash").addEventListener("input",drawClosingEstimate);
 for(const id of ["movementKind","movementAmount","movementReason"]){$(id).addEventListener("input",drawCashActions);$(id).addEventListener("change",drawCashActions)}
 function drawCash(){const root=$("cashPanel");root.hidden=!!pending;if(!cashState||root.hidden)return;const b=cashState.book,d=b.days.at(-1),p=b.pending,t=cashState.totals,open=!!d&&!d.close;$("cashDate").value=open?d.date:$("cashDate").value||day();$("cashDayStatus").textContent=!d?(rollingHead?"新期間の営業を開始してください":"営業開始未登録（従来の練習会計は可能）"):d.date+(d.close?" 締め済み":" 営業中");drawCashActions();$("movementPending").hidden=!p;$("confirmMovement").disabled=busy;$("abandonMovement").disabled=busy;if(p)$("movementSummary").textContent=(p.kind==="in"?"入金 ":"出金 ")+yen(p.amount)+"　"+p.reason;const out=$("cashTotals");out.replaceChildren();if(d&&t){for(const [k,v] of [["開始現金",d.opening],["現金売上",t.sales],["返金",t.refunds],["入金",t.cashIn],["出金",t.cashOut],["差引売上",t.netSales],["理論現金",t.expected]]){const line=el("p",k+"："+yen(v));if(k==="理論現金")line.className="cash-expected";out.append(line)}if(d.close)out.append(el("p","実査 "+yen(d.close.actual)+" ／ 過不足 "+yen(d.close.difference)))}$("closeBackupFlow").hidden=!d?.close;const history=$("cashCloseHistory");history.replaceChildren();for(const x of b.days.filter(x=>x.close).slice(-30).reverse())history.append(el("p",x.date+"　締め済み　実査 "+yen(x.close.actual)+"　過不足 "+yen(x.close.difference)))}
 $("openDay").onclick=guard(async()=>{if(cart.length)throw Error("明細を空にしてください。");const date=$("cashDate").value,n=integer($("openingCash").value);if(date>day())throw Error("未来日は開けません。");if(!confirm(date+" の開始現金 "+yen(n)+" を確認しましたか？"))return;await j.openDay(date,n,"opening-cash-verified");await refresh(false);status("営業を開始しました。")});
