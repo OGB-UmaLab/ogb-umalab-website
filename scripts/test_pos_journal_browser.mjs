@@ -63,7 +63,10 @@ for(const [width,height] of viewportsPhase2){
   await u.locator("#cart").focus();assert.equal(await u.evaluate(()=>document.activeElement.id),"cart");
   console.log("POS_PHASE2_CHECKOUT "+name+" "+JSON.stringify({width,height,...layout}));
   const received=u.locator("#received"),prepare=u.locator("#prepare"),payStatus=u.locator("#paymentStatus");
+  const contrast=async(locator,parent=false)=>locator.evaluate((e,parent)=>{const rgb=s=>s.match(/\d+(?:\.\d+)?/g).slice(0,3).map(Number),lum=c=>rgb(c).map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4}).reduce((a,v,i)=>a+v*[.2126,.7152,.0722][i],0),fg=lum(getComputedStyle(e).color),bg=lum(getComputedStyle(parent?e.parentElement:e).backgroundColor);return (Math.max(fg,bg)+.05)/(Math.min(fg,bg)+.05)},parent);
+  assert.ok(await contrast(u.locator("#total"),true)>=4.5);assert.ok(await contrast(u.locator("#change"),true)>=4.5);assert.ok(await contrast(prepare)>=4.5);
   await received.fill("100");assert.equal(await prepare.isDisabled(),true);assert.equal(await payStatus.innerText(),"不足金額 300円");assert.equal(await received.getAttribute("aria-invalid"),"true");await received.press("Enter");assert.equal(await u.locator("#pending").isHidden(),true);
+  assert.equal(await payStatus.getAttribute("data-state"),"error");assert.ok(await contrast(payStatus)>=4.5);assert.ok(await contrast(prepare)>=4.5);
   await received.fill("abc");assert.equal(await prepare.isDisabled(),true);assert.match(await payStatus.innerText(),/整数/);
   await u.locator('[data-cash-amount="5000"]').click();assert.equal(await received.inputValue(),"5000");assert.equal(await u.locator("#change").innerText(),"4,600円");
   await u.locator('[data-cash-amount="10000"]').click();assert.equal(await received.inputValue(),"10000");assert.equal(await u.locator("#change").innerText(),"9,600円");
@@ -72,6 +75,8 @@ for(const [width,height] of viewportsPhase2){
   await u.locator('[data-cash-amount="1000"]').click();assert.equal(await received.inputValue(),"1000");assert.equal(await u.locator("#change").innerText(),"600円");assert.equal(await received.getAttribute("aria-invalid"),"false");
   assert.equal(await u.locator("#historyRows").innerText(),"");await received.press("Enter");assert.equal(await u.evaluate(()=>document.activeElement.id),"prepare");assert.equal(await u.locator("#pending").isHidden(),true);
   await u.keyboard.press("Enter");await u.locator("#pending").waitFor({state:"visible"});assert.match(await u.locator("#pendingSummary").innerText(),/400円.*1,000円.*600円/);
+  const confirmAction=u.locator("#confirmCash"),cancelAction=u.locator("#abandonCash");
+  assert.ok(await contrast(confirmAction)>=4.5);assert.ok(await contrast(cancelAction)>=4.5);assert.notEqual(await confirmAction.evaluate(e=>getComputedStyle(e).backgroundColor),await cancelAction.evaluate(e=>getComputedStyle(e).backgroundColor));assert.match(await confirmAction.innerText(),/会計確定/);assert.match(await cancelAction.innerText(),/会計中止/);console.log("PASS "+name+" phase2 readable amounts, warning contrast and distinct confirmation actions "+width+"x"+height);
   console.log("PASS "+name+" phase2 cash entry shortcuts, insufficient and invalid refusal, explicit two-stage checkout "+width+"x"+height);
   await phase2Measure(u,"register-pending",["confirmCash","abandonCash","prepare"]);
   assert.equal(await jump("checkout","received").isDisabled(),true);assert.equal(await jump("master").isDisabled(),true);for(const id of ["cashPanel","history","fiscalPanel","backupPanel","transferPanel","offlinePanel"])assert.equal(await jump(id).isDisabled(),true);

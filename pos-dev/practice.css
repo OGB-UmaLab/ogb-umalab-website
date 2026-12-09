@@ -93,3 +93,23 @@
  #pending .actions button,#movementPending .actions button{min-height:60px;max-width:100%;white-space:normal;overflow-wrap:anywhere}
  #pending #abandonCash,#movementPending #abandonMovement{border-color:#a32929;color:#a32929}
 }
+
+/* Phase 2 step 23: readable amounts, action hierarchy and explicit warnings. */
+@media screen{
+ #checkout .basket dl>div:has(#total){background:#143d58;color:#fff;padding:10px 12px;border-radius:7px;flex-wrap:wrap;align-items:center}
+ #checkout #total{font-size:clamp(1.85rem,3vw,2.4rem);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+ #checkout .payment-change{background:#e5f1e9;color:#17482c;padding:10px;border-radius:6px;flex-wrap:wrap}
+ #checkout #change{font-size:clamp(1.65rem,2.6vw,2rem);font-weight:750}
+ #checkout #paymentStatus[data-state="error"]{background:#fff0f0;color:#8b2020;border:1px solid #a32929;border-radius:6px;padding:8px}
+ #checkout #paymentStatus[data-state="ready"]{background:#e5f1e9;color:#17482c;border-radius:6px;padding:8px}
+ #pendingSummary,#movementSummary{font-size:1.15rem;font-weight:700;overflow-wrap:anywhere;color:#182e3a}
+ #pending #confirmCash,#movementPending #confirmMovement{background:#143d58;color:#fff;border:2px solid #143d58;white-space:normal;max-width:100%;overflow-wrap:anywhere}
+ #pending #abandonCash,#movementPending #abandonMovement,#checkout #clearCart,#checkout [data-cart-adjust="null"]{background:#fff;color:#8b2020;border:2px solid #a32929;white-space:normal;max-width:100%;overflow-wrap:anywhere}
+ #movementPending #confirmMovement,#movementPending #abandonMovement{margin:4px 8px 4px 0}
+ #capacityAlert:not([hidden]),#networkNotice:not([hidden]),#practiceNavNotice:not([hidden]){background:#fff4dc;color:#69400b;border:1px solid #b86512;border-inline-start:5px solid #b86512;border-radius:6px;padding:10px;font-weight:700;overflow-wrap:anywhere}
+ #checkout button:disabled,#pending button:disabled,#movementPending button:disabled{opacity:1;background:#e5eaee;color:#495865;border-color:#8998a3;cursor:not-allowed}
+ #checkout button:focus-visible,#pending button:focus-visible,#movementPending button:focus-visible{outline:3px solid #267a9a;outline-offset:2px}
+}
+@media screen and (min-width:600px) and (max-width:1200px), screen and (pointer:coarse){
+ #movementPending #confirmMovement,#movementPending #abandonMovement{min-height:60px}
+}
