@@ -37,3 +37,6 @@
 
 /* Phase 2 step 9: catalog search and explicit edit context. */
 #master .master-filters label{display:flex;flex-direction:column;gap:4px;max-width:100%;min-width:0}#master .master-filters input,#master .master-filters select{max-width:100%;min-width:0}#master .master-row span{display:flex;flex-direction:column;gap:4px;overflow-wrap:anywhere}#master .master-row small{font-size:.9rem}#master .master-row[data-master-state="inactive"]{background:#f1f5f7}#masterEditInfo:not(:empty){padding:10px;background:#e7f0f6;border-radius:6px;font-weight:700;overflow-wrap:anywhere}#master #productForm{border-top:1px solid #d1dce3;padding-top:8px}#masterResultInfo,#masterCategoryInfo{font-size:.9rem}
+
+/* Phase 2 step 10: review all proposed imports before writing to the catalog. */
+#productImportPreview{border:1px solid #c5d6e0;background:#f6f9fb;min-width:0}#productImportPreview p{overflow-wrap:anywhere}#productImportRows{max-height:360px;overflow:auto;border:1px solid #c5d6e0;border-radius:6px;background:white;padding:0 8px;min-width:0}#productImportRows:focus-visible{outline:3px solid #267a9a;outline-offset:2px}.product-import-row{display:flex;flex-direction:column;gap:4px;padding:8px 0;border-bottom:1px solid #e1e9ee;overflow-wrap:anywhere}.product-import-row:last-child{border-bottom:none}#productImportBlock:not(:empty){font-weight:700;color:#a32929}
