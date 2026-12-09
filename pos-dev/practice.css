@@ -113,3 +113,36 @@
 @media screen and (min-width:600px) and (max-width:1200px), screen and (pointer:coarse){
  #movementPending #confirmMovement,#movementPending #abandonMovement{min-height:60px}
 }
+
+/* Phase 2 step 24: reversible large-text mode and narrow-screen reflow. */
+@media screen{
+ header{flex-wrap:wrap}
+ header>div{min-width:0;max-width:100%;overflow-wrap:anywhere}
+ header .header-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+ header .header-actions button{min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+ #textSizeToggle[aria-pressed="true"]{background:#143d58;color:#fff;border-color:#fff;box-shadow:inset 0 0 0 1px #fff}
+ #practiceNav .actions button{max-width:100%;white-space:normal}
+ html[data-pos-text="large"]{font-size:150%}
+ html[data-pos-text="large"] main{line-height:1.5}
+ html[data-pos-text="large"] main :is(section,details,form,.actions,.categories){min-width:0;max-width:100%}
+ html[data-pos-text="large"] main :is(button,input,select,textarea){max-width:100%;min-width:0}
+ html[data-pos-text="large"] main :is(button,summary,label,p,dd,dt,strong,small,h2,h3,h4,h5){overflow-wrap:anywhere}
+ html[data-pos-text="large"] main button{white-space:normal;min-height:2.5rem}
+ html[data-pos-text="large"] #checkout .scan-input{flex-wrap:wrap}
+ html[data-pos-text="large"] #checkout .scan-input input{flex:1 1 10em}
+ html[data-pos-text="large"] #checkout .basket dl div{flex-wrap:wrap}
+ html[data-pos-text="large"] #checkout :is(#total,#change){max-width:100%;overflow-wrap:anywhere}
+ html[data-pos-text="large"] #checkout .cart-row{grid-template-columns:minmax(0,1fr) minmax(0,auto)}
+ html[data-pos-text="large"] #checkout #cart:not(:empty){max-height:none;overflow:visible}
+ html[data-pos-text="large"] #checkout .cart-row .cart-edit-fields{grid-template-columns:minmax(0,1fr)}
+ html[data-pos-text="large"] #checkout .cart-row .cart-quick button{min-width:48px}
+ html[data-pos-text="large"] #cashTotals{grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr))}
+ html[data-pos-text="large"] :is(.master-row,.history-row) span{min-width:min(100%,150px)}
+}
+@media screen and (max-width:1200px){
+ html[data-pos-text="large"] #checkout{grid-template-columns:minmax(0,1fr)}
+}
+@media screen and (max-width:480px){
+ html[data-pos-text="large"] #checkout .cart-row{grid-template-columns:minmax(0,1fr)}
+ html[data-pos-text="large"] #checkout .payment-shortcuts{grid-template-columns:minmax(0,1fr)}
+}

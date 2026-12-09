@@ -708,3 +708,10 @@ for(const id of ["master","issuerPanel","cashPanel","history","fiscalPanel","bac
  });
  row.append(button);panel.append(row);
 }
+
+// Phase 2 step 24: display preference only, independent of the practice journal.
+$("textSizeToggle").addEventListener("click",()=>{
+ const button=$("textSizeToggle"),large=button.getAttribute("aria-pressed")!=="true";
+ document.documentElement.dataset.posText=large?"large":"standard";
+ button.setAttribute("aria-pressed",String(large));
+});

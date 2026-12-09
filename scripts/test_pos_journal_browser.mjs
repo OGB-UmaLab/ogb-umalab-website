@@ -206,6 +206,29 @@ for(const [width,height] of [[1024,768],[768,1024]]){
  }finally{await touch.close()}
 }
 
+// Phase 2 step 24: reversible text enlargement without changing transaction state.
+for(const [width,height] of [[390,844],[768,1024],[1280,800]]){
+ const zoom=await b.newContext({viewport:{width,height}});
+ try{
+  const page=await zoom.newPage();await page.goto(origin+"/pos-dev/practice.html");await page.locator("#checkout").waitFor({state:"visible"});
+  const toggle=page.locator("#textSizeToggle"),font=()=>page.evaluate(()=>parseFloat(getComputedStyle(document.documentElement).fontSize));
+  const standard=await font();assert.equal(await toggle.getAttribute("aria-pressed"),"false");
+  await page.locator("#master > summary").click();await page.locator("#sample").click();await page.locator('[data-sku="D001"]').waitFor({state:"visible"});await page.locator("#master > summary").click();
+  await page.locator('[data-sku="D001"]').click();await page.locator("#received").fill("1000");assert.equal(await page.locator("#change").innerText(),"600円");
+  await toggle.click();assert.equal(await toggle.getAttribute("aria-pressed"),"true");assert.ok(Math.abs(await font()-standard*1.5)<.1);
+  assert.equal(await page.locator("#received").inputValue(),"1000");assert.equal(await page.locator("#total").innerText(),"400円");assert.equal(await page.locator("#change").innerText(),"600円");assert.equal(await page.locator("#historyRows .history-row").count(),0);
+  const fits=async ids=>{for(const id of ids){const rect=await page.locator("#"+id).boundingBox();assert.ok(rect&&rect.x>=-1&&rect.x+rect.width<=width+1,id+" outside viewport")}assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1),true)};
+  await fits(["textSizeToggle","practiceNav","barcodeInput","total","change","received","prepare"]);
+  await toggle.click();assert.equal(await toggle.getAttribute("aria-pressed"),"false");assert.equal(await font(),standard);assert.equal(await page.locator("#received").inputValue(),"1000");
+  await toggle.click();await page.locator("#prepare").click();await page.locator("#pending").waitFor({state:"visible"});await fits(["pendingSummary","confirmCash","abandonCash"]);
+  await toggle.click();assert.equal(await page.locator("#pending").isVisible(),true);assert.equal(await page.locator("#historyRows .history-row").count(),0);await toggle.click();
+  await page.locator("#confirmCash").click();await page.locator("#completedSale").waitFor({state:"visible"});assert.equal(await page.locator("#historyRows .history-row").count(),1);
+  await page.locator("#completedSaleReceipt").click();await page.locator("#receipt").waitFor({state:"visible"});await page.emulateMedia({media:"print"});assert.equal(await toggle.isHidden(),true);assert.equal(await font(),standard);await page.emulateMedia({media:"screen"});
+  await page.reload();await page.locator("#checkout").waitFor({state:"visible"});assert.equal(await toggle.getAttribute("aria-pressed"),"false");assert.equal(await font(),standard);assert.equal(await page.locator("#historyRows .history-row").count(),1);
+  console.log("PASS "+name+" phase2 large text, reflow, pending safety, print isolation and saved history "+width+"x"+height);
+ }finally{await zoom.close()}
+}
+
 const context=await b.newContext(),p=await context.newPage(),q=await context.newPage();await p.goto(origin);await q.goto(origin);
 const setup=async page=>page.evaluate(async()=>{const {openJournal}=await import('/pos-dev/journal.mjs');globalThis.reg='22222222-2222-4222-8222-222222222222';globalThis.j=await openJournal({registerId:reg,name:'ogb-pos-development-browser-test'});globalThis.sale=(id,received=1000)=>({id,registerId:reg,businessDate:'2026-12-02',createdAt:'2026-12-02T01:00:00.000Z',lines:[{sku:'A',name:'商品A',unitPrice:108,quantity:2,rate:8,discount:0}],received});globalThis.a='11111111-1111-4111-8111-111111111111';globalThis.b='33333333-3333-4333-8333-333333333333';globalThis.c='44444444-4444-4444-8444-444444444444';globalThis.d='55555555-5555-4555-8555-555555555555';globalThis.rev=id=>({id,registerId:reg,businessDate:'2026-12-02',createdAt:'2026-12-02T01:01:00.000Z',reason:'entry-error'})});
 await setup(p);await setup(q);
