@@ -320,6 +320,36 @@ for(const [width,height] of [[390,844],[768,1024],[1280,800]]){
  }finally{await multi.close()}
 }
 
+// Phase 2 step 28: interruption and restart during a single business day.
+{
+ const outage=await b.newContext({viewport:{width:1024,height:768},acceptDownloads:true});
+ try{
+  let page=await outage.newPage();const url=origin+"/pos-dev/practice.html";
+  await page.goto(url);await page.locator("#checkout").waitFor({state:"visible"});
+  const c=id=>page.locator("#"+id),jump=id=>page.locator('#practiceNav [data-pos-jump="'+id+'"]').first(),idle=()=>page.waitForFunction(()=>!document.getElementById("refresh").disabled);
+  const count=async n=>{await idle();await page.waitForFunction(n=>document.querySelectorAll("#historyRows .history-row").length===n,n)};
+  const balance=async n=>{await idle();if(!await c("cashPanel").evaluate(e=>e.open))await jump("cashPanel").click();const cash=page.locator("#cashTotals .cash-expected");await cash.waitFor({state:"visible"});assert.equal(await cash.innerText(),"理論現金："+n.toLocaleString("ja-JP")+"円")};
+  const reopen=async id=>{await page.close();page=await outage.newPage();await page.goto(url);await c(id).waitFor({state:"visible"});await idle()};
+  const add=async qty=>{for(let i=0;i<qty;i++)await page.locator('[data-sku="D001"]').click()};
+  await jump("master").click();await c("sample").click();await page.locator('[data-sku="D001"]').waitFor({state:"visible"});await idle();await page.locator("#master > summary").click();
+  await jump("cashPanel").click();await c("openingCash").fill("5000");page.once("dialog",d=>d.accept());await c("openDay").click();await idle();assert.match(await c("cashDayStatus").innerText(),/営業中/);await balance(5000);await count(0);
+  await jump("offlinePanel").click();await c("offlineInstall").click();await page.waitForFunction(()=>document.getElementById("offlineStatus").textContent.includes("オフライン準備完了"),{},{timeout:30000});await idle();
+  await add(1);await c("received").fill("1000");assert.equal(await c("change").innerText(),"600円");await outage.setOffline(true);await c("networkNotice").waitFor({state:"visible"});assert.equal(await c("received").inputValue(),"1000");assert.equal(await c("total").innerText(),"400円");await count(0);
+  // Close the page after the pending record is saved, not during an unobserved write.
+  await c("prepare").click();await c("pending").waitFor({state:"visible"});await count(0);await reopen("pending");assert.equal(await c("networkNotice").isVisible(),true);assert.equal(await c("checkout").isHidden(),true);assert.match(await c("pendingSummary").innerText(),/400円.*1,000円.*600円/);await count(0);
+  await c("confirmCash").click();await c("completedSale").waitFor({state:"visible"});await count(1);assert.equal(await c("completedSaleNumber").innerText(),"保存済み取引 #1");await c("nextCustomer").click();await balance(5400);
+  await add(2);await c("exactCash").click();await c("prepare").click();await c("pending").waitFor({state:"visible"});await count(1);await c("confirmCash").click();await c("completedSale").waitFor({state:"visible"});await count(2);assert.equal(await c("completedSaleNumber").innerText(),"保存済み取引 #2");await c("nextCustomer").click();await balance(6200);
+  await add(1);await c("exactCash").click();await c("prepare").click();await c("pending").waitFor({state:"visible"});await count(2);await reopen("pending");page.once("dialog",d=>d.accept());await c("abandonCash").click();await c("checkout").waitFor({state:"visible"});await count(2);await balance(6200);assert.equal(await c("total").innerText(),"0円");
+  await c("movementKind").selectOption("out");await c("movementAmount").fill("100");await c("movementReason").fill("未実施の出金");await c("prepareMovement").click();await c("movementPending").waitFor({state:"visible"});await idle();await page.close();page=await outage.newPage();await page.goto(url);await jump("movementPending").waitFor({state:"visible"});await jump("movementPending").click();await c("movementPending").waitFor({state:"visible"});assert.equal(await c("checkout").isHidden(),true);assert.match(await c("movementSummary").innerText(),/出金 100円/);await balance(6200);page.once("dialog",d=>d.accept());await c("abandonMovement").click();await c("checkout").waitFor({state:"visible"});await balance(6200);await count(2);
+  await c("movementKind").selectOption("in");await c("movementAmount").fill("300");await c("movementReason").fill("釣銭補充");await c("prepareMovement").click();await c("movementPending").waitFor({state:"visible"});await c("confirmMovement").click();await c("checkout").waitFor({state:"visible"});await balance(6500);await count(2);
+  await outage.setOffline(false);await c("networkNotice").waitFor({state:"hidden"});await balance(6500);await count(2);
+  await c("actualCash").fill("6500");assert.equal(await c("closingDifference").innerText(),"0円");page.once("dialog",d=>d.accept());await c("closeDay").click();await idle();assert.match(await c("closingSavedSummary").innerText(),/実査 6,500円.*過不足 0円/);
+  await c("closeBackupGo").click();const dl=page.waitForEvent("download");await c("saveBackup").click();const file=await dl,bytes=await fs.readFile(await file.path());await idle();await c("verifyFile").setInputFiles({name:file.suggestedFilename(),mimeType:"application/json",buffer:bytes});await c("verifyBackup").click();await idle();assert.match(await c("verifyStatus").innerText(),/完全一致を確認.*2取引/);assert.equal(await c("applyBackup").isDisabled(),true);
+  await reopen("checkout");await balance(6500);await count(2);assert.match(await c("closingSavedSummary").innerText(),/過不足 0円/);assert.equal(await c("networkNotice").isHidden(),true);
+  console.log("PASS "+name+" phase2 offline business day, page close recovery, explicit sale and movement cancellation, reconnect and verified closing");
+ }finally{await outage.close()}
+}
+
 const context=await b.newContext(),p=await context.newPage(),q=await context.newPage();await p.goto(origin);await q.goto(origin);
 const setup=async page=>page.evaluate(async()=>{const {openJournal}=await import('/pos-dev/journal.mjs');globalThis.reg='22222222-2222-4222-8222-222222222222';globalThis.j=await openJournal({registerId:reg,name:'ogb-pos-development-browser-test'});globalThis.sale=(id,received=1000)=>({id,registerId:reg,businessDate:'2026-12-02',createdAt:'2026-12-02T01:00:00.000Z',lines:[{sku:'A',name:'商品A',unitPrice:108,quantity:2,rate:8,discount:0}],received});globalThis.a='11111111-1111-4111-8111-111111111111';globalThis.b='33333333-3333-4333-8333-333333333333';globalThis.c='44444444-4444-4444-8444-444444444444';globalThis.d='55555555-5555-4555-8555-555555555555';globalThis.rev=id=>({id,registerId:reg,businessDate:'2026-12-02',createdAt:'2026-12-02T01:01:00.000Z',reason:'entry-error'})});
 await setup(p);await setup(q);
