@@ -382,6 +382,18 @@ for(const [width,height] of [[390,844],[768,1024],[1280,800]]){
   await page.reload();await c("checkout").waitFor({state:"visible"});await count(3);await balance(4600);assert.match(await c("cashCloseHistory").innerText(),new RegExp(d1));assert.match(await c("cashCloseHistory").innerText(),new RegExp(d2));await c("closeBackupGo").click();await verify(latest,3);
   await jump("fiscalPanel").click();await c("fiscalYear").fill("2026");await c("fiscalMonth").selectOption("1");await c("fiscalCurrent").click();await page.waitForFunction(()=>!document.getElementById("fiscalOverview").hidden&&!document.getElementById("fiscalViewMonth").disabled);await c("fiscalViewMonth").selectOption("2026-12");assert.deepEqual(await page.locator('[data-fiscal-date="'+d1+'"] td').allTextContents(),[d1,"800円","0円","800円","1","0","締め済み","0円"]);assert.deepEqual(await page.locator('[data-fiscal-date="'+d2+'"] td').allTextContents(),[d2,"400円","800円","-400円","1","1","締め済み","0円"]);
   console.log("PASS "+name+" phase2 missing database recovery, invalid backup refusal, preview cancellation, sequence continuity, prior-day return and verified resumption");
+  // Phase 2 step 30: reconcile restored live data with reports and a read-only historical backup.
+  assert.match(await c("fiscalMonthSummary").innerText(),/差引売上 400円.*販売取引 2件.*返品取引 1件/);
+  assert.deepEqual(await page.locator('[data-fiscal-sku="D001"] td').allTextContents(),["D001","コーヒー","3","2","1","1,200円","800円","400円"]);
+  const liveDayRows=await c("fiscalDayRows").innerText(),liveProducts=await c("fiscalProductRows").innerText(),liveSummary=await c("fiscalMonthSummary").innerText();
+  await c("fiscalFile").setInputFiles(saved);await c("fiscalArchive").click();await idle();assert.match(await c("fiscalStatus").innerText(),/過去バックアップ（読取専用）.*差引売上 800円/);await c("fiscalViewMonth").selectOption("2026-12");
+  assert.deepEqual(await page.locator('[data-fiscal-date="'+d1+'"] td').allTextContents(),[d1,"800円","0円","800円","1","0","締め済み","0円"]);assert.equal(await page.locator('[data-fiscal-date="'+d2+'"]').count(),0);
+  assert.deepEqual(await page.locator('[data-fiscal-sku="D001"] td').allTextContents(),["D001","コーヒー","2","0","2","800円","0円","800円"]);
+  await count(3);await balance(4600);
+  await c("fiscalCurrent").click();await idle();assert.match(await c("fiscalStatus").innerText(),/現在の台帳.*差引売上 400円/);await c("fiscalViewMonth").selectOption("2026-12");
+  assert.equal(await c("fiscalDayRows").innerText(),liveDayRows);assert.equal(await c("fiscalProductRows").innerText(),liveProducts);assert.equal(await c("fiscalMonthSummary").innerText(),liveSummary);
+  await c("closeBackupGo").click();await verify(latest,3);await count(3);
+  console.log("PASS "+name+" phase2 cross-functional reconciliation: restored day and product totals, read-only prior archive, unchanged live journal and verified full backup");
  }finally{await recovery.close()}
 }
 
