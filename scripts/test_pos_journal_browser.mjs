@@ -350,6 +350,41 @@ for(const [width,height] of [[390,844],[768,1024],[1280,800]]){
  }finally{await outage.close()}
 }
 
+// Phase 2 step 29: recover a missing practice database from a verified file and resume sales.
+{
+ const recovery=await b.newContext({viewport:{width:1024,height:768},timezoneId:"Asia/Tokyo",acceptDownloads:true});
+ try{
+  const page=await recovery.newPage(),url=origin+"/pos-dev/practice.html",d1="2026-12-01",d2="2026-12-02",marker="ogb-pos-practice-register-marker-v1";
+  await page.clock.setFixedTime(new Date(d1+"T10:00:00+09:00"));await page.goto(url);await page.locator("#checkout").waitFor({state:"visible"});
+  const c=id=>page.locator("#"+id),jump=id=>page.locator('#practiceNav [data-pos-jump="'+id+'"]').first(),idle=()=>page.waitForFunction(()=>!document.getElementById("refresh").disabled);
+  const count=async n=>{await idle();await page.waitForFunction(n=>document.querySelectorAll("#historyRows .history-row").length===n,n)};
+  const balance=async n=>{await idle();if(!await c("cashPanel").evaluate(e=>e.open))await jump("cashPanel").click();const cash=page.locator("#cashTotals .cash-expected");await cash.waitFor({state:"visible"});assert.equal(await cash.innerText(),"理論現金："+n.toLocaleString("ja-JP")+"円")};
+  const open=async(date,amount)=>{await jump("cashPanel").click();await c("cashDate").fill(date);await c("openingCash").fill(String(amount));page.once("dialog",d=>d.accept());await c("openDay").click();await idle();assert.equal(await c("cashDayStatus").innerText(),date+" 営業中");await balance(amount)};
+  const sell=async(qty,seq)=>{await jump("checkout").click();for(let i=0;i<qty;i++)await page.locator('[data-sku="D001"]').click();await c("exactCash").click();await c("prepare").click();await c("pending").waitFor({state:"visible"});await count(seq-1);await c("confirmCash").click();await c("completedSale").waitFor({state:"visible"});await count(seq);assert.equal(await c("completedSaleNumber").innerText(),"保存済み取引 #"+seq);await c("nextCustomer").click()};
+  const close=async(date,amount)=>{await balance(amount);await c("actualCash").fill(String(amount));assert.equal(await c("closingDifference").innerText(),"0円");page.once("dialog",d=>d.accept());await c("closeDay").click();await idle();assert.equal(await c("cashDayStatus").innerText(),date+" 締め済み")};
+  const backup=async()=>{await c("closeBackupGo").click();const dl=page.waitForEvent("download");await c("saveBackup").click();const file=await dl,bytes=await fs.readFile(await file.path());await idle();return {name:file.suggestedFilename(),mimeType:"application/json",buffer:bytes}};
+  const verify=async(file,n)=>{await c("verifyFile").setInputFiles(file);await c("verifyBackup").click();await idle();assert.match(await c("verifyStatus").innerText(),new RegExp("完全一致を確認.*"+n+"取引"))};
+  await jump("master").click();await c("sample").click();await page.locator('[data-sku="D001"]').waitFor({state:"visible"});await idle();await page.locator("#master > summary").click();
+  await open(d1,5000);await sell(2,1);await close(d1,5800);const saved=await backup();await verify(saved,1);
+  assert.equal(await page.evaluate(k=>localStorage.getItem(k),marker),"initialized");
+  // Delete only the synthetic IndexedDB in this isolated test context; retain the device marker.
+  await page.goto(origin);await page.evaluate(()=>new Promise((resolve,reject)=>{const req=indexedDB.deleteDatabase("ogb-pos-development-practice-v1");req.onsuccess=resolve;req.onerror=()=>reject(req.error);req.onblocked=()=>reject(Error("test database deletion blocked"))}));
+  await page.clock.setFixedTime(new Date(d2+"T10:00:00+09:00"));await page.goto(url);await page.waitForFunction(()=>document.getElementById("status").textContent.includes("database missing"));assert.equal(await c("checkout").isHidden(),true);assert.equal(await c("saveBackup").isDisabled(),true);assert.equal(await page.evaluate(k=>localStorage.getItem(k),marker),"restore-required");
+  await c("backupPanel").waitFor({state:"visible"});await page.locator("#backupPanel > summary").click();assert.equal(await c("applyBackup").isDisabled(),true);
+  await c("restoreFile").setInputFiles({name:"invalid.json",mimeType:"application/json",buffer:Buffer.from("not a valid backup")});await c("previewBackup").click();await page.waitForFunction(()=>document.getElementById("backupStatus").textContent.includes("処理を中止しました"));assert.equal(await c("applyBackup").isDisabled(),true);assert.equal(await c("checkout").isHidden(),true);
+  await c("restoreFile").setInputFiles(saved);await c("previewBackup").click();await page.waitForFunction(()=>document.getElementById("backupStatus").textContent.includes("消失復旧用：1取引"));assert.equal(await c("checkout").isHidden(),true);
+  page.once("dialog",d=>d.dismiss());await c("applyBackup").click();await page.waitForFunction(()=>!document.getElementById("applyBackup").disabled);assert.equal(await c("checkout").isHidden(),true);assert.equal(await page.evaluate(k=>localStorage.getItem(k),marker),"restore-required");
+  page.once("dialog",d=>d.accept());await c("applyBackup").click();await c("checkout").waitFor({state:"visible"});await count(1);assert.equal(await page.evaluate(k=>localStorage.getItem(k),marker),"initialized");assert.match(await c("backupStatus").innerText(),/復元完了/);assert.equal(await page.locator('[data-sku="D001"]').count(),1);await verify(saved,1);await balance(5800);assert.match(await c("cashCloseHistory").innerText(),new RegExp(d1));
+  await open(d2,5000);await sell(1,2);await balance(5400);
+  await jump("history").click();await page.locator('[data-sequence="1"]').click();await idle();await c("returnReason").selectOption("customer-return");page.once("dialog",d=>d.accept());await c("startReturn").click();await c("pending").waitFor({state:"visible"});assert.match(await c("pendingSummary").innerText(),/800円/);await c("confirmCash").click();await c("checkout").waitFor({state:"visible"});await count(3);await balance(4600);
+  await page.locator('[data-sequence="1"]').click();await idle();assert.match(await c("transactionLines").innerText(),/全額取消済み.*#3/);assert.equal(await c("startReturn").isDisabled(),true);await c("closeDetail").click();
+  await close(d2,4600);const latest=await backup();await verify(latest,3);
+  await page.reload();await c("checkout").waitFor({state:"visible"});await count(3);await balance(4600);assert.match(await c("cashCloseHistory").innerText(),new RegExp(d1));assert.match(await c("cashCloseHistory").innerText(),new RegExp(d2));await c("closeBackupGo").click();await verify(latest,3);
+  await jump("fiscalPanel").click();await c("fiscalYear").fill("2026");await c("fiscalMonth").selectOption("1");await c("fiscalCurrent").click();await page.waitForFunction(()=>!document.getElementById("fiscalOverview").hidden&&!document.getElementById("fiscalViewMonth").disabled);await c("fiscalViewMonth").selectOption("2026-12");assert.deepEqual(await page.locator('[data-fiscal-date="'+d1+'"] td').allTextContents(),[d1,"800円","0円","800円","1","0","締め済み","0円"]);assert.deepEqual(await page.locator('[data-fiscal-date="'+d2+'"] td').allTextContents(),[d2,"400円","800円","-400円","1","1","締め済み","0円"]);
+  console.log("PASS "+name+" phase2 missing database recovery, invalid backup refusal, preview cancellation, sequence continuity, prior-day return and verified resumption");
+ }finally{await recovery.close()}
+}
+
 const context=await b.newContext(),p=await context.newPage(),q=await context.newPage();await p.goto(origin);await q.goto(origin);
 const setup=async page=>page.evaluate(async()=>{const {openJournal}=await import('/pos-dev/journal.mjs');globalThis.reg='22222222-2222-4222-8222-222222222222';globalThis.j=await openJournal({registerId:reg,name:'ogb-pos-development-browser-test'});globalThis.sale=(id,received=1000)=>({id,registerId:reg,businessDate:'2026-12-02',createdAt:'2026-12-02T01:00:00.000Z',lines:[{sku:'A',name:'商品A',unitPrice:108,quantity:2,rate:8,discount:0}],received});globalThis.a='11111111-1111-4111-8111-111111111111';globalThis.b='33333333-3333-4333-8333-333333333333';globalThis.c='44444444-4444-4444-8444-444444444444';globalThis.d='55555555-5555-4555-8555-555555555555';globalThis.rev=id=>({id,registerId:reg,businessDate:'2026-12-02',createdAt:'2026-12-02T01:01:00.000Z',reason:'entry-error'})});
 await setup(p);await setup(q);
