@@ -1,7 +1,7 @@
 name: Data Lab browser tests
 on:
   push:
-    branches: [main]
+    branches: [main, 'feature/data-lab-adsense-quality-phase2-qa-20261221']
     paths:
       - 'tools/**'
       - 'examples/**'
