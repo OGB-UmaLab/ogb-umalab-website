@@ -76,7 +76,18 @@
 </section>
 
 <section class="card" aria-labelledby="before-analysis"><h2 id="before-analysis">分析の前に：複数ファイルを1つにまとめる</h2><p>月別・店舗別のCSVが複数ある場合は、先に<a href="/tools/csv-merge/">CSV結合ツール</a>で列名や重複行を確認してから分析できます。店舗ごとの別取引を誤って削除しないよう、元ファイル名も確認してください。</p><p><a href="/guides/csv-merge-hands-on/">3店舗のCSV結合から分析までの手順を見る →</a>　／　<a href="/guides/csv-analysis-hands-on/">10日分の売上データで分析を試す →</a></p></section>
-<section id="ogb-related-work" aria-labelledby="ogb-related-title" style="max-width:1050px;margin:26px auto;padding:20px;border:1px solid #d8e4e9;border-radius:12px;background:#fff;color:#18313a;line-height:1.75"><h2 id="ogb-related-title" style="margin:0 0 8px;font-size:1.25rem">このツールが役立つ仕事と次の作業</h2><p><strong>対象：</strong>店舗・データ分析</p><p>売上などのCSVから基本統計・分布・グラフを確認できます。集計結果は元データと照合してください。</p><p><strong>関連する作業：</strong><a href="/tools/csv-merge/">複数CSVを結合する</a> ／ <a href="/tools/pricing-simulator/">販売価格を試算する</a></p><p><a href="/tools/#by-audience">業種・目的別のツール一覧</a> ／ <a href="/guides/">使い方・実践ガイド一覧</a> ／ <a href="/guides/troubleshooting/">読み込み・保存・結果で困ったとき</a></p></section></main><footer>OGBデータ研究所 ｜ <a href="../../data-lab/organization/">運営情報</a>　｜　<a href="/privacy/">プライバシーポリシー</a></footer>
+<section id="ogb-related-work" aria-labelledby="ogb-related-title" style="max-width:1050px;margin:26px auto;padding:20px;border:1px solid #d8e4e9;border-radius:12px;background:#fff;color:#18313a;line-height:1.75"><h2 id="ogb-related-title" style="margin:0 0 8px;font-size:1.25rem">このツールが役立つ仕事と次の作業</h2><p><strong>対象：</strong>店舗・データ分析</p><p>売上などのCSVから基本統計・分布・グラフを確認できます。集計結果は元データと照合してください。</p><p><strong>関連する作業：</strong><a href="/tools/csv-merge/">複数CSVを結合する</a> ／ <a href="/tools/pricing-simulator/">販売価格を試算する</a></p><p><a href="/tools/#by-audience">業種・目的別のツール一覧</a> ／ <a href="/guides/">使い方・実践ガイド一覧</a> ／ <a href="/guides/troubleshooting/">読み込み・保存・結果で困ったとき</a></p></section>
+<article aria-labelledby="ogb-practical-notes-title" id="ogb-practical-notes" style="box-sizing:border-box;max-width:1050px;margin:26px auto;padding:clamp(16px,3vw,28px);border:1px solid #d8e4e9;border-radius:12px;background:#fff;color:#18313a;line-height:1.8;overflow-wrap:anywhere"><h2 id="ogb-practical-notes-title" style="font-size:1.35rem;margin:0 0 16px">売上CSVを判断に使う前に確認したい、集計の粒度と比較条件</h2>
+<h3 style="font-size:1.08rem;margin:20px 0 6px">集計対象の単位を先に決める</h3>
+<p style="margin:0 0 12px">売上の1行が1回の会計なのか、商品1点なのか、1日の合計なのかで、行数や平均値の意味は変わります。例えば午前の2件が1,000円と3,000円、午後の1件が5,000円なら、取引あたり平均は3,000円です。午前の合計4,000円と午後の合計5,000円を2行にした表の平均は4,500円ですが、客単価ではありません。元の表の粒度を確認してから、どの列を集計するか選びます。</p>
+<h3 style="font-size:1.08rem;margin:20px 0 6px">増減を売上と件数に分けて見る</h3>
+<p style="margin:0 0 12px">架空の店舗で、前月の売上が120万円・600件、当月が132万円・550件とします。売上は10%増えていますが件数は減少し、1件あたりの金額は2,000円から2,400円に増えています。売上グラフだけでは集客改善と単価上昇を区別できません。売上の合計と取引件数を別々に確認し、対象期間や営業時間の違いも記録してください。日別集計済みCSVしかない場合は元の取引件数列が必要です。</p>
+<h3 style="font-size:1.08rem;margin:20px 0 6px">欠測とゼロを区別してから比較する</h3>
+<p style="margin:0 0 12px">空欄を売上ゼロとみなすと、未集計の日が営業不振の日に見えてしまいます。休業日、未入力日、営業したが売上ゼロの日には、それぞれ別の理由があります。必要に応じて元表に状態の列を設け、同じ条件の行を抽出したCSVを使います。異常値は先に削除せず、返品やまとめ買い、入力ミスなどの根拠を確かめます。</p>
+<h3 style="font-size:1.08rem;margin:20px 0 6px">分析結果を再利用できる形で残す</h3>
+<p style="margin:0 0 12px">入力CSV、抽出条件、使用した数値列、集計方法、出力したCSVやグラフをセットで保存すると、翌月も同じ基準で比較できます。数値が想定と異なる場合は、元データの件数・合計値との照合から始めます。本ツールは数値の特徴を表示するもので、原因や将来の売上を自動で確定するものではありません。</p>
+<p><a href="/guides/csv-analysis-basics/">統計指標の基礎を確認</a></p></article>
+</main><footer>OGBデータ研究所 ｜ <a href="../../data-lab/organization/">運営情報</a>　｜　<a href="/privacy/">プライバシーポリシー</a></footer>
 <script>
 "use strict";
 const $=id=>document.getElementById(id),state={headers:[],rows:[],stats:[],group:[],chartType:"bar",reportRows:[]};
